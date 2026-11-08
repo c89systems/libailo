@@ -8,9 +8,9 @@ contract is in [docs/architecture.md](docs/architecture.md).
 
 The dependency/build foundation is present: pinned llama.cpp v0.8.0, CPU and
 Vulkan backends, public multimodal libraries, cpkt v0.6.1 and cpktmisc v0.3.0, lonejson
-v0.45.0, libpslog v0.13.0, and pinned Vulkan/SPIR-V components. The
+v0.47.0, libpslog v0.13.0, and pinned Vulkan/SPIR-V components. The
 [release audit](docs/dependency-versions.md) records current versions and validation,
-including liblockdc 0.27.0 and liblql 0.4.1. The static/shared project libraries
+including liblockdc 0.29.0 and liblql 0.4.1. The static/shared project libraries
 provide the portable C89 scalar/error boundary and generated native bindings
 described in [docs/c89-boundary.md](docs/c89-boundary.md) and
 [docs/facade-bindings.md](docs/facade-bindings.md). The current bridge implements

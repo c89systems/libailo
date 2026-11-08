@@ -1,7 +1,7 @@
 # Default persistent storage
 
 Without an application-supplied `openai.repository`, libailo uses liblockdc
-0.27.0's embedded Pouch engine (core ABI 9), with liblql 0.4.1. No lockd server
+0.29.0's embedded Pouch engine (core ABI 9), with liblql 0.4.1. No lockd server
 or host library is required.
 
 | Resource | Default | When the XDG variable is empty, relative or unset |
@@ -110,29 +110,34 @@ Conversion holds exclusive ownership and resumes after interruption before
 admitting clients, even if the next open omits compression. Correct the reported
 problem and reopen with this SDK; do not remove its intent or recovery files.
 This does not change libailo's logical record layout or adopt collections.
-See the [released conversion contract](https://github.com/c89systems/liblockdc/blob/v0.27.0/docs/pouch-compression.md).
+See the [released conversion contract](https://github.com/c89systems/liblockdc/blob/v0.29.0/docs/pouch-compression.md).
 
 ## Collection adoption
 
 The logical 90-day inactivity policy above is enforced in the current
 chunk-backed provider using its existing committed expiry metadata. Collection
 adoption must preserve it and configure native parent retention separately.
-The released SDK now provides public
-push-fed append writers and atomic parent-retention renewal, verified through
-both static and shared consumers. Its push writer stages encoded entries in
-up to 64 KiB of memory and spills larger encoded entries to an anonymous file;
-commit copies the staged entry. This is staged/spooled append, and does not
-satisfy libailo's end-to-end streaming requirement. Collection reads deliver
-bounded chunks directly. Resolve that write-path contract before adopting it
-for conversation payloads; the upgrade alone does not change their provider.
-The production decision on 2026-11-04 retains strict streaming and rejects staged
-conversation writes. The remaining upstream requirement is a public push writer
-that reuses ordinary append's incremental encoder and eventual canonical pending
-record, with bounded scratch and no whole-entry replay. Serializing writers to
-the same collection is acceptable; independent collections and short root
-publication operations must progress while a producer is paused. API packaging
-belongs upstream. Atomic parent renewal is already available and is not a new
-request. libailo does not modify or build liblockdc here.
+Liblockdc 0.29.0 includes the direct canonical writer introduced in 0.28.0.
+Public push and staged-pull appends now encode bounded chunks into shared rolling
+canonical segments; commit publishes the entry without a whole-entry buffer,
+temporary spool or payload copy. Despite its retained name, `append_staged` now
+uses this incremental writer. The upstream write-path API blocker is resolved;
+the strict streaming decision of 2026-11-04 remains in force. Atomic parent
+renewal was already available. libailo does not modify or build liblockdc here.
+
+SDK qualification generates a 10 MiB entry in 4 KiB fragments and compares reads
+incrementally without capturing the complete input or output. It checks visible
+storage progress before commit, unpublished-entry invisibility, another
+collection's publication while the producer is paused, bounded read callbacks,
+and byte-for-byte replay after reopen. Static/shared consumers exercise the same
+test on all four Linux targets, with ARM execution through QEMU.
+
+The SDK's new chunk/index records are not readable by older liblockdc releases.
+Upgrade every client sharing a root before writing collection entries through
+these paths, and do not downgrade after writing them. Existing contiguous entries
+remain readable without rewriting their payloads. The libailo upgrade keeps its
+existing KV/chunk-backed conversation provider and logical record representation;
+it does not migrate conversation payloads into collections.
 
 Version 0.27 also supplies leases, conditional takeover/private reads, coherent
 head tokens, atomic range-cut/replacement edits, recovery descriptors and edit
@@ -157,5 +162,5 @@ The existing commit-marker visibility mechanism can be retained; collection
 batches and XA participation are not required. Collection adoption will use a
 released liblockdc SDK, with attachments and opaque inference state kept separate.
 See [the implementation backlog](../TODO.md) for adoption and verification gates,
-and the [upstream writer contract](https://github.com/c89systems/liblockdc/blob/v0.27.0/docs/collection-writer.md)
-for staging and retention semantics.
+and the [upstream writer contract](https://github.com/c89systems/liblockdc/blob/v0.29.0/docs/collection-writer.md)
+for incremental writes and retention semantics.

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -35,6 +36,121 @@ struct sdk_error {
     lc_error_init(&value);
   }
 };
+
+constexpr size_t stream_bytes = 10 * 1024 * 1024;
+constexpr char stream_prefix[] = "{\"text\":\"";
+constexpr char stream_suffix[] = "\"}\n";
+char next_byte(uint32_t &random) {
+  random = random * 1664525u + 1013904223u;
+  return "0123456789abcdef"[random >> 28];
+}
+uint64_t allocated_bytes(const fs::path &root) {
+  uint64_t bytes = 0;
+  for (const auto &entry : fs::recursive_directory_iterator(root))
+    if (entry.is_regular_file()) {
+      struct stat st{};
+      CHECK(::stat(entry.path().c_str(), &st) == 0 && st.st_blocks >= 0);
+      bytes += uint64_t(st.st_blocks) * 512;
+    }
+  return bytes;
+}
+receiver<lc_collection> open_stream(lc_client *client, bool create,
+                                    sdk_error &e) {
+  lc_collection_config config;
+  lc_collection_config_init(&config);
+  config.name = "direct-stream";
+  lc_collection *raw = nullptr;
+  e.check(create ? lc_client_create_collection(client, &config, &raw, &e.value)
+                 : lc_client_open_collection(client, &config, &raw, &e.value));
+  return receiver<lc_collection>(raw);
+}
+void read_stream(lc_collection *collection, sdk_error &e,
+                 bool published = true) {
+  struct comparison {
+    size_t offset = 0;
+    uint32_t random = 1;
+  } seen;
+  lc_sink sink{};
+  sink.impl = &seen;
+  sink.write = [](lc_sink *sink, const void *bytes, size_t n, lc_error *) {
+    auto &seen = *static_cast<comparison *>(sink->impl);
+    CHECK(n <= 65536);
+    const auto p = static_cast<const char *>(bytes);
+    for (size_t i = 0; i < n; ++i, ++seen.offset) {
+      char expected;
+      if (seen.offset < sizeof(stream_prefix) - 1)
+        expected = stream_prefix[seen.offset];
+      else if (seen.offset < sizeof(stream_prefix) - 1 + stream_bytes)
+        expected = next_byte(seen.random);
+      else {
+        const auto end =
+            seen.offset - (sizeof(stream_prefix) - 1 + stream_bytes);
+        CHECK(end < sizeof(stream_suffix) - 1);
+        expected = stream_suffix[end];
+      }
+      CHECK(p[i] == expected);
+    }
+    return 1;
+  };
+  lc_collection_read_opts opts;
+  lc_collection_read_opts_init(&opts);
+  lc_collection_read_res result;
+  lc_collection_read_res_init(&result);
+  e.check(lc_collection_read(collection, &opts, &sink, &result, &e.value));
+  CHECK(result.complete && result.completed_records == (published ? 1u : 0u));
+  CHECK(seen.offset == (published ? stream_bytes + sizeof(stream_prefix) +
+                                        sizeof(stream_suffix) - 2
+                                  : 0));
+  lc_collection_read_res_cleanup(&result);
+}
+void direct_stream(lc_client *client, const fs::path &root, sdk_error &e) {
+  auto collection = open_stream(client, true, e);
+  lc_collection_append_req req;
+  lc_collection_append_req_init(&req);
+  req.append_id = "generated-stream";
+  lc_collection_writer *raw = nullptr;
+  e.check(lc_collection_append_begin(collection.get(), &req, &raw, &e.value));
+  receiver<lc_collection_writer> writer(raw);
+  const auto before = allocated_bytes(root);
+  e.check(writer->write(writer.get(), stream_prefix, sizeof(stream_prefix) - 1,
+                        &e.value));
+  std::array<char, 4096> block{};
+  uint32_t random = 1;
+  for (size_t written = 0; written < stream_bytes; written += block.size()) {
+    for (auto &byte : block)
+      byte = next_byte(random);
+    e.check(writer->write(writer.get(), block.data(), block.size(), &e.value));
+  }
+  e.check(writer->write(writer.get(), stream_suffix, sizeof(stream_suffix) - 2,
+                        &e.value));
+  // Generated input reaches visible canonical storage before
+  // commit. An anonymous staging file would not contribute to these blocks.
+  CHECK(allocated_bytes(root) > before + 1024 * 1024);
+  read_stream(collection.get(), e, false);
+  // A paused producer must not retain root publication authority. An
+  // independent collection can publish while the large writer remains
+  // uncommitted.
+  lc_collection_config peer_config;
+  lc_collection_config_init(&peer_config);
+  peer_config.name = "producer-peer";
+  lc_collection *peer_raw = nullptr;
+  e.check(
+      lc_client_create_collection(client, &peer_config, &peer_raw, &e.value));
+  receiver<lc_collection> peer(peer_raw);
+  lc_source *source_raw = nullptr;
+  e.check(lc_source_from_memory("{}", 2, &source_raw, &e.value));
+  receiver<lc_source> source(source_raw);
+  lc_collection_append_res result{};
+  req.append_id = "peer-progress";
+  e.check(
+      lc_collection_append(peer.get(), &req, source.get(), &result, &e.value));
+  CHECK(!result.duplicate && result.bytes == 2);
+  e.check(writer->commit(writer.get(), &result, &e.value));
+  CHECK(!result.duplicate && result.bytes == stream_bytes +
+                                                 sizeof(stream_prefix) +
+                                                 sizeof(stream_suffix) - 3);
+  read_stream(collection.get(), e);
+}
 
 int main(int argc, char **argv) {
   try {
@@ -81,6 +197,7 @@ int main(int argc, char **argv) {
     CHECK(caps.collections && caps.append_writer &&
           caps.append_collection_retention && caps.ranges && caps.atomic_edit &&
           caps.leases && caps.lease_takeover && caps.private_reads);
+    direct_stream(client.get(), root, e);
     lc_collection_config collection_config;
     lc_collection_config_init(&collection_config);
     collection_config.name = "conversation";
@@ -96,7 +213,8 @@ int main(int argc, char **argv) {
     const auto initial_expiry = initial.retention_expires_at_unix;
     const std::string identity = initial.collection_id;
     // Test input/expected output may be materialized. The SDK read sink checks
-    // every chunk directly. The SDK push writer is explicitly staged/spooled.
+    // every chunk directly. The separate generated large-entry test above
+    // exercises canonical progress without materializing producer or sink data.
     std::string body = "{\"text\":\"";
     uint32_t random = 1;
     for (size_t i = 0; i < 256 * 1024; ++i) {
@@ -205,6 +323,10 @@ int main(int argc, char **argv) {
     collection.reset();
     client.reset();
     client = open_client();
+    {
+      auto large = open_stream(client.get(), false, e);
+      read_stream(large.get(), e);
+    }
     collection_config.has_retention_seconds = 0;
     e.check(lc_client_open_collection(client.get(), &collection_config,
                                       &raw_collection, &e.value));
@@ -373,7 +495,8 @@ int main(int argc, char **argv) {
           recovered.recovery_anchor_available &&
           recovered.recovery_revision == after.recovery_revision &&
           std::strcmp(recovered.recovery, after.recovery) == 0);
-    std::cout << "Encrypted/zlib collection push commit, abort, retry, "
+    std::cout << "Bounded generated collection writes before commit, peer "
+                 "progress, encrypted/zlib push commit, abort, retry, "
                  "fragmented read, parent retention, lease fencing, atomic "
                  "edit, read preconditions and reopen passed\n";
   } catch (const std::exception &e) {

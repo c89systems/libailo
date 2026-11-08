@@ -1,27 +1,27 @@
 {
   "lockdc": {
-    "version": "v0.27.0",
+    "version": "v0.29.0",
     "upstream": "https://github.com/c89systems/liblockdc",
     "assets": {
       "x86_64-linux-gnu": {
-        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.27.0/liblockdc-0.27.0-x86_64-linux-gnu.tar.gz",
-        "sha256": "fb4806e36c2619ac789ca8c145f967c04ec440335e23d9bfeb8c3452e19297ea"
+        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.29.0/liblockdc-0.29.0-x86_64-linux-gnu.tar.gz",
+        "sha256": "efb021c28820b5589c98b82bd64765604bf8bbd7dd295d16702a549ab19a4e93"
       },
       "x86_64-linux-musl": {
-        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.27.0/liblockdc-0.27.0-x86_64-linux-musl.tar.gz",
-        "sha256": "19c8880502f25a285d14115cbaeb5b7af4e93b51cc79e8f0402ba5838fe6efd7"
+        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.29.0/liblockdc-0.29.0-x86_64-linux-musl.tar.gz",
+        "sha256": "da84d4733a6f6966d462ca2e2669931c108aa40f9ff3840be1575e2ffb6cc601"
       },
       "aarch64-linux-gnu": {
-        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.27.0/liblockdc-0.27.0-aarch64-linux-gnu.tar.gz",
-        "sha256": "114f7574863197c7ce638607c068d9f1282a32584f6b91d124263c328202407c"
+        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.29.0/liblockdc-0.29.0-aarch64-linux-gnu.tar.gz",
+        "sha256": "65c5951b86d40c0d89d3ab167405118a9b70d394099f01f80b15bc0471d28f42"
       },
       "aarch64-linux-musl": {
-        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.27.0/liblockdc-0.27.0-aarch64-linux-musl.tar.gz",
-        "sha256": "e4602b8461fdcf6b312882e08727e10596c54cdaf4e714929f2deb517761b6bf"
+        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.29.0/liblockdc-0.29.0-aarch64-linux-musl.tar.gz",
+        "sha256": "6fecb48d97620eece96743780f2e2aba561a43b2ada7ad384354f3d5485d1560"
       },
       "arm64-apple-darwin": {
-        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.27.0/liblockdc-0.27.0-arm64-apple-darwin.tar.gz",
-        "sha256": "093f24cedb147d67019b7d22da8735007b9ec40caac5e0f09f614852712100a2"
+        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.29.0/liblockdc-0.29.0-arm64-apple-darwin.tar.gz",
+        "sha256": "1fbde4077fdec78c14592c42f5aeeaf55b01719cbe12ab9be02418a58f688f8c"
       }
     }
   },
@@ -104,28 +104,28 @@
     }
   },
   "lonejson": {
-    "version": "v0.45.0",
+    "version": "v0.47.0",
     "upstream": "https://github.com/c89systems/lonejson",
     "assets": {
       "aarch64-linux-gnu": {
-        "url": "https://github.com/c89systems/lonejson/releases/download/v0.45.0/liblonejson-0.45.0-aarch64-linux-gnu.tar.gz",
-        "sha256": "659cc67e2c26c9615f84fa6f1c26fae4a3a4b00980d8bbb02c04625b2facaf7e"
+        "url": "https://github.com/c89systems/lonejson/releases/download/v0.47.0/liblonejson-0.47.0-aarch64-linux-gnu.tar.gz",
+        "sha256": "d6d6c98ec9e86a7f57bbf1f748976048bb8f99a069eb3ffed7e0f16e3223eae7"
       },
       "aarch64-linux-musl": {
-        "url": "https://github.com/c89systems/lonejson/releases/download/v0.45.0/liblonejson-0.45.0-aarch64-linux-musl.tar.gz",
-        "sha256": "96e020ce3dab9de5dc13a64e83a278b7519cdf7fcc2d3c93fdfc740fe5fb0cd5"
+        "url": "https://github.com/c89systems/lonejson/releases/download/v0.47.0/liblonejson-0.47.0-aarch64-linux-musl.tar.gz",
+        "sha256": "dc6ec6c4e694ede21f54a0b7fb8197df122f5b052441b9c4862dde10842d13ef"
       },
       "arm64-apple-darwin": {
-        "url": "https://github.com/c89systems/lonejson/releases/download/v0.45.0/liblonejson-0.45.0-arm64-apple-darwin.tar.gz",
-        "sha256": "9dc6b277241068a2ab1a737357cf18982c5612ec43280f161044ce719aed50dc"
+        "url": "https://github.com/c89systems/lonejson/releases/download/v0.47.0/liblonejson-0.47.0-arm64-apple-darwin.tar.gz",
+        "sha256": "35d4fa113896fbcc3f8d5095a3e859fecf6b14423460541b8326aa32d9dcaeb8"
       },
       "x86_64-linux-gnu": {
-        "url": "https://github.com/c89systems/lonejson/releases/download/v0.45.0/liblonejson-0.45.0-x86_64-linux-gnu.tar.gz",
-        "sha256": "aef11c4511bb6aa8ed4e0646204e14b7934affd6e5cec5b8e8bff36e80217826"
+        "url": "https://github.com/c89systems/lonejson/releases/download/v0.47.0/liblonejson-0.47.0-x86_64-linux-gnu.tar.gz",
+        "sha256": "a2dbc1db962f8dcdf8398435043a85031c4f195d7e3d4ec9ee27b985a2f7c353"
       },
       "x86_64-linux-musl": {
-        "url": "https://github.com/c89systems/lonejson/releases/download/v0.45.0/liblonejson-0.45.0-x86_64-linux-musl.tar.gz",
-        "sha256": "823efad9719011af0602cefacf0506ac603bfb54d5986883fcabed60db93544b"
+        "url": "https://github.com/c89systems/lonejson/releases/download/v0.47.0/liblonejson-0.47.0-x86_64-linux-musl.tar.gz",
+        "sha256": "4f91b5d601f7264487ff6f3b103d15d8a954a94eb79cf515aea2dd16971b9784"
       }
     }
   },

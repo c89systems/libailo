@@ -1,6 +1,6 @@
 # Forward work
 
-Updated 2026-11-05. This is the implementation backlog, with observable completion
+Updated 2026-11-08. This is the implementation backlog, with observable completion
 conditions. GPU qualification is still open. Fix correctness before making
 performance or hardware-support claims. Run builds and tests serially.
 
@@ -174,18 +174,15 @@ Halo assessment are under ignored `stash/`; they must remain uncommitted.
   effects are documented in `docs/persistence.md`. The subsequent 0.27 upgrade
   limits temporary payload duplication to one segment or snapshot plus recovery
   metadata and indexes. Only disposable test roots have been used.
-- [ ] **Resolve the push writer's staging contract before provider adoption.**
-  liblockdc 0.27.0 supplies push begin/write/commit/abort and atomic parent
-  renewal, but its writer stages the encoded entry in up to 64 KiB of memory,
-  spills larger encoded entries to an anonymous file, and copies at commit.
-  This is staged/spooled append, not our required end-to-end streaming. Reads
-  deliver bounded chunks directly. Obtain a suitable upstream direct streaming
-  contract; the 2026-11-04 product decision explicitly retains strict streaming.
-  Reuse ordinary append's pending record/encoder with public push control;
-  same-collection writer serialization is acceptable. Do not hide the spool,
-  add a producer thread, or implement a private dependency bypass. Atomic
-  parent-retention renewal already exists; no batch/XA API is requested.
-  [Released writer contract](https://github.com/c89systems/liblockdc/blob/v0.27.0/docs/collection-writer.md).
+- [x] **Resolve the push writer's staging contract before provider adoption.**
+  The selected liblockdc 0.29.0 includes 0.28.0's bounded canonical writer.
+  Push and staged-pull encode into shared segments without whole-entry staging,
+  a temporary spool or commit-time payload copy. The generated 10 MiB SDK test
+  proves pre-commit storage progress, invisible pending data, independent
+  publication and bounded incremental read/reopen through static/shared consumers.
+  The strict streaming policy remains. No producer thread, private SDK bypass,
+  batch or XA API is needed.
+  [Released writer contract](https://github.com/c89systems/liblockdc/blob/v0.29.0/docs/collection-writer.md).
 - [x] **Qualify the changed collection SDK surface before adoption.**
   The 16-test four-Linux foundation matrix covers encrypted/zlib push appends,
   lease takeover/fencing, private admission before bytes, release versus close,
@@ -231,14 +228,15 @@ Halo assessment are under ignored `stash/`; they must remain uncommitted.
 
 ## P1: Refresh dependencies deliberately
 
-All direct dependency releases were rechecked 2026-11-03; exact release sources
-and the upgrade record are in [dependency versions](docs/dependency-versions.md).
+All direct dependency releases were rechecked 2026-11-03; lonejson and liblockdc
+were upgraded again on 2026-11-08. Exact release sources and the upgrade record
+are in [dependency versions](docs/dependency-versions.md).
 Updating a pin does not establish that upstream fixes Raphael. Keep SDK compression/XML dependencies private;
 never substitute workstation libraries for cpkt/cpktmisc.
 
 | Dependency | Current pin after this upgrade | Candidate / action |
 | --- | --- | --- |
-| liblockdc | 0.27.0, ABI 9 | Latest release; resumable conversion with one segment/snapshot duplicated at a time. Collection provider adoption remains separate. |
+| liblockdc | 0.29.0, ABI 9 | Includes direct streaming appends and bounded chunk/index records. Collection provider adoption remains separate; older clients cannot read newly written chunked entries. |
 | liblql | 0.4.1, ABI 0 | Latest released SDK; no adjacent-source build. |
 | Mesa | 26.2.6 | Latest stable; retains the Raphael repair. 26.3 release candidates are excluded. |
 | llama.cpp | v0.8.0 | Stable release with 13 ordered patches, including the Raphael precision policy, bounded submissions and regression cases. Includes the upstream AMD KV fix. See the [integration record](vendor/llama/README.md). Rolling b12078 is prerelease. |
@@ -246,7 +244,7 @@ never substitute workstation libraries for cpkt/cpktmisc.
 | cpktmisc | 0.3.0 | Latest release; requires cpkt 0.6.1 and removes LZO. |
 | SPIRV-LLVM-Translator | 23.1.3 | Latest release; retains LLVM/Clang 23 compatibility. |
 | SPIRV-Tools / glslang | 2026.4 / 16.6.0 | Match the published [Tools](https://github.com/KhronosGroup/SPIRV-Tools/releases/tag/v2026.4) / [glslang](https://github.com/KhronosGroup/glslang/releases/tag/16.6.0) releases checked; no upgrade justified by age alone. |
-| lonejson / libpslog | 0.45.0 / 0.13.0 | Latest stable releases, including the matching 0.13.0 Lua logging provider. Canonical owner is c89systems. |
+| lonejson / libpslog | 0.47.0 (ABI 27) / 0.13.0 | Lonejson receiver layouts changed; rebuild consumers and Lua modules against the matched SDKs. Logging provider remains 0.13.0. Canonical owner is c89systems. |
 | libdrm | 2.4.134 | Matches the latest [archive](https://dri.freedesktop.org/libdrm/) checked; retain unless a relevant fix is identified. |
 | Vulkan headers/loader | 1.4.367 | Latest published stable version tags; static-provider patch rebased to the new platform implementation. |
 | SPIR-V headers | SDK 1.4.363.0 | Latest SDK tag; the separate Tools header input follows the exact revision required by its released DEPS. |
