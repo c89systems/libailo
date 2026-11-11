@@ -90,10 +90,17 @@ continuation logits against an uninterrupted context after both full-context
 and sequence state restoration.
 
 The former 83 gaps (30 callback typedefs, 25 fields and 28 functions) are covered
-by libffi 3.8.0 adapters from the pinned cpktmisc 0.3.0 SDK. Native `int64_t`
+by libffi 3.8.0 adapters from the pinned cpktmisc 0.4.0 SDK. Native `int64_t`
 arguments and booleans convert explicitly; optimizer and split-state aggregates
 retain the native return ABI. This also supports functions without a native
 user-data slot, custom sampler methods and nested callback arguments.
+
+These adapters call native `ffi_*` APIs, so cpktmisc's FFI facade admission
+limits do not apply to them. Native callback and JSON-stream regression tests
+run on guarded workers with nominal 128 KiB defaults, including nested workers
+and a preserved explicit 256 KiB request. Glibc test processes disable the stack
+cache; musl retains its natural worker defaults. This qualifies the exercised
+paths rather than every possible native call chain.
 
 Each callback type has `*_new`, `*_call`, `*_from_address`, `*_free`, `*_error`
 and `*_clear_error` operations. Semantic typedef and record-field names expose

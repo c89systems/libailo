@@ -3,6 +3,7 @@
 #include "ggml-cpu.h"
 #include "ggml-opt.h"
 #include "llama.h"
+#include "worker_stack.hpp"
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
@@ -291,7 +292,7 @@ void run() {
 
 int main() {
   try {
-    run();
+    ailo_test::on_small_worker(run);
     std::puts("Independent C89 callback closures, native registration, nested "
               "callbacks, aggregate ABI and exception containment: passed");
     return 0;

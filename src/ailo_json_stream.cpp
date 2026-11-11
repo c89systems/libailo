@@ -55,18 +55,19 @@ json_stream::json_stream(const lonejson_path_value_visitor &input,
   runtime.reset(lonejson_new(&config, nullptr));
   if (!runtime)
     throw std::bad_alloc();
-  lonejson_init(runtime.get(), &map(), &item);
+  checked(lonejson_init(runtime.get(), &map(), &item, nullptr));
   try {
     checked(lonejson_json_value_set_parse_path_visitor(&item.value, &proxy,
                                                        this, nullptr));
     stream = lonejson_array_stream_open_push(runtime.get(), "", nullptr);
     if (!stream)
       throw std::bad_alloc();
+    checked(lonejson_array_stream_set_record_reuse(stream, 1, nullptr));
     feed("[{\"value\":", 10);
   } catch (...) {
     if (stream)
       lonejson_array_stream_close(stream);
-    lonejson_cleanup(&map(), &item);
+    lonejson_json_value_cleanup(&item.value);
     throw;
   }
 }
@@ -74,7 +75,9 @@ json_stream::json_stream(const lonejson_path_value_visitor &input,
 json_stream::~json_stream() {
   if (stream)
     lonejson_array_stream_close(stream);
-  lonejson_cleanup(&map(), &item);
+  // This record owns one JSON_VALUE handle. Its direct cleanup cannot fail
+  // while allocating generic mapped-record traversal workspace.
+  lonejson_json_value_cleanup(&item.value);
 }
 
 void json_stream::feed(const void *data, size_t size) {

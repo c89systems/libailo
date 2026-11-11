@@ -1,7 +1,7 @@
 # Default persistent storage
 
 Without an application-supplied `openai.repository`, libailo uses liblockdc
-0.29.0's embedded Pouch engine (core ABI 9), with liblql 0.4.1. No lockd server
+0.31.0's embedded Pouch engine (core ABI 9), with liblql 0.4.1. No lockd server
 or host library is required.
 
 | Resource | Default | When the XDG variable is empty, relative or unset |

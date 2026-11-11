@@ -1,6 +1,7 @@
 #include "ailo_json_stream_internal.hpp"
 #include "ailo_openai_internal.hpp"
 #include "ailo_tool_json_internal.hpp"
+#include "worker_stack.hpp"
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
@@ -229,57 +230,61 @@ void tools() {
   }
 }
 
-int main() {
-  try {
-    auto visitor = lonejson_default_path_value_visitor();
-    visitor.string_chunk = chunk;
-    visitor.object_end = end;
-    observation seen;
-    {
-      json_stream stream(visitor, &seen, 2 * 1024 * 1024);
-      stream.push("{\"arguments\":\"", 14);
-      const std::string block(4096, 'a');
-      for (size_t i = 0; i < 256; ++i) {
-        const auto before = seen.bytes;
-        stream.push(block.data(), block.size());
-        CHECK(seen.bytes > before); // Delivery before string/object completion.
-        CHECK(!seen.ends);
-      }
-      stream.push("\"}", 2);
-      CHECK(seen.ends == 1 && seen.bytes == 1024 * 1024);
-      stream.finish();
+void run() {
+  auto visitor = lonejson_default_path_value_visitor();
+  visitor.string_chunk = chunk;
+  visitor.object_end = end;
+  observation seen;
+  {
+    json_stream stream(visitor, &seen, 2 * 1024 * 1024);
+    stream.push("{\"arguments\":\"", 14);
+    const std::string block(4096, 'a');
+    for (size_t i = 0; i < 256; ++i) {
+      const auto before = seen.bytes;
+      stream.push(block.data(), block.size());
+      CHECK(seen.bytes > before); // Delivery before string/object completion.
+      CHECK(!seen.ends);
     }
-    for (int mode = 0; mode < 4; ++mode) {
-      seen = {};
-      seen.fail = mode == 3;
-      try {
-        json_stream stream(visitor, &seen, mode == 2 ? 1 : 1024);
-        if (mode == 0)
-          stream.push("{", 1);
-        if (mode == 1)
-          stream.push("{} true", 7);
-        if (mode == 2)
-          stream.push("{}", 2);
-        if (mode == 3)
-          stream.push("{\"arguments\":\"a\"}", 17);
-        stream.finish();
-        CHECK(false);
-      } catch (const failure &e) {
-        CHECK(e.status == AILO_MODEL_FAILED);
-      }
-    }
+    stream.push("\"}", 2);
+    CHECK(seen.ends == 1 && seen.bytes == 1024 * 1024);
+    stream.finish();
+  }
+  for (int mode = 0; mode < 4; ++mode) {
     seen = {};
-    seen.cancel = true;
+    seen.fail = mode == 3;
     try {
-      json_stream stream(visitor, &seen, 1024);
-      stream.push("{\"arguments\":\"a\"}", 17);
+      json_stream stream(visitor, &seen, mode == 2 ? 1 : 1024);
+      if (mode == 0)
+        stream.push("{", 1);
+      if (mode == 1)
+        stream.push("{} true", 7);
+      if (mode == 2)
+        stream.push("{}", 2);
+      if (mode == 3)
+        stream.push("{\"arguments\":\"a\"}", 17);
+      stream.finish();
       CHECK(false);
     } catch (const failure &e) {
-      CHECK(e.status == AILO_CANCELLED);
+      CHECK(e.status == AILO_MODEL_FAILED);
     }
-    tools();
-    std::puts("Push-fed public JSON visitor: bounded incremental delivery and "
-              "failures passed");
+  }
+  seen = {};
+  seen.cancel = true;
+  try {
+    json_stream stream(visitor, &seen, 1024);
+    stream.push("{\"arguments\":\"a\"}", 17);
+    CHECK(false);
+  } catch (const failure &e) {
+    CHECK(e.status == AILO_CANCELLED);
+  }
+  tools();
+}
+
+int main() {
+  try {
+    ailo_test::on_small_worker(run);
+    std::puts("Push-fed public JSON visitor on guarded 128 KiB workers: "
+              "bounded incremental delivery and failures passed");
   } catch (const std::exception &e) {
     std::fprintf(stderr, "json stream: %s\n", e.what());
     return 1;
