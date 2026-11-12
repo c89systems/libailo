@@ -80,8 +80,8 @@ it does not defer the required local multi-GPU implementation.
    v0.7.0 for curl/OpenSSL, independent
    [cpktmisc](https://github.com/c89systems/cpktmisc/releases/tag/v0.4.0)
    v0.4.0 for private libffi 3.8.0 callback support, and
-   [c89systems/lonejson](https://github.com/c89systems/lonejson/releases/tag/v0.49.0)
-   v0.49.0 for JSON. Pin exact per-target asset URLs and SHA-256 digests. Do not
+   [c89systems/lonejson](https://github.com/c89systems/lonejson/releases/tag/v0.50.0)
+   v0.50.0 for JSON. Pin exact per-target asset URLs and SHA-256 digests. Do not
    replace lonejson with a different JSON implementation when adopting cpkt.
    No project-owned JSON parser or escaping code.
 9. External curl, OpenSSL, lonejson and their dependencies remain independent

@@ -1,7 +1,8 @@
 # Released dependency versions
 
 Audit on 2026-11-03, with JSON/storage updates on 2026-11-08 and coordinated
-cpkt/cpktmisc/lonejson/liblockdc upgrades on 2026-11-11.
+cpkt/cpktmisc/lonejson/liblockdc upgrades on 2026-11-11 and lonejson 0.50.0
+on 2026-11-12.
 `cmake/dependencies.json` records the authoritative URLs and
 SHA-256 values. Select stable releases and published version tags; exclude
 prereleases and development branches. SDKs come from release assets, including
@@ -19,7 +20,7 @@ liblockdc; no adjacent dependency repository is built here.
 | Vulkan loader | SDK 1.4.363.0 | [1.4.367](https://github.com/KhronosGroup/Vulkan-Loader/tree/v1.4.367) |
 | SPIRV-LLVM-Translator | 23.1.0 | [23.1.3](https://github.com/KhronosGroup/SPIRV-LLVM-Translator/releases/tag/v23.1.3) |
 | llama.cpp | v0.8.0 | Already current: [stable v0.8.0](https://github.com/ggml-org/llama.cpp/releases/tag/v0.8.0) |
-| lonejson | 0.47.0 | [0.49.0](https://github.com/c89systems/lonejson/releases/tag/v0.49.0), ABI 29 |
+| lonejson | 0.49.0 | [0.50.0](https://github.com/c89systems/lonejson/releases/tag/v0.50.0), ABI 29 |
 | SPIRV-Tools | 2026.4 | Already current: [2026.4](https://github.com/KhronosGroup/SPIRV-Tools/releases/tag/v2026.4) |
 | SPIR-V headers | SDK 1.4.363.0 | Latest SDK tag; Tools uses its own exact [released DEPS revision](https://github.com/KhronosGroup/SPIRV-Tools/blob/v2026.4/DEPS), `496543121ce6419f23d6fa5d7194ba66c36212d2` |
 | Translator SPIR-V headers | Shared the Tools input | Exact revision `cb42dec3830d3ac67fa449ecdc0c0f73d5e74498` required by [Translator 23.1.3](https://github.com/KhronosGroup/SPIRV-LLVM-Translator/blob/v23.1.3/spirv-headers-tag.conf) |
@@ -38,8 +39,11 @@ worker-stack repairs in its bundled libraries. The optional cpktdb package is
 not consumed by libailo or required by the selected core storage SDK components.
 No database SDK is added to this dependency set.
 
-Lonejson 0.49.0 retains 0.48's fallible mapped-record init/reset/cleanup API and
-adds a resumable value visitor; its shared ABI is 29. Libailo's path-aware JSON
+Lonejson 0.50.0 retains 0.48's fallible mapped-record init/reset/cleanup API and
+0.49's resumable value visitor; its shared ABI remains 29. Array-stream
+constructors now initialize error outputs before validation and allocation.
+Liblockdc 0.31.0's minimum lonejson 0.49.0 requirement accepts this compatible
+SDK without a storage dependency upgrade. Libailo's path-aware JSON
 projection still uses the mapped visitor because the new direct stream supplies
 events without paths. Initialization is checked, array-stream record reuse is
 explicitly caller-owned, and the sole JSON-value handle uses direct cleanup,
@@ -57,7 +61,7 @@ page of mapping-alignment slack. Musl uses its natural default attributes;
 glibc test processes set default attributes and disable the stack cache. This qualifies those paths,
 not arbitrary native call chains. Existing dated qualification below remains
 historical; current native build/test logs are under
-`build/dependency-upgrade-20261111/logs/`.
+`build/dependency-upgrade-20261112/logs/`.
 
 ## Integration changes
 
