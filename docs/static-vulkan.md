@@ -201,7 +201,7 @@ taken from its package database or library directories.
 require installed LLVM 23 development tools, matching Clang development headers
 and static LLVM/Clang libraries in the same SDK prefix, Meson >= 1.4, Ninja, Mako
 and PyYAML. The translator and Mesa host tools link LLVM statically.
-Zlib and libxml2 come from the pinned native cpkt v0.7.0 SDK; Zstandard comes
+Zlib and libxml2 come from the pinned native cpkt v0.8.0 SDK; Zstandard comes
 from cpktmisc v0.4.0. CMake receives explicit static archive/header paths and
 Meson uses a scoped `llvm-config` adapter for those same provider paths. Unknown
 LLVM system-library dependencies fail rather than falling back to host packages.

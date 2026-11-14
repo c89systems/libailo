@@ -2,7 +2,7 @@
 
 Audit on 2026-11-03, with JSON/storage updates on 2026-11-08 and coordinated
 cpkt/cpktmisc/lonejson/liblockdc upgrades on 2026-11-11 and lonejson 0.50.0
-on 2026-11-12.
+on 2026-11-12, followed by cpkt 0.8.0 on 2026-11-14.
 `cmake/dependencies.json` records the authoritative URLs and
 SHA-256 values. Select stable releases and published version tags; exclude
 prereleases and development branches. SDKs come from release assets, including
@@ -10,7 +10,7 @@ liblockdc; no adjacent dependency repository is built here.
 
 | Component | Previous pin | Selected release / evidence |
 | --- | --- | --- |
-| cpkt | 0.6.1 | [0.7.0](https://github.com/c89systems/cpkt/releases/tag/v0.7.0) |
+| cpkt | 0.7.0 | [0.8.0](https://github.com/c89systems/cpkt/releases/tag/v0.8.0) |
 | cpktmisc | 0.3.0 | [0.4.0](https://github.com/c89systems/cpktmisc/releases/tag/v0.4.0) |
 | liblockdc | 0.29.0 | [0.31.0](https://github.com/c89systems/liblockdc/releases/tag/v0.31.0), ABI 9 |
 | liblql | 0.4.0 | [0.4.1](https://github.com/c89systems/liblql/releases/tag/v0.4.1), ABI 0 |
@@ -34,8 +34,11 @@ individually with workstation libraries or privately rebuilt copies. Meson,
 glslc and matching LLVM/Clang 23 development tools remain workstation
 prerequisites; this refresh does not modify the workstation installation.
 
-The current cpkt 0.7.0/cpktmisc 0.4.0 pair includes heap-backed scratch and
-worker-stack repairs in its bundled libraries. The optional cpktdb package is
+The current cpkt 0.8.0/cpktmisc 0.4.0 pair retains heap-backed scratch and
+worker-stack repairs in its bundled libraries. Cpkt 0.8.0 fixes OpenSSL error
+printing under allocation failure without changing its public C API or shared
+ABI; OpenSSL remains 3.6.5. Static consumers must relink to receive the fix.
+The optional cpktdb package is
 not consumed by libailo or required by the selected core storage SDK components.
 No database SDK is added to this dependency set.
 
@@ -61,7 +64,7 @@ page of mapping-alignment slack. Musl uses its natural default attributes;
 glibc test processes set default attributes and disable the stack cache. This qualifies those paths,
 not arbitrary native call chains. Existing dated qualification below remains
 historical; current native build/test logs are under
-`build/dependency-upgrade-20261112/logs/`.
+`build/dependency-upgrade-20261114/logs/`.
 
 ## Integration changes
 

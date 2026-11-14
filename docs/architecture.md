@@ -76,8 +76,8 @@ it does not defer the required local multi-GPU implementation.
    providers and multi-GPU layer splitting. Single-GPU qualification does not
    replace the multi-GPU requirement.
 8. Use released SDK bundles from
-   [c89systems/cpkt](https://github.com/c89systems/cpkt/releases/tag/v0.7.0)
-   v0.7.0 for curl/OpenSSL, independent
+   [c89systems/cpkt](https://github.com/c89systems/cpkt/releases/tag/v0.8.0)
+   v0.8.0 for curl/OpenSSL, independent
    [cpktmisc](https://github.com/c89systems/cpktmisc/releases/tag/v0.4.0)
    v0.4.0 for private libffi 3.8.0 callback support, and
    [c89systems/lonejson](https://github.com/c89systems/lonejson/releases/tag/v0.50.0)

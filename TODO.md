@@ -1,6 +1,6 @@
 # Forward work
 
-Updated 2026-11-12. This is the implementation backlog, with observable completion
+Updated 2026-11-14. This is the implementation backlog, with observable completion
 conditions. GPU qualification is still open. Fix correctness before making
 performance or hardware-support claims. Run builds and tests serially.
 
@@ -231,7 +231,8 @@ Halo assessment are under ignored `stash/`; they must remain uncommitted.
 All direct dependency releases were rechecked 2026-11-03; lonejson and liblockdc
 were upgraded again on 2026-11-08, followed by cpkt 0.7.0, cpktmisc 0.4.0,
 lonejson 0.49.0 and liblockdc 0.31.0 on 2026-11-11. Lonejson advances to 0.50.0
-on 2026-11-12 with ABI 29 unchanged. Exact release sources and the upgrade record
+on 2026-11-12 with ABI 29 unchanged; cpkt advances to 0.8.0 on 2026-11-14.
+Exact release sources and the upgrade record
 are in [dependency versions](docs/dependency-versions.md).
 Updating a pin does not establish that upstream fixes Raphael. Keep SDK compression/XML dependencies private;
 never substitute workstation libraries for cpkt/cpktmisc.
@@ -242,7 +243,7 @@ never substitute workstation libraries for cpkt/cpktmisc.
 | liblql | 0.4.1, ABI 0 | Latest released SDK; no adjacent-source build. |
 | Mesa | 26.2.6 | Latest stable; retains the Raphael repair. 26.3 release candidates are excluded. |
 | llama.cpp | v0.8.0 | Stable release with 13 ordered patches, including the Raphael precision policy, bounded submissions and regression cases. Includes the upstream AMD KV fix. See the [integration record](vendor/llama/README.md). Rolling b12078 is prerelease. |
-| cpkt | 0.7.0 | Adds heap-backed CRC scratch and Lua native-stack guards. Static users must relink. |
+| cpkt | 0.8.0 | Fixes OpenSSL error printing under allocation failure; retains prior worker-stack fixes and public API/ABI. Static users must relink. |
 | cpktmisc | 0.4.0 | Requires cpkt 0.7.0; moves large scratch to the heap and bounds its FFI facade. Native `ffi_*` callers bypass those admission limits. cpktdb is not used. |
 | SPIRV-LLVM-Translator | 23.1.3 | Latest release; retains LLVM/Clang 23 compatibility. |
 | SPIRV-Tools / glslang | 2026.4 / 16.6.0 | Match the published [Tools](https://github.com/KhronosGroup/SPIRV-Tools/releases/tag/v2026.4) / [glslang](https://github.com/KhronosGroup/glslang/releases/tag/16.6.0) releases checked; no upgrade justified by age alone. |

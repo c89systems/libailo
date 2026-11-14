@@ -7,7 +7,7 @@ contract is in [docs/architecture.md](docs/architecture.md).
 ## Implementation state
 
 The dependency/build foundation is present: pinned llama.cpp v0.8.0, CPU and
-Vulkan backends, public multimodal libraries, cpkt v0.7.0 and cpktmisc v0.4.0, lonejson
+Vulkan backends, public multimodal libraries, cpkt v0.8.0 and cpktmisc v0.4.0, lonejson
 v0.50.0, libpslog v0.13.0, and pinned Vulkan/SPIR-V components. The
 [release audit](docs/dependency-versions.md) records current versions and validation,
 including liblockdc 0.31.0 and liblql 0.4.1. The static/shared project libraries
@@ -329,7 +329,7 @@ install-tree verification does not constitute a release or completed SDK.
 
 For CMake, use `find_package(ailo CONFIG REQUIRED COMPONENTS static)` or
 `COMPONENTS shared`, then link `ailo::static` or `ailo::shared`. Static consumers
-supply a compatible cpkt core SDK (baseline v0.7.0) through `CMAKE_PREFIX_PATH` or
+supply a compatible cpkt core SDK (baseline v0.8.0) through `CMAKE_PREFIX_PATH` or
 `ailo_EXTERNAL_ROOT`. The metadata owns native and GNU runtime archive ordering,
 so C-only consumers do not need to enable C++ or write private library lists.
 `pkg-config --cflags --libs ailo` selects the shared library;
