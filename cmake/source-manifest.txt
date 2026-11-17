@@ -407,3 +407,4 @@ tests/vision_rfdetr_inference.cpp
 tests/fixtures/rfdetr.json
 tests/rfdetr_vulkan.cpp
 lua/tests/vision_rfdetr_inference.lua
+tests/vision_rfdetr_lifecycle.cpp

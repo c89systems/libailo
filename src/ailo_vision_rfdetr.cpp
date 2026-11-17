@@ -94,7 +94,8 @@ struct ailo_vision_rfdetr {
   ailo_vision_rfdetr_config config;
   std::string device, last_error;
   std::mutex mutex;
-  std::atomic<bool> cancelled{false};
+  std::atomic<uint64_t> cancel_epoch{0};
+  uint64_t operation_epoch = 0;
   bool backend_owned = false, progress_failed = false;
   std::unique_ptr<ailo::client::logging_state> logging;
   std::unique_ptr<loaded_model> loaded;
@@ -108,8 +109,9 @@ struct ailo_vision_rfdetr {
       backend_owned = true;
     }
   }
+  bool is_cancelled() const { return cancel_epoch.load() != operation_epoch; }
   void checkpoint() const {
-    if (cancelled.load())
+    if (is_cancelled())
       throw failure(AILO_CANCELLED, "RF-DETR operation cancelled");
   }
   void load(size_t ambient_bytes = 0);
@@ -118,7 +120,7 @@ struct ailo_vision_rfdetr {
 };
 namespace {
 bool abort_operation(void *user) {
-  return static_cast<ailo_vision_rfdetr *>(user)->cancelled.load();
+  return static_cast<ailo_vision_rfdetr *>(user)->is_cancelled();
 }
 void native_log(rfdetr_log_level level, const char *message,
                 void *user) noexcept {
@@ -142,7 +144,7 @@ void native_log(rfdetr_log_level level, const char *message,
 int progress(void *user, unsigned shard, unsigned shards, ailo_u64 bytes,
              ailo_u64 total) {
   auto &self = *static_cast<ailo_vision_rfdetr *>(user);
-  if (self.cancelled.load())
+  if (self.is_cancelled())
     return 0;
   try {
     const auto &input = self.source.value;
@@ -170,10 +172,14 @@ ailo_status operation(ailo_vision_rfdetr *self, ailo_error *error,
     return ailo_error_set(error, AILO_INVALID_ARGUMENT,
                           "A live RF-DETR context is required");
   return boundary(error, [&] {
+    // Capture before taking the mutex: a cancel after another caller observes
+    // BUSY must not be erased by resetting a boolean inside the new operation.
+    // An idle cancel is naturally consumed by the next call's fresh snapshot.
+    const auto epoch = self->cancel_epoch.load();
     std::unique_lock<std::mutex> lock(self->mutex, std::try_to_lock);
     if (!lock.owns_lock())
       throw failure(AILO_BUSY, "RF-DETR context has an active operation");
-    self->cancelled.store(false);
+    self->operation_epoch = epoch;
     self->last_error.clear();
     ailo::client::log_scope logger(self->logging.get(), phase);
     rfdetr::log_scope native(native_log, self);
@@ -463,6 +469,9 @@ void ailo_vision_rfdetr::detect(const rfdetr_image &image,
   if (output.class_logits.empty() || output.bbox_cxcywh.empty())
     throw failure(AILO_MODEL_FAILED,
                   "RF-DETR forward produced no model outputs");
+  // The native allocation shares this result's budget with its C++ owner and
+  // public views; charge the already-live owner before allocating detections.
+  const size_t native_budget = config.max_result_bytes - sizeof(result_owner);
   if (options.masks) {
     if (output.masks.empty())
       throw failure(AILO_MODEL_FAILED, "RF-DETR model omitted requested masks");
@@ -472,14 +481,14 @@ void ailo_vision_rfdetr::detect(const rfdetr_image &image,
         options.mask_threshold, c.num_queries, c.num_classes,
         options.score_threshold, static_cast<uint32_t>(options.max_results),
         options.class_ids, options.class_count, image.width, image.height,
-        config.max_result_bytes, &result.native, &result.native_count,
-        abort_operation, this));
+        native_budget, &result.native, &result.native_count, abort_operation,
+        this));
   } else
     check(rfdetr_select_detections(
         output.class_logits.data(), output.bbox_cxcywh.data(), c.num_queries,
         c.num_classes, options.score_threshold,
         static_cast<uint32_t>(options.max_results), options.class_ids,
-        options.class_count, image.width, image.height, config.max_result_bytes,
+        options.class_count, image.width, image.height, native_budget,
         &result.native, &result.native_count, abort_operation, this));
   checkpoint();
   size_t bytes =
@@ -589,7 +598,7 @@ AILO_PUBLIC ailo_status ailo_vision_rfdetr_detect(
                                 "RF-DETR codec exceeds working-memory limit");
                 value.checkpoint();
               },
-              [&] { return value.cancelled.load(); },
+              [&] { return value.is_cancelled(); },
               [&](const unsigned char *data, int w, int h) {
                 rfdetr_image image{w,
                                    h,
@@ -717,7 +726,7 @@ AILO_PUBLIC ailo_status ailo_vision_rfdetr_devices(ailo_vision_rfdetr *self,
 }
 AILO_PUBLIC void ailo_vision_rfdetr_cancel(ailo_vision_rfdetr *self) {
   if (self)
-    self->cancelled.store(true);
+    self->cancel_epoch.fetch_add(1);
 }
 AILO_PUBLIC void ailo_vision_rfdetr_destroy(ailo_vision_rfdetr *self) {
   delete self;
