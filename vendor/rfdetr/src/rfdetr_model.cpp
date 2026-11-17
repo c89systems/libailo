@@ -173,7 +173,7 @@ ForwardOutput rfdetr_model_forward(const Model& m,
         ggml_set_output(proj);
     }
 
-    ggml_cgraph* graphA = ggml_new_graph_custom(gctxA, /*size*/ 16384, /*grads*/ false);
+    ggml_cgraph* graphA = ggml_new_graph_custom(gctxA, graph_capacity, /*grads*/ false);
     ggml_build_forward_expand(graphA, ts.cls_all);
     ggml_build_forward_expand(graphA, ts.bbox_all);
     ggml_build_forward_expand(graphA, memory_tokens);
@@ -391,7 +391,7 @@ ForwardOutput rfdetr_model_forward(const Model& m,
     ggml_set_output(cls_logits_t);
     ggml_set_output(bbox_delta_t);
 
-    ggml_cgraph* graphB = ggml_new_graph_custom(gctxB, /*size*/ 16384, /*grads*/ false);
+    ggml_cgraph* graphB = ggml_new_graph_custom(gctxB, graph_capacity, /*grads*/ false);
     ggml_build_forward_expand(graphB, cls_logits_t);
     ggml_build_forward_expand(graphB, bbox_delta_t);
     if (seg_masks_t) {

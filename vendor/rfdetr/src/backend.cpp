@@ -51,6 +51,17 @@ bool admit(BackendCtx& ctx, size_t a, size_t b) {
     return true;
 }
 }
+size_t backend_ctx_metadata_bytes(bool gpu) {
+    // The pinned GGML scheduler reserves up to 30 split inputs and two tensor
+    // descriptors per input for every graph node, even with parallel=false.
+    // Reserve 64 descriptors plus 8 KiB/node for its maps, split arrays, graph
+    // copies and our source-edge snapshots. The two CPU allocators need only
+    // their planning tables. Recheck these bounds when updating the GGML pin;
+    // backend/driver-private allocations are outside this managed-memory cap.
+    return gpu ? graph_capacity * (64 * ggml_tensor_overhead() + 8192) +
+                     ggml_graph_overhead_custom(graph_capacity, false)
+               : graph_capacity * 1024;
+}
 ggml_backend_t init_backend(int threads, rfdetr_status* status) {
     auto* cpu = ggml_backend_cpu_init();
     if (cpu && threads > 0) ggml_backend_cpu_set_n_threads(cpu, threads);
@@ -74,7 +85,7 @@ BackendCtx init_backend_ctx(int threads, rfdetr_status* status, ggml_backend_dev
             ggml_backend_t backends[] = {ctx.gpu, ctx.cpu};
             ggml_backend_buffer_type_t bufts[] = {ggml_backend_get_default_buffer_type(ctx.gpu),
                                                   ggml_backend_get_default_buffer_type(ctx.cpu)};
-            ctx.sched = ggml_backend_sched_new(backends, bufts, 2, 16384, false, true);
+            ctx.sched = ggml_backend_sched_new(backends, bufts, 2, graph_capacity, false, true);
         }
         // A selected device is a placement commitment, never a CPU retry.
         if (!ctx.gpu || !ctx.sched) {

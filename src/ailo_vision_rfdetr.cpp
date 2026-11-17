@@ -371,6 +371,15 @@ void ailo_vision_rfdetr::load(size_t ambient_bytes) {
       throw failure(AILO_OUT_OF_RANGE, "RF-DETR class name exceeds 64 KiB");
     ailo::client::require_utf8(name.data(), name.size());
   }
+  const size_t bookkeeping =
+      rfdetr::backend_ctx_metadata_bytes(chosen != nullptr);
+  size_t fixed = add(bookkeeping, add(ggml_get_mem_size(model.meta),
+                                      ggml_get_mem_size(model.extras_ctx)));
+  fixed = add(fixed, mul(gguf_get_data_offset(model.gguf), 4));
+  fixed = add(fixed, mul(static_cast<size_t>(config.threads), 128 * 1024));
+  if (fixed > working_limit - ambient_bytes)
+    throw failure(AILO_OUT_OF_RANGE,
+                  "RF-DETR backend bookkeeping exceeds working-memory limit");
   next->backend = rfdetr::init_backend_ctx(config.threads, &native, chosen);
   check(native, last_error);
   auto &backend = next->backend;
@@ -378,13 +387,11 @@ void ailo_vision_rfdetr::load(size_t ambient_bytes) {
   backend.cancelled = abort_operation;
   backend.cancel_user = this;
   auto buft = rfdetr::backend_ctx_weight_buft(backend);
-  size_t fixed = add(
-      ggml_backend_alloc_ctx_tensors_from_buft_size(model.meta, buft),
-      ggml_backend_alloc_ctx_tensors_from_buft_size(model.extras_ctx, buft));
-  fixed = add(fixed, add(ggml_get_mem_size(model.meta),
-                         ggml_get_mem_size(model.extras_ctx)));
-  fixed = add(fixed, mul(gguf_get_data_offset(model.gguf), 4));
-  fixed = add(fixed, mul(static_cast<size_t>(config.threads), 128 * 1024));
+  fixed =
+      add(fixed,
+          add(ggml_backend_alloc_ctx_tensors_from_buft_size(model.meta, buft),
+              ggml_backend_alloc_ctx_tensors_from_buft_size(model.extras_ctx,
+                                                            buft)));
   backend.fixed_bytes = fixed;
   const size_t tokens =
       mul(c.image_size / c.patch_size, c.image_size / c.patch_size);

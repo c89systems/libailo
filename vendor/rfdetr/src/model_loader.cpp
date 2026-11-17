@@ -359,6 +359,7 @@ Model* model_load(const std::string& path, rfdetr_status* out_status) {
         !c.two_stage.n_groups || c.two_stage.n_groups > 64 ||
         c.backbone.global_attn_indices.size() > c.backbone.depth ||
         c.backbone.out_feature_indices.empty() ||
+        c.backbone.out_feature_indices.size() > 4 ||
         c.backbone.out_feature_indices.size() > c.backbone.depth)
         return fail(RFDETR_ERR_MODEL_FORMAT, "invalid RF-DETR graph dimensions");
     for (auto i : c.backbone.global_attn_indices)

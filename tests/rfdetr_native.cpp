@@ -134,6 +134,11 @@ void loader_contract(const char *path) {
   gguf_set_arr_data(g, "rfdetr.backbone.out_feature_indices", GGUF_TYPE_INT32,
                     duplicate_stages, 4);
   require(!load());
+  const int32_t excessive_stages[] = {2, 3, 6, 9, 12};
+  gguf_set_arr_data(g, "rfdetr.backbone.out_feature_indices", GGUF_TYPE_INT32,
+                    excessive_stages, 5);
+  gguf_set_val_u32(g, "rfdetr.projector.in_dim", 160);
+  require(!load()); // The backbone publishes at most four feature maps.
 }
 void exercise(const char *path) {
   int outer = 0, inner = 0;

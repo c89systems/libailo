@@ -5,6 +5,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -248,6 +249,13 @@ void inference(const std::filesystem::path &root, bool vulkan) {
               !raw,
           "Working-memory admission");
   config.max_working_bytes = {};
+  if (vulkan) {
+    config.max_working_bytes = ailo_u64_from_ulong(256 * 1024 * 1024);
+    require(ailo_vision_rfdetr_create(&config, &raw, &e) == AILO_OUT_OF_RANGE &&
+                !raw && std::strstr(e.message, "backend bookkeeping"),
+            "Scheduler bookkeeping admitted before allocation");
+    config.max_working_bytes = {};
+  }
   config.lazy = 1;
   config.max_encoded_bytes = 1;
   auto limited = make(config);

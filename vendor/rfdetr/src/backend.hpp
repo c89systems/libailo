@@ -16,6 +16,9 @@
 #include <string>
 #include <vector>
 namespace rfdetr {
+constexpr size_t graph_capacity = 16384;
+// Conservative admission reserve for host allocator/scheduler bookkeeping.
+size_t backend_ctx_metadata_bytes(bool gpu);
 struct BackendCtx {
     ggml_backend_t cpu = nullptr, gpu = nullptr;
     ggml_threadpool_t threadpool = nullptr;
