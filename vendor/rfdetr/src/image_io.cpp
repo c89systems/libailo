@@ -61,38 +61,37 @@ extern "C" rfdetr_status rfdetr_preprocess(const rfdetr_image* img,
          * instead selects Mitchell/cubic and rounds back to uint8, which
          * materially shifts borderline detection scores.
          *
-         * Source coordinates and interpolation weights are computed in double.
-         * In float they drift: ((float)w + 0.5f) * scale_x - 0.5f loses enough
-         * of the fraction on wide sources (~1.5e-4 of a weight at width 2471)
-         * to move a normalized output value by ~5e-5, and the error grows with
-         * the source width. The sampled pixels and the output stay float. */
-        const double scale_x = (double)img->width  / (double)target_w;
-        const double scale_y = (double)img->height / (double)target_h;
+         * Match PyTorch's F32 coordinate arithmetic as well as the formula.
+         * Double coordinates move pixels relative to torchvision's F32 tensor
+         * resize. Source samples enter [0,1] before interpolation, matching
+         * to_tensor -> resize -> normalize rather than resizing uint8. */
+        const float scale_x = (float)img->width  / (float)target_w;
+        const float scale_y = (float)img->height / (float)target_h;
         for (int h = 0; h < target_h; ++h) {
             if (img->cancelled && img->cancelled(img->cancel_user)) {
                 std::free(buf); return RFDETR_ERR_CANCELLED;
             }
-            const double src_y  = ((double)h + 0.5) * scale_y - 0.5;
+            const float src_y  = ((float)h + 0.5f) * scale_y - 0.5f;
             const int    y0_raw = (int)std::floor(src_y);
             const int    y0     = std::clamp(y0_raw,     0, img->height - 1);
             const int    y1     = std::clamp(y0_raw + 1, 0, img->height - 1);
-            const float  wy     = (float)(src_y - (double)y0_raw);
+            const float  wy     = src_y - y0_raw;
 
             for (int w = 0; w < target_w; ++w) {
-                const double src_x  = ((double)w + 0.5) * scale_x - 0.5;
+                const float src_x  = ((float)w + 0.5f) * scale_x - 0.5f;
                 const int    x0_raw = (int)std::floor(src_x);
                 const int    x0     = std::clamp(x0_raw,     0, img->width - 1);
                 const int    x1     = std::clamp(x0_raw + 1, 0, img->width - 1);
-                const float  wx     = (float)(src_x - (double)x0_raw);
+                const float  wx     = src_x - x0_raw;
 
                 for (int c = 0; c < 3; ++c) {
-                    const float p00 = (float)img->data[(size_t)y0 * img->stride + (size_t)x0 * 3 + c];
-                    const float p01 = (float)img->data[(size_t)y0 * img->stride + (size_t)x1 * 3 + c];
-                    const float p10 = (float)img->data[(size_t)y1 * img->stride + (size_t)x0 * 3 + c];
-                    const float p11 = (float)img->data[(size_t)y1 * img->stride + (size_t)x1 * 3 + c];
-                    const float top    = p00 + (p01 - p00) * wx;
-                    const float bottom = p10 + (p11 - p10) * wx;
-                    float v = (top + (bottom - top) * wy) / 255.0f;
+                    const float p00 = img->data[(size_t)y0 * img->stride + (size_t)x0 * 3 + c] / 255.0f;
+                    const float p01 = img->data[(size_t)y0 * img->stride + (size_t)x1 * 3 + c] / 255.0f;
+                    const float p10 = img->data[(size_t)y1 * img->stride + (size_t)x0 * 3 + c] / 255.0f;
+                    const float p11 = img->data[(size_t)y1 * img->stride + (size_t)x1 * 3 + c] / 255.0f;
+                    const float top    = p00 * (1 - wx) + p01 * wx;
+                    const float bottom = p10 * (1 - wx) + p11 * wx;
+                    float v = top * (1 - wy) + bottom * wy;
                     v = (v - mean[c]) / std_[c];
                     buf[(size_t)c * target_h * target_w + (size_t)h * target_w + w] = v;
                 }

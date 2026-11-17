@@ -7,6 +7,7 @@
 #include "projector.hpp"
 #include "trace.hpp"
 #include "common.hpp"
+#include "transformer_ops.hpp"
 
 #include "ggml.h"
 
@@ -55,10 +56,9 @@ ggml_tensor* convx(ggml_context* ctx, ggml_tensor* x, ggml_tensor* kernel,
     const int kh = (int)kernel->ne[1];
     const int p0 = kw / 2;
     const int p1 = kh / 2;
-    ggml_tensor* y = ggml_conv_2d(ctx, kernel, x,
+    ggml_tensor* y = ops::conv2d(ctx, kernel, x,
                                   /*s0*/ 1, /*s1*/ 1,
-                                  /*p0*/ p0, /*p1*/ p1,
-                                  /*d0*/ 1, /*d1*/ 1);
+                                  /*p0*/ p0, /*p1*/ p1);
     y = channel_layer_norm(ctx, y, norm_w, norm_b);
     y = ggml_silu(ctx, y);
     return y;

@@ -153,8 +153,13 @@ struct TensorSpec {
     std::string name;
     int64_t ne[4];
     bool quantizable;
+    bool f16_allowed;
 };
 std::vector<TensorSpec> expected_tensor_specs(const Config& cfg);
+
+/* Host consumers must honor weight storage: F16 is not float-addressable.
+ * Reads are synchronous; conversion uses a bounded heap chunk. */
+rfdetr_status tensor_read_f32(const ::ggml_tensor*, float*, size_t count);
 
 /* Count the segmentation-head blocks actually present in `m.tensors`, by
  * probing `segmentation_head.blocks.N.dwconv.weight` for N = 0, 1, 2, ...

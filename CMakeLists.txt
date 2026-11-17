@@ -234,6 +234,37 @@ if(AILO_BUILD_TESTS)
   target_compile_options(ailo_rfdetr_native_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
   target_link_options(ailo_rfdetr_native_test PRIVATE -Wl,--wrap=calloc)
   ailo_local_executable(ailo_rfdetr_native_test)
+  add_executable(ailo_vision_rfdetr_inference_test tests/vision_rfdetr_inference.cpp)
+  if(TARGET ailo_static)
+    target_link_libraries(ailo_vision_rfdetr_inference_test PRIVATE ailo_static)
+  else()
+    target_link_libraries(ailo_vision_rfdetr_inference_test PRIVATE ailo_shared)
+  endif()
+  target_link_libraries(ailo_vision_rfdetr_inference_test PRIVATE ailo-rfdetr ggml Threads::Threads)
+  target_compile_features(ailo_vision_rfdetr_inference_test PRIVATE cxx_std_17)
+  target_compile_options(ailo_vision_rfdetr_inference_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  ailo_local_executable(ailo_vision_rfdetr_inference_test)
+  set(AILO_RFDETR_REFERENCE_ROOT "" CACHE PATH "Explicitly prepared RF-DETR checkpoints, GGUFs and CPU oracle data")
+  set(AILO_RFDETR_REFERENCE_PYTHON "" CACHE FILEPATH "Python with pinned RF-DETR preparation requirements; never a runtime dependency")
+  if(AILO_RFDETR_REFERENCE_ROOT)
+    foreach(variant nano seg-nano)
+      foreach(precision f32 f16)
+        add_test(NAME vision-rfdetr-inference-${variant}-${precision}
+          COMMAND ailo_vision_rfdetr_inference_test "${AILO_RFDETR_REFERENCE_ROOT}/${variant}-${precision}.gguf"
+            "${AILO_RFDETR_REFERENCE_ROOT}/${variant}-reference" cpu ${precision})
+        set_tests_properties(vision-rfdetr-inference-${variant}-${precision} PROPERTIES TIMEOUT 120
+          LABELS "model;integration;vision" ENVIRONMENT "GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0")
+      endforeach()
+    endforeach()
+    if(AILO_RFDETR_REFERENCE_PYTHON)
+      add_custom_target(ailo_rfdetr_reference_data
+        COMMAND "${AILO_RFDETR_REFERENCE_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/vision_rfdetr_reference.py"
+          nano "${AILO_RFDETR_REFERENCE_ROOT}/nano.pth" "${AILO_RFDETR_REFERENCE_ROOT}/dog.jpeg" "${AILO_RFDETR_REFERENCE_ROOT}/nano-reference"
+        COMMAND "${AILO_RFDETR_REFERENCE_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/vision_rfdetr_reference.py"
+          seg-nano "${AILO_RFDETR_REFERENCE_ROOT}/seg-nano.pth" "${AILO_RFDETR_REFERENCE_ROOT}/dog.jpeg" "${AILO_RFDETR_REFERENCE_ROOT}/seg-nano-reference"
+        VERBATIM)
+    endif()
+  endif()
   add_test(NAME rfdetr-native COMMAND ailo_rfdetr_native_test "${CMAKE_CURRENT_BINARY_DIR}/rfdetr-invalid.gguf")
   set_tests_properties(rfdetr-native PROPERTIES TIMEOUT 10 LABELS "unit;local;vision" ENVIRONMENT "GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0")
   add_test(NAME rfdetr-provenance COMMAND "${CMAKE_COMMAND}" "-DAILO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rfdetr_provenance.cmake")

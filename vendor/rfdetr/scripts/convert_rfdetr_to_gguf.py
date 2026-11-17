@@ -3,11 +3,12 @@
 # https://github.com/localai-org/rf-detr.cpp/blob/98d0f381b832ef08a608b65c7dd78db066ed8b9a/scripts/convert_rfdetr_to_gguf.py
 # Copyright 2026 Ettore Di Giacinto <mudler@localai.io>.
 # SPDX-License-Identifier: Apache-2.0
-# Attribution additions: Copyright 2026 C89 Systems AB.
+# Local modifications and attribution: Copyright 2026 C89 Systems AB.
 """Convert an upstream rfdetr PyTorch checkpoint to GGUF (format v2).
 
 Usage:
     python scripts/convert_rfdetr_to_gguf.py --variant base \
+        --checkpoint /path/to/official-checkpoint.pth \
         --output rfdetr-base-f16.gguf \
         [--dtype f16|f32|q4_0|q4_1|q5_0|q5_1|q8_0] [--dry-run]
 
@@ -43,8 +44,8 @@ Format version: "2" (see docs/conversion.md).
 
 What this script does
 ---------------------
-1. Loads `RFDETRBase()` (downloads ~355 MB to ~/.roboflow on first run).
-2. Extracts the underlying nn.Module via `m.model.model` (LWDETR).
+1. Reads an explicitly prepared local checkpoint; never downloads weights.
+2. Extracts its model state dictionary without constructing another model.
 3. Builds a {gguf_tensor_name -> source_state_dict_key} map from the live
    state_dict, slicing the multi-group query tensors down to group 0 and
    skipping training-only entries (mask_token).
@@ -247,8 +248,8 @@ def parse_args():
     p.add_argument("--dtype",
                    choices=["f16", "f32", "q4_0", "q4_1", "q5_0", "q5_1", "q8_0"],
                    default="f16")
-    p.add_argument("--checkpoint",
-                   help="Optional path to a local rfdetr .pth. Default: download via rfdetr pkg.")
+    p.add_argument("--checkpoint", required=True,
+                   help="Path to a prepared local rfdetr .pth; conversion never downloads weights.")
     p.add_argument("--trust-checkpoint", action="store_true",
                    help="Allow unsafe pickle fallback for a fully trusted legacy "
                         "checkpoint.")
@@ -262,7 +263,7 @@ def parse_args():
 #
 # transform is either:
 #   None                     -> use the tensor as-is
-#   "slice_first_300"        -> tensor[:300]      (group-0 slice of query tensors)
+#   "slice_queries"          -> tensor[:num_queries] (group-0 query tensors)
 #   "squeeze_cls"            -> tensor.reshape(-1) (drops leading 1,1)
 #   "squeeze_pos"            -> tensor[0]         (drops leading 1 to keep (n_tokens, dim))
 # ----------------------------------------------------------------------------
@@ -350,8 +351,8 @@ def build_tensor_name_map(variant_cfg):
                 TF + f"enc_out_bbox_embed.{gs}.layers.{j}.bias",   None)
 
     # ---- Decoder queries (slice to group 0) ----
-    m["decoder.queries.feat"]      = ("query_feat.weight",      "slice_first_300")
-    m["decoder.queries.refpoints"] = ("refpoint_embed.weight",  "slice_first_300")
+    m["decoder.queries.feat"]      = ("query_feat.weight",      "slice_queries")
+    m["decoder.queries.refpoints"] = ("refpoint_embed.weight",  "slice_queries")
 
     # ---- Decoder ref_point_head ----
     m["decoder.ref_point_head.layers.0.weight"] = (TF + "decoder.ref_point_head.layers.0.weight", None)
@@ -450,12 +451,14 @@ def validate(state_dict, name_map):
     return missing, unused
 
 
-def apply_transform(tensor, transform_tag):
+def apply_transform(tensor, transform_tag, num_queries):
     import numpy as np
     if transform_tag is None:
         return tensor
-    if transform_tag == "slice_first_300":
-        return tensor[:300]
+    if transform_tag == "slice_queries":
+        if len(tensor) < num_queries:
+            raise ValueError("checkpoint has fewer query embeddings than the selected variant")
+        return tensor[:num_queries]
     if transform_tag == "squeeze_cls":
         # (1, 1, dim) -> (dim,)
         return tensor.reshape(-1)
@@ -640,7 +643,7 @@ def write_gguf(out_path, variant_name, variant_cfg, name_map, state_dict,
         t = state_dict[src_key]
         # torch -> numpy
         arr = t.detach().cpu().numpy()
-        arr = apply_transform(arr, transform)
+        arr = apply_transform(arr, transform, variant_cfg["num_queries"])
         arr = np.ascontiguousarray(arr)
 
         if quant_ggml_dtype is not None and should_quantize(gguf_name, arr):
@@ -691,11 +694,6 @@ def main() -> int:
 
     try:
         import torch  # noqa: F401
-        from rfdetr import (
-            RFDETRBase, RFDETRNano, RFDETRSmall, RFDETRMedium, RFDETRLarge,
-            RFDETRSegNano, RFDETRSegSmall, RFDETRSegMedium, RFDETRSegLarge,
-            RFDETRSegXLarge, RFDETRSeg2XLarge,
-        )
         # rfdetr >= 1.9 only. Imported here so a stale rfdetr hits the same
         # friendly "missing dependency" path instead of a bare ImportError
         # halfway through the run.
@@ -705,75 +703,19 @@ def main() -> int:
               file=sys.stderr)
         return 2
 
-    _VARIANT_CLASSES = {
-        "nano":        RFDETRNano,
-        "small":       RFDETRSmall,
-        "base":        RFDETRBase,
-        "medium":      RFDETRMedium,
-        "large":       RFDETRLarge,
-        "seg-nano":    RFDETRSegNano,
-        "seg-small":   RFDETRSegSmall,
-        "seg-medium":  RFDETRSegMedium,
-        "seg-large":   RFDETRSegLarge,
-        "seg-xlarge":  RFDETRSegXLarge,
-        "seg-2xlarge": RFDETRSeg2XLarge,
-    }
-
-    print(f"Loading rfdetr-{args.variant} ...", file=sys.stderr)
-
-    if args.checkpoint:
-        # Load a local fine-tuned checkpoint. The rfdetr saver writes
-        # {"model": state_dict, "args": {"num_classes": N, ...}, ...}.
-        #
-        # Convention reminder: rfdetr's "num_classes" is the *logical* class
-        # count without the background slot, but class_embed.bias.shape[0]
-        # equals num_classes + 1 (background occupies slot 0). We read the
-        # raw head size from the checkpoint tensor (truth source) and resize
-        # the model's classification head to match BEFORE load_state_dict so
-        # the shapes line up.
-        print(f"[checkpoint] loading {args.checkpoint}", file=sys.stderr)
-        try:
-            ckpt = _safe_torch_load(args.checkpoint, trust=args.trust_checkpoint)
-        except RuntimeError as e:
-            if args.trust_checkpoint:
-                # Already opted in, so the pickle fallback was tried and still
-                # failed. No flag left to suggest.
-                print(f"error: could not load checkpoint {args.checkpoint} ({e}).",
-                      file=sys.stderr)
-            else:
-                print(f"error: {args.checkpoint} cannot be loaded safely: it likely "
-                      "contains Python objects the restricted loader refuses to "
-                      "unpickle, though a truncated or corrupt file fails the same "
-                      "way. Re-run with --trust-checkpoint if you produced this file "
-                      "or fully trust its source. That flag disables the safety check "
-                      "and lets the checkpoint execute arbitrary code while loading. "
-                      f"({e})",
-                      file=sys.stderr)
-            return 4
-        if not isinstance(ckpt, dict) or "model" not in ckpt:
-            print("error: checkpoint must be a dict with a 'model' state_dict key.",
-                  file=sys.stderr)
-            return 4
-        state = ckpt["model"]
-        if "class_embed.bias" not in state:
-            print("error: checkpoint state_dict lacks class_embed.bias — cannot resize head.",
-                  file=sys.stderr)
-            return 4
-        head_size = int(state["class_embed.bias"].shape[0])
-        # Construct the model with default num_classes, then resize the head
-        # to match the checkpoint's actual head_size. This avoids the +1
-        # background-slot ambiguity around RFDETRBase(num_classes=N).
-        rfdetr_model = _VARIANT_CLASSES[args.variant]()
-        rfdetr_model.model.model.reinitialize_detection_head(head_size)
-        rfdetr_model.model.model.load_state_dict(state, strict=False)
-        print(f"[checkpoint] loaded head_size={head_size}", file=sys.stderr)
-    else:
-        rfdetr_model = _VARIANT_CLASSES[args.variant]()
-
-    inner = rfdetr_model.model.model
-    sd = inner.state_dict()
-
-    print(f"[probe] inner module: {type(inner).__name__}", file=sys.stderr)
+    # Convert checkpoint tensors themselves. Constructing a default RFDETR
+    # first downloads unrelated weights and can conceal missing checkpoint
+    # entries behind randomly initialized parameters after a partial load.
+    print(f"[checkpoint] loading {args.checkpoint}", file=sys.stderr)
+    try:
+        ckpt = _safe_torch_load(args.checkpoint, trust=args.trust_checkpoint)
+    except (RuntimeError, OSError) as e:
+        print(f"error: cannot load checkpoint {args.checkpoint}: {e}", file=sys.stderr)
+        return 4
+    if not isinstance(ckpt, dict) or not isinstance(ckpt.get("model"), dict):
+        print("error: checkpoint must contain a 'model' state_dict", file=sys.stderr)
+        return 4
+    sd = ckpt["model"]
     print(f"[probe] state_dict entries: {len(sd)}", file=sys.stderr)
 
     variant_cfg = VARIANTS[args.variant]

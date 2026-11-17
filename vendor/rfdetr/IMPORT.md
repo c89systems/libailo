@@ -16,3 +16,5 @@ Maintained in-tree fork; edit directly, without a patch series.
 Modification notices in imported files identify adaptations. See `../../NOTICES`
 for distribution attribution; model weights are separate inputs.
 Local modifications are maintained by C89 Systems AB.
+The F32 convolution composition in `src/transformer_ops.cpp` additionally
+derives from GGML in llama.cpp v0.8.0 (MIT); it carries an inline notice.

@@ -43,6 +43,14 @@ struct ForwardOutput {
     int num_classes = 0;
 };
 
+/* Optional qualification observations before discontinuous top-K selection.
+ * No extra snapshots are made during ordinary inference. Query order may
+ * change under F16 rounding even when selected detections stay accurate. */
+struct ForwardDiagnostics {
+    std::vector<float> proposal_logits;
+    std::vector<int> proposal_indices;
+};
+
 /* Run the full forward pipeline end-to-end:
  *
  *   preprocessed input → backbone → projector → two_stage init → CPU top-K
@@ -57,7 +65,8 @@ struct ForwardOutput {
  * Returns empty vectors in the ForwardOutput on failure. */
 ForwardOutput rfdetr_model_forward(const Model& m,
                                    const float* input_data, int input_size,
-                                   BackendCtx& bctx, bool masks = true);
+                                   BackendCtx& bctx, bool masks = true,
+                                   ForwardDiagnostics* diagnostics = nullptr);
 
 /* Single-backend overload for tests / parity harnesses that don't need BLAS
  * dispatch. Internally builds a transient BackendCtx with only `cpu` set. */

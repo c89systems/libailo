@@ -124,3 +124,11 @@ download no models during ordinary builds or fast unit checks. LocalAI's
 not official Roboflow artifacts; they may be used only with pinned provenance
 and matching conversion metadata. No browser login, click-through or paid-model
 dependency. Roboflow HTTP compatibility is specified after native qualification.
+
+Optional CPU oracle checks use `tests/fixtures/rfdetr.json` for exact input
+identities. Set `AILO_RFDETR_REFERENCE_ROOT` to a prepared directory with
+`nano.pth`, `seg-nano.pth`, `dog.jpeg` and converted `<variant>-<f32|f16>.gguf`.
+Set `AILO_RFDETR_REFERENCE_PYTHON` to the pinned preparation environment; the
+explicit `ailo_rfdetr_reference_data` target generates PyTorch references there.
+CTest's `vision-rfdetr-inference-*` cases require those files, compare owned
+public results and observe 128 KiB workers. No fixture is downloaded by CMake.

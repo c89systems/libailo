@@ -1,0 +1,22 @@
+{
+  "models": {
+    "nano": {
+      "url": "https://repo.roboflow.com/rfdetr/nano_coco/checkpoint_best_regular.pth",
+      "sha256": "d8d6b9ee57d4d0ed2b1f305163624712a0532cb7bce0c747317984fc5457440d",
+      "bytes": 366287238,
+      "license": "Apache-2.0"
+    },
+    "seg-nano": {
+      "url": "https://repo.roboflow.com/rfdetr/rf-detr-seg-n-ft.pth",
+      "sha256": "a44613a4ecd6b5ba61a62002c600b0b6cb7a9da2936a45317ec4b62c635fb99b",
+      "bytes": 134545398,
+      "license": "Apache-2.0"
+    }
+  },
+  "image": {
+    "url": "https://media.roboflow.com/notebooks/examples/dog.jpeg",
+    "sha256": "64a8ee417e67b63338c011ce8f86ed6338dfa97cb91fb20b353550775141a90a",
+    "bytes": 106055,
+    "redistributed": false
+  }
+}

@@ -1,8 +1,11 @@
 # Pinned at the RF-DETR 1.9 conversion baseline.
-# Bump deliberately; re-run `python scripts/convert_rfdetr_to_gguf.py --dry-run`
+# Bump deliberately; re-run the converter with a local --checkpoint and --dry-run
 # to confirm the tensor name map still matches.
-torch==2.5.1
+torch==2.6.0
+torchvision==0.21.0
+transformers==5.1.0
 rfdetr==1.9.0
 gguf==0.10.0
+sentencepiece==0.2.1
 numpy==1.26.4
 pillow==10.4.0

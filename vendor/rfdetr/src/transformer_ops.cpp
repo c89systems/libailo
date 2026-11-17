@@ -10,6 +10,25 @@
 
 namespace rfdetr::ops {
 
+/* Derived from ggml_conv_2d in ggml-org/llama.cpp v0.8.0:
+ * https://github.com/ggml-org/llama.cpp/blob/v0.8.0/ggml/src/ggml.c
+ * Copyright (c) 2023-2026 The ggml authors. SPDX-License-Identifier: MIT.
+ * Modified by C89 Systems AB to preserve F32 activations and accumulation.
+ * GGML's complete MIT notice is included with libailo's dependency licenses.
+ */
+ggml_tensor* conv2d(ggml_context* ctx, ggml_tensor* kernel, ggml_tensor* image,
+                    int sx, int sy, int px, int py) {
+    auto* columns = ggml_im2col(ctx, kernel, image, sx, sy, px, py, 1, 1,
+                                true, GGML_TYPE_F32);
+    auto* weights = kernel->type == GGML_TYPE_F32 ? kernel : ggml_cast(ctx, kernel, GGML_TYPE_F32);
+    auto* result = ggml_mul_mat(ctx,
+        ggml_reshape_2d(ctx, columns, columns->ne[0], columns->ne[1] * columns->ne[2] * columns->ne[3]),
+        ggml_reshape_2d(ctx, weights, kernel->ne[0] * kernel->ne[1] * kernel->ne[2], kernel->ne[3]));
+    ggml_mul_mat_set_prec(result, GGML_PREC_F32);
+    result = ggml_reshape_4d(ctx, result, columns->ne[1], columns->ne[2], columns->ne[3], kernel->ne[3]);
+    return ggml_cont(ctx, ggml_permute(ctx, result, 0, 1, 3, 2));
+}
+
 /* LayerNorm: x_normalized = (x - mean) / sqrt(var + eps) * weight + bias.
  *
  * ggml_norm normalizes along ne[0] (the contiguous / "row" axis), which is

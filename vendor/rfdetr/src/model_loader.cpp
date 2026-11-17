@@ -444,6 +444,25 @@ void model_free(Model* m) {
     delete m;
 }
 
+rfdetr_status tensor_read_f32(const ggml_tensor* t, float* out, size_t count) {
+    if (!t || !out || ggml_nelements(t) <= 0 ||
+        uint64_t(ggml_nelements(t)) != count || !ggml_is_contiguous(t))
+        return RFDETR_ERR_MODEL_FORMAT;
+    if (t->type == GGML_TYPE_F32) {
+        ggml_backend_tensor_get(t, out, 0, ggml_nbytes(t));
+    } else if (t->type == GGML_TYPE_F16) {
+        std::vector<ggml_fp16_t> chunk(std::min(count, size_t(32768)));
+        for (size_t position = 0; position < count;) {
+            const size_t n = std::min(chunk.size(), count - position);
+            ggml_backend_tensor_get(t, chunk.data(), position * sizeof(ggml_fp16_t),
+                                    n * sizeof(ggml_fp16_t));
+            ggml_fp16_to_fp32_row(chunk.data(), out + position, n);
+            position += n;
+        }
+    } else return RFDETR_ERR_MODEL_FORMAT;
+    return RFDETR_OK;
+}
+
 rfdetr_status model_realize_weights(Model& m, ggml_backend_t backend,
                                    bool (*cancelled)(void*), void* cancel_user) {
     if (m.weights) return RFDETR_OK;
@@ -559,13 +578,7 @@ rfdetr_status model_realize_weights(Model& m, ggml_backend_t backend,
          * reading dim*n_train_tokens*sizeof(float) bytes from an F16 tensor
          * overruns its backing buffer and trips ggml's bounds check. */
         std::vector<float> pe_raw((size_t)dim * (size_t)n_train_tokens);
-        if (pe->type == GGML_TYPE_F32) {
-            ggml_backend_tensor_get(pe, pe_raw.data(), 0, ggml_nbytes(pe));
-        } else if (pe->type == GGML_TYPE_F16) {
-            std::vector<ggml_fp16_t> pe_half((size_t)dim * (size_t)n_train_tokens);
-            ggml_backend_tensor_get(pe, pe_half.data(), 0, ggml_nbytes(pe));
-            ggml_fp16_to_fp32_row(pe_half.data(), pe_raw.data(), pe_raw.size());
-        } else {
+        if (tensor_read_f32(pe, pe_raw.data(), pe_raw.size()) != RFDETR_OK) {
             rfdetr_logf(RFDETR_LOG_ERROR,
                         "model_realize_weights: pos_embed has unsupported dtype %d "
                         "(expected F32 or F16)",
@@ -612,8 +625,9 @@ rfdetr_status model_realize_weights(Model& m, ggml_backend_t backend,
 std::vector<TensorSpec> expected_tensor_specs(const Config& cfg) {
     std::vector<TensorSpec> specs;
     auto tensor = [&](const std::string& name, int64_t a, int64_t b = 1,
-                      int64_t c = 1, int64_t d = 1, bool quantizable = false) {
-        specs.push_back({name, {a, b, c, d}, quantizable});
+                      int64_t c = 1, int64_t d = 1, bool quantizable = false,
+                      bool f16_allowed = false) {
+        specs.push_back({name, {a, b, c, d}, quantizable, quantizable || f16_allowed});
     };
     auto norm = [&](const std::string& name, int64_t dim) {
         tensor(name + ".weight", dim);
@@ -629,11 +643,12 @@ std::vector<TensorSpec> expected_tensor_specs(const Config& cfg) {
         linear(name + ".layers.2", dim, 4);
     };
     const int64_t bd = cfg.backbone.dim, dm = cfg.decoder.model_dim;
-    tensor("backbone.patch_embed.weight", cfg.patch_size, cfg.patch_size, 3, bd);
+    tensor("backbone.patch_embed.weight", cfg.patch_size, cfg.patch_size, 3, bd, false, true);
     tensor("backbone.patch_embed.bias", bd);
     tensor("backbone.cls_token", bd);
     tensor("backbone.pos_embed", bd,
-           int64_t(cfg.backbone.pos_embed_train_size) * cfg.backbone.pos_embed_train_size + 1);
+           int64_t(cfg.backbone.pos_embed_train_size) * cfg.backbone.pos_embed_train_size + 1,
+           1, 1, false, true);
     for (uint32_t i = 0; i < cfg.backbone.depth; ++i) {
         const std::string p = "backbone.blocks." + std::to_string(i) + ".";
         norm(p + "norm1", bd);
@@ -646,7 +661,7 @@ std::vector<TensorSpec> expected_tensor_specs(const Config& cfg) {
     }
     norm("backbone.norm", bd);
     auto convx = [&](const std::string& name, int64_t k, int64_t in, int64_t out) {
-        tensor(name + ".conv.weight", k, k, in, out);
+        tensor(name + ".conv.weight", k, k, in, out, false, true);
         norm(name + ".norm", out);
     };
     const int64_t pd = cfg.projector.out_dim, bn = cfg.projector.bottleneck_dim;
@@ -665,8 +680,8 @@ std::vector<TensorSpec> expected_tensor_specs(const Config& cfg) {
         linear("two_stage.enc_out_class_embed." + g, dm, cfg.num_classes);
         bbox("two_stage.enc_out_bbox_embed." + g, dm);
     }
-    tensor("decoder.queries.feat", dm, cfg.num_queries);
-    tensor("decoder.queries.refpoints", 4, cfg.num_queries);
+    tensor("decoder.queries.feat", dm, cfg.num_queries, 1, 1, false, true);
+    tensor("decoder.queries.refpoints", 4, cfg.num_queries, 1, 1, false, true);
     linear("decoder.ref_point_head.layers.0", 2 * dm, dm);
     linear("decoder.ref_point_head.layers.1", dm, dm);
     const int64_t samples = int64_t(cfg.decoder.cross_attn_heads) *
@@ -691,12 +706,12 @@ std::vector<TensorSpec> expected_tensor_specs(const Config& cfg) {
     if (cfg.has_segmentation_head) {
         for (uint32_t i = 0; i < cfg.decoder.layers; ++i) {
             const std::string p = "segmentation_head.blocks." + std::to_string(i) + ".";
-            tensor(p + "dwconv.weight", 3, 3, 1, dm);
+            tensor(p + "dwconv.weight", 3, 3, 1, dm, false, true);
             tensor(p + "dwconv.bias", dm);
             norm(p + "norm", dm);
             linear(p + "pwconv1", dm, dm);
         }
-        tensor("segmentation_head.spatial_features_proj.weight", 1, 1, dm, dm);
+        tensor("segmentation_head.spatial_features_proj.weight", 1, 1, dm, dm, false, true);
         tensor("segmentation_head.spatial_features_proj.bias", dm);
         norm("segmentation_head.query_features_block.norm_in", dm);
         linear("segmentation_head.query_features_block.layers.0", dm, 4 * dm);
@@ -773,7 +788,9 @@ rfdetr_status model_validate_tensors(const Model& m) {
                 return RFDETR_ERR_MODEL_FORMAT;
             }
         }
-        if (t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_F16 &&
+        // Broadcast and concat operands in this F32 graph must stay F32.
+        // Accepting arbitrary all-F16 files would reach CPU kernel assertions.
+        if (t->type != GGML_TYPE_F32 && !(spec.f16_allowed && t->type == GGML_TYPE_F16) &&
             !(spec.quantizable && ggml_is_quantized(t->type))) {
             rfdetr_logf(RFDETR_LOG_ERROR, "model_validate_tensors: unsupported storage for '%s'",
                         spec.name.c_str());

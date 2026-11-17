@@ -85,7 +85,8 @@ ForwardOutput rfdetr_model_forward(const Model& m,
 
 ForwardOutput rfdetr_model_forward(const Model& m,
                                    const float* input_data, int input_size,
-                                   BackendCtx& bctx, bool masks) {
+                                   BackendCtx& bctx, bool masks,
+                                   ForwardDiagnostics* diagnostics) {
     ForwardOutput out;
     out.num_queries = (int)m.config.num_queries;
     out.num_classes = (int)m.config.num_classes;
@@ -230,6 +231,10 @@ ForwardOutput rfdetr_model_forward(const Model& m,
      * initial reference points.
      * ===================================================================== */
     std::vector<int> topk = top_k_by_max_class(cls_all, N_tokens, NC, NQ);
+    if (diagnostics) {
+        diagnostics->proposal_logits = cls_all;
+        diagnostics->proposal_indices = topk;
+    }
     if ((int)topk.size() != NQ) {
         rfdetr_logf(RFDETR_LOG_ERROR,
                     "rfdetr_model_forward: top-K returned %zu (expected %d)",
@@ -243,8 +248,8 @@ ForwardOutput rfdetr_model_forward(const Model& m,
     ggml_tensor* lrn_rp = fetch(m, "decoder.queries.refpoints");
     if (!lrn_rp) return out;
     std::vector<float> learned_refpoints((size_t)4 * NQ);
-    ggml_backend_tensor_get(lrn_rp, learned_refpoints.data(), 0,
-                            learned_refpoints.size() * sizeof(float));
+    bctx.failure = tensor_read_f32(lrn_rp, learned_refpoints.data(), learned_refpoints.size());
+    if (bctx.failure != RFDETR_OK) return out;
 
     /* Per rfdetr/models/transformer.py:316-324 (bbox_reparam=True,
      * lite_refpoint_refine=True path):
@@ -277,8 +282,8 @@ ForwardOutput rfdetr_model_forward(const Model& m,
     ggml_tensor* lrn_feat = fetch(m, "decoder.queries.feat");
     if (!lrn_feat) return out;
     std::vector<float> tgt_data((size_t)model_dim * NQ);
-    ggml_backend_tensor_get(lrn_feat, tgt_data.data(), 0,
-                            tgt_data.size() * sizeof(float));
+    bctx.failure = tensor_read_f32(lrn_feat, tgt_data.data(), tgt_data.size());
+    if (bctx.failure != RFDETR_OK) return out;
 
     /* =====================================================================
      * Graph B: decoder (with ref_point_head MLP in-graph) + heads.

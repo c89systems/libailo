@@ -18,6 +18,10 @@ and Jorge L Rodriguez, from https://github.com/nothings/stb, obtained through
 the LocalAI snapshot. Its MIT/public-domain license and copyright notices
 are preserved in that directory and in the source header.
 
+The RF-DETR convolution composition also adapts ggml_conv_2d from
+ggml-org/llama.cpp v0.8.0, Copyright (c) 2023-2026 The ggml authors,
+under MIT; its inline notice and the distributed GGML license apply.
+
 Existing llama.cpp/GGML, media codecs, hash libraries, compiler runtime,
 Vulkan/Mesa and SDK dependencies retain their own notices and licenses.
 Installed distributions include these under share/ailo/licenses and identify

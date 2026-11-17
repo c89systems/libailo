@@ -7,6 +7,7 @@
 #include "dinov2.hpp"
 #include "trace.hpp"
 #include "common.hpp"
+#include "transformer_ops.hpp"
 
 #include "ggml.h"
 
@@ -347,10 +348,9 @@ BackboneOutput dinov2_forward(ggml_context* ctx, const Model& m,
     ggml_tensor* b_pe = fetch(m, "backbone.patch_embed.bias");
     if (!W_pe || !b_pe) return out;
 
-    ggml_tensor* conv = ggml_conv_2d(ctx, W_pe, input,
+    ggml_tensor* conv = ops::conv2d(ctx, W_pe, input,
                                      /*s0*/ patch_size, /*s1*/ patch_size,
-                                     /*p0*/ 0, /*p1*/ 0,
-                                     /*d0*/ 1, /*d1*/ 1);
+                                     /*p0*/ 0, /*p1*/ 0);
     /* conv ne = (W_p, H_p, dim, 1). */
     ggml_tensor* b_pe_r = ggml_reshape_3d(ctx, b_pe, 1, 1, b_pe->ne[0]);
     ggml_tensor* feat = ggml_add(ctx, conv, b_pe_r);

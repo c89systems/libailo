@@ -12,6 +12,11 @@ struct ggml_tensor;
 
 namespace rfdetr::ops {
 
+/* Preserve F32 image activations in convolution; GGML's convenience wrapper
+ * lowers them to F16 even with F32 weights. */
+ggml_tensor* conv2d(ggml_context*, ggml_tensor* kernel, ggml_tensor* image,
+                    int stride_x, int stride_y, int pad_x, int pad_y);
+
 /* LayerNorm with affine: y = (x - mean) / sqrt(var + eps) * weight + bias.
  * Operates on the last axis (ggml_norm normalizes along ne[0]). eps = 1e-5
  * (PyTorch torch.nn.LayerNorm default). */

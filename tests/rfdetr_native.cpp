@@ -4,6 +4,7 @@
 #include "image_io.hpp"
 #include "model_loader.hpp"
 #include "postprocess.hpp"
+#include "transformer_ops.hpp"
 #include "worker_stack.hpp"
 #include <cmath>
 #include <cstdio>
@@ -106,6 +107,12 @@ void loader_contract(const char *path) {
     require(rfdetr::model_validate_tensors(*model) == RFDETR_OK);
     t->type = GGML_TYPE_F32;
   }
+  model->tensors.at("backbone.cls_token")->type = GGML_TYPE_F16;
+  require(rfdetr::model_validate_tensors(*model) == RFDETR_ERR_MODEL_FORMAT);
+  model->tensors.at("backbone.cls_token")->type = GGML_TYPE_F32;
+  model->tensors.at("decoder.norm.bias")->type = GGML_TYPE_F16;
+  require(rfdetr::model_validate_tensors(*model) == RFDETR_ERR_MODEL_FORMAT);
+  model->tensors.at("decoder.norm.bias")->type = GGML_TYPE_F32;
   gguf_set_val_str(g, "rfdetr.has_segmentation_head", "true");
   require(!load());
   gguf_set_val_bool(g, "rfdetr.has_segmentation_head", true);
@@ -241,6 +248,43 @@ void exercise(const char *path) {
   require(rfdetr::backend_ctx_graph_compute(backend, graph, 0) ==
               GGML_STATUS_ABORTED &&
           backend.failure == RFDETR_ERR_CANCELLED);
+  ggml_free(metadata);
+  metadata = ggml_init({4096, nullptr, true});
+  require(metadata != nullptr);
+  auto *half = ggml_new_tensor_1d(metadata, GGML_TYPE_F16, 4);
+  auto storage = ggml_backend_alloc_ctx_tensors(metadata, backend.cpu);
+  require(storage != nullptr);
+  const ggml_fp16_t values[] = {ggml_fp32_to_fp16(.25f),
+                                ggml_fp32_to_fp16(-.5f), ggml_fp32_to_fp16(1.f),
+                                ggml_fp32_to_fp16(2.f)};
+  ggml_backend_tensor_set(half, values, 0, sizeof(values));
+  require(rfdetr::tensor_read_f32(half, after, 4) == RFDETR_OK &&
+          after[0] == .25f && after[1] == -.5f && after[3] == 2.f);
+  require(rfdetr::tensor_read_f32(half, after, 3) == RFDETR_ERR_MODEL_FORMAT);
+  ggml_backend_buffer_free(storage);
+  ggml_free(metadata);
+  metadata = ggml_init({128 * 1024, nullptr, true});
+  require(metadata != nullptr);
+  auto *kernel = ggml_new_tensor_4d(metadata, GGML_TYPE_F32, 1, 1, 1, 1);
+  input = ggml_new_tensor_4d(metadata, GGML_TYPE_F32, 2, 2, 1, 1);
+  ggml_set_input(kernel);
+  ggml_set_input(input);
+  output = rfdetr::ops::conv2d(metadata, kernel, input, 1, 1, 0, 0);
+  ggml_set_output(output);
+  graph = ggml_new_graph_custom(metadata, 64, false);
+  ggml_build_forward_expand(graph, output);
+  backend.cancelled = nullptr;
+  backend.failure = RFDETR_OK;
+  require(rfdetr::backend_ctx_graph_alloc(backend, graph, 0));
+  const float coefficient = .123456789f;
+  const float samples[] = {3.1415927f, 1.4142135f, -.3333333f, .7777777f};
+  ggml_backend_tensor_set(kernel, &coefficient, 0, sizeof(coefficient));
+  ggml_backend_tensor_set(input, samples, 0, sizeof(samples));
+  require(rfdetr::backend_ctx_graph_compute(backend, graph, 0) ==
+          GGML_STATUS_SUCCESS);
+  ggml_backend_tensor_get(output, after, 0, sizeof(after));
+  for (size_t i = 0; i < 4; ++i)
+    require(std::fabs(after[i] - samples[i] * coefficient) < 1e-7f);
   ggml_free(metadata);
   rfdetr::free_backend_ctx(backend);
 
