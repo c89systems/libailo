@@ -12,6 +12,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 bool fail_calloc = false;
@@ -286,6 +287,56 @@ void exercise(const char *path) {
   for (size_t i = 0; i < 4; ++i)
     require(std::fabs(after[i] - samples[i] * coefficient) < 1e-7f);
   ggml_free(metadata);
+  // CPU F16 dot kernels round F32 activations to their F16 right-operand
+  // representation. This is distinct from Raphael's F32 activation policy.
+  metadata = ggml_init({128 * 1024, nullptr, true});
+  require(metadata != nullptr);
+  kernel = ggml_new_tensor_2d(metadata, GGML_TYPE_F16, 64, 1);
+  input = ggml_new_tensor_2d(metadata, GGML_TYPE_F32, 64, 1);
+  ggml_set_input(kernel);
+  ggml_set_input(input);
+  output = ggml_mul_mat(metadata, kernel, input);
+  ggml_set_output(output);
+  graph = ggml_new_graph_custom(metadata, 64, false);
+  ggml_build_forward_expand(graph, output);
+  require(rfdetr::backend_ctx_graph_alloc(backend, graph, 0));
+  std::vector<ggml_fp16_t> half_weights(64, ggml_fp32_to_fp16(1));
+  std::vector<float> fractional(64, 1.0003f);
+  ggml_backend_tensor_set(kernel, half_weights.data(), 0,
+                          half_weights.size() * sizeof(ggml_fp16_t));
+  ggml_backend_tensor_set(input, fractional.data(), 0,
+                          fractional.size() * sizeof(float));
+  require(rfdetr::backend_ctx_graph_compute(backend, graph, 0) ==
+          GGML_STATUS_SUCCESS);
+  ggml_backend_tensor_get(output, after, 0, sizeof(float));
+  require(std::fabs(after[0] - 64) < 1e-6f);
+  ggml_free(metadata);
+  auto *weight_metadata = ggml_init({4096, nullptr, true});
+  require(weight_metadata != nullptr);
+  kernel = ggml_new_tensor_2d(weight_metadata, GGML_TYPE_F16, 64, 1);
+  storage = ggml_backend_alloc_ctx_tensors(weight_metadata, backend.cpu);
+  require(storage != nullptr);
+  ggml_backend_tensor_set(kernel, half_weights.data(), 0,
+                          half_weights.size() * sizeof(ggml_fp16_t));
+  metadata = ggml_init({128 * 1024, nullptr, true});
+  require(metadata != nullptr);
+  input = ggml_new_tensor_2d(metadata, GGML_TYPE_F32, 64, 1);
+  ggml_set_input(input);
+  output = rfdetr::ops::mul_mat(metadata, kernel, input);
+  ggml_set_output(output);
+  graph = ggml_new_graph_custom(metadata, 64, false);
+  ggml_build_forward_expand(graph, output);
+  require(rfdetr::backend_ctx_graph_alloc(backend, graph, 0));
+  ggml_backend_tensor_set(input, fractional.data(), 0,
+                          fractional.size() * sizeof(float));
+  require(rfdetr::backend_ctx_graph_compute(backend, graph, 0) ==
+          GGML_STATUS_SUCCESS);
+  ggml_backend_tensor_get(output, after, 0, sizeof(float));
+  require(std::fabs(after[0] - 64.f * 1.0003f) < 1e-4f);
+  require(kernel->type == GGML_TYPE_F16 && ggml_nbytes(kernel) == 128);
+  ggml_free(metadata);
+  ggml_backend_buffer_free(storage);
+  ggml_free(weight_metadata);
   rfdetr::free_backend_ctx(backend);
 
   // Wrong metadata type must return a format error instead of a GGUF assertion.

@@ -7,8 +7,22 @@
 #include "transformer_ops.hpp"
 
 #include "ggml.h"
+#include "ggml-backend.h"
 
 namespace rfdetr::ops {
+
+ggml_tensor* mul_mat(ggml_context* ctx, ggml_tensor* weights, ggml_tensor* input) {
+    auto* buffer = weights->buffer;
+    if (!buffer && weights->view_src) buffer = weights->view_src->buffer;
+    // CPU F16 dot kernels also round activations to F16. A graph-owned cast
+    // preserves F16 resident storage while giving the CPU F32 operands; its
+    // temporary bytes remain visible to the graph allocator's admission check.
+    // Match the exact CPU buffer type: UMA Vulkan buffers may also be host-visible.
+    if (weights->type == GGML_TYPE_F16 && buffer &&
+        ggml_backend_buffer_get_type(buffer) == ggml_backend_cpu_buffer_type())
+        weights = ggml_cast(ctx, weights, GGML_TYPE_F32);
+    return ggml_mul_mat(ctx, weights, input);
+}
 
 /* Derived from ggml_conv_2d in ggml-org/llama.cpp v0.8.0:
  * https://github.com/ggml-org/llama.cpp/blob/v0.8.0/ggml/src/ggml.c

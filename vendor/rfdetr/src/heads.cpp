@@ -7,6 +7,7 @@
 #include "heads.hpp"
 #include "trace.hpp"
 #include "common.hpp"
+#include "transformer_ops.hpp"
 
 #include "ggml.h"
 
@@ -27,7 +28,7 @@ ggml_tensor* fetch(const Model& m, const std::string& name) {
 
 ggml_tensor* linear(ggml_context* ctx, ggml_tensor* x,
                     ggml_tensor* W, ggml_tensor* b) {
-    ggml_tensor* y = ggml_mul_mat(ctx, W, x);
+    ggml_tensor* y = ops::mul_mat(ctx, W, x);
     y = ggml_add(ctx, y, b);
     return y;
 }

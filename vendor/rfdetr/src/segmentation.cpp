@@ -7,6 +7,7 @@
 #include "segmentation.hpp"
 #include "trace.hpp"
 #include "common.hpp"
+#include "transformer_ops.hpp"
 
 #include "ggml.h"
 
@@ -104,7 +105,7 @@ ggml_tensor* depthwise_conv_block(ggml_context* ctx,
      *    add bias (C,), then permute back to (W, H, C, B). */
     ggml_tensor* yc = ggml_cont(ctx, ggml_permute(ctx, y, 1, 2, 0, 3));
     /* yc ne = (C, W, H, B). */
-    ggml_tensor* lin = ggml_mul_mat(ctx, pw_w, yc);
+    ggml_tensor* lin = ops::mul_mat(ctx, pw_w, yc);
     lin = ggml_add(ctx, lin, pw_b);
     /* lin ne = (C, W, H, B). */
 
@@ -138,11 +139,11 @@ ggml_tensor* mlp_block(ggml_context* ctx, ggml_tensor* x,
     y = ggml_mul(ctx, y, n_w);
     y = ggml_add(ctx, y, n_b);
     /* Linear 256 → 1024 */
-    y = ggml_mul_mat(ctx, l0_w, y);
+    y = ops::mul_mat(ctx, l0_w, y);
     y = ggml_add(ctx, y, l0_b);
     y = ggml_gelu_erf(ctx, y);
     /* Linear 1024 → 256 */
-    y = ggml_mul_mat(ctx, l2_w, y);
+    y = ops::mul_mat(ctx, l2_w, y);
     y = ggml_add(ctx, y, l2_b);
     return ggml_add(ctx, y, shortcut);
 }
@@ -165,7 +166,7 @@ ggml_tensor* spatial_features_proj_1x1(ggml_context* ctx, ggml_tensor* x,
 
     /* Permute x to put C on ne[0]: (W, H, C, B) → (C, W, H, B). */
     ggml_tensor* xc = ggml_cont(ctx, ggml_permute(ctx, x, 1, 2, 0, 3));
-    ggml_tensor* y = ggml_mul_mat(ctx, w2d, xc);
+    ggml_tensor* y = ops::mul_mat(ctx, w2d, xc);
     y = ggml_add(ctx, y, b);
     /* Permute back: (C', W, H, B) → (W, H, C', B). */
     return ggml_cont(ctx, ggml_permute(ctx, y, 2, 0, 1, 3));
@@ -267,7 +268,7 @@ ggml_tensor* segmentation_forward(
                                      qf_n_w, qf_n_b,
                                      qf_l0_w, qf_l0_b,
                                      qf_l2_w, qf_l2_b);
-        ggml_tensor* qf_proj = ggml_mul_mat(ctx, qf_proj_w, qfm);
+        ggml_tensor* qf_proj = ops::mul_mat(ctx, qf_proj_w, qfm);
         qf_proj = ggml_add(ctx, qf_proj, qf_proj_b);
         publish("seg.block." + std::to_string(b) + ".qf_proj", qf_proj);
         /* qf_proj ne = (C=256, NQ, 1). */
@@ -278,7 +279,7 @@ ggml_tensor* segmentation_forward(
          * Reshape spatial_proj to (W*H, C) by:
          *   permute (W,H,C,1) → (C,W,H,1) → reshape (C, W*H, 1)
          * Then matmul with qf_proj (C, NQ, 1):
-         *   ggml_mul_mat(A, B) computes B^T A in numpy terms, treating
+         *   ops::mul_mat(A, B) computes B^T A in numpy terms, treating
          *   ne[0] as the contracted axis. Both A and B have ne[0]=C, so
          *   the result is (NQ, W*H, 1) ... wait, let me get this right.
          *
@@ -298,7 +299,7 @@ ggml_tensor* segmentation_forward(
         /* (W, H, C, 1) → (C, W, H, 1) → (C, W*H, 1). */
         ggml_tensor* sp_perm = ggml_cont(ctx, ggml_permute(ctx, spatial_proj, 1, 2, 0, 3));
         ggml_tensor* sp_flat = ggml_reshape_3d(ctx, sp_perm, C, W * H, 1);
-        ggml_tensor* mask = ggml_mul_mat(ctx, sp_flat, qf_proj);
+        ggml_tensor* mask = ops::mul_mat(ctx, sp_flat, qf_proj);
         /* mask ne = (W*H, NQ, 1). Add scalar bias (broadcast). */
         mask = ggml_add(ctx, mask, seg_bias);
         /* Reshape to (W, H, NQ, 1). */

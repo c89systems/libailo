@@ -32,7 +32,7 @@ ggml_tensor* fetch(const Model& m, const std::string& name) {
 
 ggml_tensor* linear(ggml_context* ctx, ggml_tensor* x,
                     ggml_tensor* W, ggml_tensor* b) {
-    ggml_tensor* y = ggml_mul_mat(ctx, W, x);
+    ggml_tensor* y = ops::mul_mat(ctx, W, x);
     y = ggml_add(ctx, y, b);
     return y;
 }
@@ -78,9 +78,9 @@ ggml_tensor* self_attn_packed(ggml_context* ctx,
     bv = ggml_cont(ctx, bv);
 
     /* Projections. */
-    ggml_tensor* q = ggml_add(ctx, ggml_mul_mat(ctx, Wq, qk_in), bq);
-    ggml_tensor* k = ggml_add(ctx, ggml_mul_mat(ctx, Wk, qk_in), bk);
-    ggml_tensor* v = ggml_add(ctx, ggml_mul_mat(ctx, Wv, v_in),  bv);
+    ggml_tensor* q = ggml_add(ctx, ops::mul_mat(ctx, Wq, qk_in), bq);
+    ggml_tensor* k = ggml_add(ctx, ops::mul_mat(ctx, Wk, qk_in), bk);
+    ggml_tensor* v = ggml_add(ctx, ops::mul_mat(ctx, Wv, v_in),  bv);
 
     /* Reshape per-head. */
     q = ggml_reshape_3d(ctx, q, head_dim, n_heads, N_q);
@@ -91,17 +91,17 @@ ggml_tensor* self_attn_packed(ggml_context* ctx,
     k = ggml_cont(ctx, ggml_permute(ctx, k, 0, 2, 1, 3));
     v = ggml_cont(ctx, ggml_permute(ctx, v, 0, 2, 1, 3));
 
-    ggml_tensor* logits = ggml_mul_mat(ctx, k, q);
+    ggml_tensor* logits = ops::mul_mat(ctx, k, q);
     logits = ggml_scale(ctx, logits, 1.0f / std::sqrt((float)head_dim));
     logits = ggml_soft_max(ctx, logits);
 
     ggml_tensor* v_t = ggml_cont(ctx, ggml_permute(ctx, v, 1, 0, 2, 3));
-    ggml_tensor* out = ggml_mul_mat(ctx, v_t, logits);
+    ggml_tensor* out = ops::mul_mat(ctx, v_t, logits);
 
     out = ggml_cont(ctx, ggml_permute(ctx, out, 0, 2, 1, 3));
     out = ggml_reshape_2d(ctx, out, dim, N_q);
 
-    out = ggml_mul_mat(ctx, W_out_proj, out);
+    out = ops::mul_mat(ctx, W_out_proj, out);
     out = ggml_add(ctx, out, b_out_proj);
     return out;
 }
@@ -291,7 +291,7 @@ ggml_tensor* cross_attn_deformable(ggml_context* ctx,
         (void*)args_userdata);
 
     /* Output projection. */
-    ggml_tensor* out = ggml_mul_mat(ctx, W_op, sampled);
+    ggml_tensor* out = ops::mul_mat(ctx, W_op, sampled);
     out = ggml_add(ctx, out, b_op);
     return out;
 }
@@ -369,11 +369,11 @@ ggml_tensor* decoder_layer(ggml_context* ctx, const Model& m,
 
     /* ---- FFN (linear1 → ReLU → linear2). Default activation in rfdetr is
      *      "relu" (see TransformerDecoderLayer.__init__). ---- */
-    ggml_tensor* h = ggml_mul_mat(ctx, W_l1, x);
+    ggml_tensor* h = ops::mul_mat(ctx, W_l1, x);
     h = ggml_add(ctx, h, b_l1);
     publish(pub + "linear1.output", h);
     h = ggml_relu(ctx, h);
-    h = ggml_mul_mat(ctx, W_l2, h);
+    h = ops::mul_mat(ctx, W_l2, h);
     h = ggml_add(ctx, h, b_l2);
     publish(pub + "linear2.output", h);
 

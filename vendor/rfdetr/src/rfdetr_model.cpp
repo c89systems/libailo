@@ -15,6 +15,7 @@
 #include "segmentation.hpp"
 #include "trace.hpp"
 #include "common.hpp"
+#include "transformer_ops.hpp"
 
 #include "ggml.h"
 #include "ggml-alloc.h"
@@ -334,10 +335,10 @@ ForwardOutput rfdetr_model_forward(const Model& m,
         ownerB.reset();
         return out;
     }
-    ggml_tensor* qpos = ggml_mul_mat(gctxB, rph_w0, sine_in);
+    ggml_tensor* qpos = ops::mul_mat(gctxB, rph_w0, sine_in);
     qpos = ggml_add(gctxB, qpos, rph_b0);
     qpos = ggml_relu(gctxB, qpos);
-    qpos = ggml_mul_mat(gctxB, rph_w1, qpos);
+    qpos = ops::mul_mat(gctxB, rph_w1, qpos);
     qpos = ggml_add(gctxB, qpos, rph_b1);
     ggml_set_name(qpos, "decoder.query_pos");
 

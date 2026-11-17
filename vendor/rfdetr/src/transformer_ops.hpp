@@ -12,6 +12,8 @@ struct ggml_tensor;
 
 namespace rfdetr::ops {
 
+ggml_tensor* mul_mat(ggml_context*, ggml_tensor* weights, ggml_tensor* input);
+
 /* Preserve F32 image activations in convolution; GGML's convenience wrapper
  * lowers them to F16 even with F32 weights. */
 ggml_tensor* conv2d(ggml_context*, ggml_tensor* kernel, ggml_tensor* image,

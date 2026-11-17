@@ -12,6 +12,8 @@ typedef struct ailo_vision_rfdetr ailo_vision_rfdetr;
  */
 typedef struct ailo_vision_rfdetr_config {
   ailo_model_source source;
+  /** AUTO selects CPU; Vulkan is explicit. CPU-resident F16 weights retain
+   * F16 storage and use F32 linear operands for reference accuracy. */
   ailo_backend_policy backend;
   /** NULL selects the first eligible device for explicit Vulkan. UUID identity
    * from devices(), never an enumeration index. CPU disallows a device ID. */

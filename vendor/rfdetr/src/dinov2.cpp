@@ -53,7 +53,7 @@ ggml_tensor* sdpa_attention(ggml_context* ctx, ggml_tensor* x,
     /* Project Q/K/V. mul_mat with W (dim, dim) and x (dim, T, B) yields
      * (dim, T, B). Bias add is broadcast over T, B via ggml_can_repeat. */
     auto project = [&](ggml_tensor* W, ggml_tensor* b) -> ggml_tensor* {
-        ggml_tensor* p = ggml_mul_mat(ctx, W, x);
+        ggml_tensor* p = ops::mul_mat(ctx, W, x);
         return ggml_add(ctx, p, b);
     };
     ggml_tensor* q = project(Wq, bq);
@@ -75,13 +75,13 @@ ggml_tensor* sdpa_attention(ggml_context* ctx, ggml_tensor* x,
      * (mathematically equivalent to scaling logits, slightly fewer rounding
      * steps). ggml_soft_max normalizes along ne[0] (the key axis). */
     q = ggml_scale(ctx, q, 1.0f / std::sqrt((float)head_dim));
-    ggml_tensor* logits = ggml_mul_mat(ctx, k, q);
+    ggml_tensor* logits = ops::mul_mat(ctx, k, q);
     logits = ggml_soft_max(ctx, logits);
 
     /* out[d, i] = sum_j v[d, j] * logits[j, i]. Permute v so token axis is
      * ne[0] for mul_mat: (T, head_dim, n_heads, B). */
     ggml_tensor* v_t = ggml_cont(ctx, ggml_permute(ctx, v, 1, 0, 2, 3));
-    ggml_tensor* out = ggml_mul_mat(ctx, v_t, logits);
+    ggml_tensor* out = ops::mul_mat(ctx, v_t, logits);
     /* out ne = (head_dim, T, n_heads, B) */
 
     /* Merge heads: (head_dim, T, n_heads, B) → permute → (head_dim, n_heads,
@@ -90,7 +90,7 @@ ggml_tensor* sdpa_attention(ggml_context* ctx, ggml_tensor* x,
     out = ggml_reshape_3d(ctx, out, dim, T, B);
 
     /* Output projection. */
-    out = ggml_mul_mat(ctx, Wo, out);
+    out = ops::mul_mat(ctx, Wo, out);
     out = ggml_add(ctx, out, bo);
     return out;
 }
@@ -100,10 +100,10 @@ ggml_tensor* sdpa_attention(ggml_context* ctx, ggml_tensor* x,
 ggml_tensor* mlp_block(ggml_context* ctx, ggml_tensor* x,
                        ggml_tensor* W1, ggml_tensor* b1,
                        ggml_tensor* W2, ggml_tensor* b2) {
-    ggml_tensor* h = ggml_mul_mat(ctx, W1, x);
+    ggml_tensor* h = ops::mul_mat(ctx, W1, x);
     h = ggml_add(ctx, h, b1);
     h = ggml_gelu_erf(ctx, h);
-    h = ggml_mul_mat(ctx, W2, h);
+    h = ops::mul_mat(ctx, W2, h);
     h = ggml_add(ctx, h, b2);
     return h;
 }

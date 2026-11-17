@@ -34,7 +34,8 @@ std::vector<unsigned char> read(const std::filesystem::path &path) {
   return {std::istreambuf_iterator<char>(stream), {}};
 }
 bool compare(const std::vector<float> &actual,
-             const std::filesystem::path &path, float tolerance) {
+             const std::filesystem::path &path, float tolerance,
+             bool probabilities = false) {
   const auto bytes = read(path);
   require(bytes.size() == actual.size() * sizeof(float),
           "Reference extent: " + path.string());
@@ -45,11 +46,18 @@ bool compare(const std::vector<float> &actual,
   for (size_t i = 0; i < actual.size(); ++i) {
     require(std::isfinite(actual[i]) && std::isfinite(expected[i]),
             "Nonfinite model output");
-    const float error = std::fabs(actual[i] - expected[i]);
+    const auto sigmoid = [](float value) {
+      const float z = std::exp(-std::fabs(value));
+      return value >= 0 ? 1.f / (1.f + z) : z / (1.f + z);
+    };
+    const float error =
+        probabilities ? std::fabs(sigmoid(actual[i]) - sigmoid(expected[i]))
+                      : std::fabs(actual[i] - expected[i]);
     largest = std::max(largest, error);
     squares += double(error) * error;
   }
-  std::printf("%s max_abs=%.8g rms=%.8g limit=%.8g\n", path.filename().c_str(),
+  std::printf("%s %s max_abs=%.8g rms=%.8g limit=%.8g\n",
+              path.filename().c_str(), probabilities ? "probabilities" : "raw",
               largest, std::sqrt(squares / std::max(size_t(1), actual.size())),
               tolerance);
   std::fflush(stdout);
@@ -255,7 +263,7 @@ void exercise(const char *model_path, const char *root_path, bool vulkan,
   const bool proposals =
       compare(diagnostics.proposal_logits,
               root / (half ? "proposals-f16.f32" : "proposals.f32"),
-              half ? .03f : .005f);
+              score_tolerance, true);
   const auto proposal_bytes = read(root / "proposal-indices.i32");
   require(proposal_bytes.size() == queries * sizeof(int32_t),
           "Proposal reference extent");
@@ -269,10 +277,12 @@ void exercise(const char *model_path, const char *root_path, bool vulkan,
     reordered += expected_indices[i] != diagnostics.proposal_indices[i];
   std::printf("proposal_order_differences=%zu/%zu\n", reordered, queries);
   // Raw decoder rows correspond to top-K ranks, not stable object identities.
-  // When F16 changes proposal order, positional subtraction compares different
-  // queries. Gate encoder parity and independently matched public outputs in
-  // that case; retain positional decoder checks when query identity is stable.
-  const bool decoder = (half && reordered) || (logits && boxes && masks);
+  // Either libc rounding or F16 can reorder nearly equal proposal scores.
+  // Self-attention couples every decoder row, so even unchanged ranks no
+  // longer have identical inputs. In that case gate all encoder probabilities
+  // with the original score tolerance and all independently matched public
+  // boxes/scores/masks. Do not subtract raw values of different queries.
+  const bool decoder = reordered || (logits && boxes && masks);
   // Weight buffers must die while their backend is still live.
   native.reset();
   struct rusage usage{};
