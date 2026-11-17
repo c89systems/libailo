@@ -1,3 +1,11 @@
+/* Derived from LocalAI rf-detr.cpp.
+ * https://github.com/localai-org/rf-detr.cpp/blob/98d0f381b832ef08a608b65c7dd78db066ed8b9a/src/rfdetr_model.cpp
+ * Copyright 2026 Ettore Di Giacinto <mudler@localai.io>.
+ * SPDX-License-Identifier: Apache-2.0
+ * Local modifications and attribution additions: Copyright 2026 C89 Systems AB.
+ */
+/* Modified by C89 Systems AB: own graph metadata on exceptional paths and
+ * execute segmentation only when requested. Apache-2.0; see ../IMPORT.md. */
 #include "rfdetr_model.hpp"
 #include "dinov2.hpp"
 #include "projector.hpp"
@@ -16,6 +24,7 @@
 #include <cmath>
 #include <cstring>
 #include <numeric>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -76,7 +85,7 @@ ForwardOutput rfdetr_model_forward(const Model& m,
 
 ForwardOutput rfdetr_model_forward(const Model& m,
                                    const float* input_data, int input_size,
-                                   BackendCtx& bctx) {
+                                   BackendCtx& bctx, bool masks) {
     ForwardOutput out;
     out.num_queries = (int)m.config.num_queries;
     out.num_classes = (int)m.config.num_classes;
@@ -108,7 +117,8 @@ ForwardOutput rfdetr_model_forward(const Model& m,
     ipA.mem_size   = 256 * 1024 * 1024;
     ipA.mem_buffer = nullptr;
     ipA.no_alloc   = true;
-    ggml_context* gctxA = ggml_init(ipA);
+    std::unique_ptr<ggml_context, decltype(&ggml_free)> ownerA(ggml_init(ipA), ggml_free);
+    ggml_context* gctxA = ownerA.get();
     if (!gctxA) {
         rfdetr_logf(RFDETR_LOG_ERROR, "rfdetr_model_forward: ggml_init (A) failed");
         return out;
@@ -125,17 +135,17 @@ ForwardOutput rfdetr_model_forward(const Model& m,
     BackboneOutput bb = dinov2_forward(gctxA, m, input_t);
     if (!bb.final) {
         rfdetr_logf(RFDETR_LOG_ERROR, "rfdetr_model_forward: backbone failed");
-        ggml_free(gctxA);
+        ownerA.reset();
         return out;
     }
     ggml_tensor* proj = projector_forward(gctxA, m, bb);
     if (!proj) {
-        ggml_free(gctxA);
+        ownerA.reset();
         return out;
     }
     TwoStageOutput ts = two_stage_forward(gctxA, m, proj);
     if (!ts.cls_all || !ts.bbox_all || !ts.enc_output_norm_out) {
-        ggml_free(gctxA);
+        ownerA.reset();
         return out;
     }
 
@@ -156,7 +166,7 @@ ForwardOutput rfdetr_model_forward(const Model& m,
     /* For seg models we also need the projector output (W, H, C, 1) on
      * the host so we can re-stage it into graph B alongside the per-layer
      * decoder outputs. */
-    const bool has_seg = m.config.has_segmentation_head;
+    const bool has_seg = m.config.has_segmentation_head && masks;
     if (has_seg) {
         ggml_set_output(proj);
     }
@@ -176,7 +186,7 @@ ForwardOutput rfdetr_model_forward(const Model& m,
      * non-compute overhead). Inputs are set AFTER alloc, before compute. */
     if (!backend_ctx_graph_alloc(bctx, graphA, /*which_graph*/ 0)) {
         rfdetr_logf(RFDETR_LOG_ERROR, "rfdetr_model_forward: graph A alloc failed");
-        ggml_free(gctxA);
+        ownerA.reset();
         return out;
     }
 
@@ -187,7 +197,7 @@ ForwardOutput rfdetr_model_forward(const Model& m,
     if (stA != GGML_STATUS_SUCCESS) {
         rfdetr_logf(RFDETR_LOG_ERROR,
                     "rfdetr_model_forward: graphA compute returned %d", (int)stA);
-        ggml_free(gctxA);
+        ownerA.reset();
         return out;
     }
 
@@ -212,7 +222,7 @@ ForwardOutput rfdetr_model_forward(const Model& m,
 
     /* gctxA owns the graph + tensor metadata. Tensor data lives in the
      * gallocr's buffer (kept alive in BackendCtx). */
-    ggml_free(gctxA);
+    ownerA.reset();
 
     /* =====================================================================
      * CPU step: top-K, gather refpoints, combine with learned
@@ -279,7 +289,8 @@ ForwardOutput rfdetr_model_forward(const Model& m,
     ipB.mem_size   = 256 * 1024 * 1024;
     ipB.mem_buffer = nullptr;
     ipB.no_alloc   = true;
-    ggml_context* gctxB = ggml_init(ipB);
+    std::unique_ptr<ggml_context, decltype(&ggml_free)> ownerB(ggml_init(ipB), ggml_free);
+    ggml_context* gctxB = ownerB.get();
     if (!gctxB) {
         rfdetr_logf(RFDETR_LOG_ERROR, "rfdetr_model_forward: ggml_init (B) failed");
         return out;
@@ -315,7 +326,7 @@ ForwardOutput rfdetr_model_forward(const Model& m,
     ggml_tensor* rph_w1 = fetch(m, "decoder.ref_point_head.layers.1.weight");
     ggml_tensor* rph_b1 = fetch(m, "decoder.ref_point_head.layers.1.bias");
     if (!rph_w0 || !rph_b0 || !rph_w1 || !rph_b1) {
-        ggml_free(gctxB);
+        ownerB.reset();
         return out;
     }
     ggml_tensor* qpos = ggml_mul_mat(gctxB, rph_w0, sine_in);
@@ -340,13 +351,13 @@ ForwardOutput rfdetr_model_forward(const Model& m,
                                   qpos, feat_side, feat_side);
     }
     if (!dec_out) {
-        ggml_free(gctxB);
+        ownerB.reset();
         return out;
     }
     ggml_tensor* cls_logits_t = class_head_forward(gctxB, m, dec_out);
     ggml_tensor* bbox_delta_t = bbox_head_forward(gctxB, m, dec_out);
     if (!cls_logits_t || !bbox_delta_t) {
-        ggml_free(gctxB);
+        ownerB.reset();
         return out;
     }
 
@@ -365,7 +376,7 @@ ForwardOutput rfdetr_model_forward(const Model& m,
             /*image_h*/ input_size, /*image_w*/ input_size,
             (int)m.config.mask_downsample_ratio);
         if (!seg_masks_t) {
-            ggml_free(gctxB);
+            ownerB.reset();
             return out;
         }
         ggml_set_output(seg_masks_t);
@@ -386,7 +397,7 @@ ForwardOutput rfdetr_model_forward(const Model& m,
      * compute. */
     if (!backend_ctx_graph_alloc(bctx, graphB, /*which_graph*/ 1)) {
         rfdetr_logf(RFDETR_LOG_ERROR, "rfdetr_model_forward: graph B alloc failed");
-        ggml_free(gctxB);
+        ownerB.reset();
         return out;
     }
 
@@ -403,7 +414,7 @@ ForwardOutput rfdetr_model_forward(const Model& m,
     if (stB != GGML_STATUS_SUCCESS) {
         rfdetr_logf(RFDETR_LOG_ERROR,
                     "rfdetr_model_forward: graphB compute returned %d", (int)stB);
-        ggml_free(gctxB);
+        ownerB.reset();
         return out;
     }
 
@@ -428,7 +439,7 @@ ForwardOutput rfdetr_model_forward(const Model& m,
 
     /* gctxB owns the graph + tensor metadata. Tensor data lives in the
      * gallocr's buffer (kept alive in BackendCtx). */
-    ggml_free(gctxB);
+    ownerB.reset();
 
     /* =====================================================================
      * CPU bbox_reparam: combine raw bbox_embed delta with the decoder input

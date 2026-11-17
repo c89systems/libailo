@@ -1,3 +1,4 @@
+#include "backend.hpp"
 #include "common.hpp"
 #include "gguf.h"
 #include "image_io.hpp"
@@ -19,6 +20,7 @@ void require(bool value) {
 void logger(rfdetr_log_level, const char *, void *p) {
   ++*static_cast<int *>(p);
 }
+bool abort_graph(void *p) { return *static_cast<bool *>(p); }
 void exercise(const char *path) {
   int outer = 0, inner = 0;
   {
@@ -76,7 +78,9 @@ void exercise(const char *path) {
 
   rfdetr_image image;
   image.width = image.height = 1;
-  image.rgb = {255, 127, 0};
+  const unsigned char rgb[] = {255, 127, 0};
+  image.data = rgb;
+  image.bytes = image.stride = 3;
   float *pixels = nullptr;
   int w = 0, h = 0;
   const float mean[] = {0, 0, 0}, deviation[] = {1, 1, 1};
@@ -89,6 +93,50 @@ void exercise(const char *path) {
                             &h) == RFDETR_OK);
   require(pixels[0] == 1.f && pixels[8] == 0.f);
   std::free(pixels);
+
+  bool aborted = true;
+  image.cancelled = abort_graph;
+  image.cancel_user = &aborted;
+  require(rfdetr_preprocess(&image, 2, 2, mean, deviation, true, &pixels, &w,
+                            &h) == RFDETR_ERR_CANCELLED &&
+          !pixels);
+  require(rfdetr_select_detections(logits, boxes, 2, 2, .5f, 300, nullptr, 0, 8,
+                                   4, 1024, &detections, &count, abort_graph,
+                                   &aborted) == RFDETR_ERR_CANCELLED &&
+          !detections && !count);
+
+  // Exercise admission/dispatch on a tiny arithmetic graph, not a model.
+  rfdetr_status backend_status = RFDETR_OK;
+  auto backend = rfdetr::init_backend_ctx(1, &backend_status);
+  require(backend_status == RFDETR_OK && backend.cpu && !backend.gpu);
+  auto *metadata = ggml_init({64 * 1024, nullptr, true});
+  require(metadata != nullptr);
+  auto *input = ggml_new_tensor_1d(metadata, GGML_TYPE_F32, 4);
+  ggml_set_input(input);
+  auto *output = ggml_scale(metadata, input, 2.f);
+  ggml_set_output(output);
+  auto *graph = ggml_new_graph_custom(metadata, 32, false);
+  ggml_build_forward_expand(graph, output);
+  backend.memory_limit = 1;
+  require(!rfdetr::backend_ctx_graph_alloc(backend, graph, 0) &&
+          backend.failure == RFDETR_ERR_RESOURCE_LIMIT);
+  backend.memory_limit = 1024 * 1024;
+  backend.failure = RFDETR_OK;
+  require(rfdetr::backend_ctx_graph_alloc(backend, graph, 0));
+  const float before[] = {1, 2, 3, 4};
+  float after[4] = {};
+  ggml_backend_tensor_set(input, before, 0, sizeof(before));
+  require(rfdetr::backend_ctx_graph_compute(backend, graph, 0) ==
+          GGML_STATUS_SUCCESS);
+  ggml_backend_tensor_get(output, after, 0, sizeof(after));
+  require(after[0] == 2 && after[3] == 8 && backend.peak_bytes > 0);
+  backend.cancelled = abort_graph;
+  backend.cancel_user = &aborted;
+  require(rfdetr::backend_ctx_graph_compute(backend, graph, 0) ==
+              GGML_STATUS_ABORTED &&
+          backend.failure == RFDETR_ERR_CANCELLED);
+  ggml_free(metadata);
+  rfdetr::free_backend_ctx(backend);
 
   // Wrong metadata type must return a format error instead of a GGUF assertion.
   gguf_context *file = gguf_init_empty();

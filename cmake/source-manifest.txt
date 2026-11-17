@@ -395,3 +395,10 @@ vendor/rfdetr/src/two_stage.cpp
 vendor/rfdetr/src/two_stage.hpp
 vendor/rfdetr/third_party/stb/LICENSE
 vendor/rfdetr/third_party/stb/stb_image_resize.h
+include/ailo/vision_rfdetr.h
+src/ailo_image_decode_internal.hpp
+src/ailo_vision_rfdetr.cpp
+tests/vision_rfdetr.c
+tests/vision_rfdetr_worker.cpp
+tests/test_rfdetr_provenance.cmake
+lua/tests/vision_rfdetr.lua

@@ -1,3 +1,9 @@
+/* Derived from LocalAI rf-detr.cpp.
+ * https://github.com/localai-org/rf-detr.cpp/blob/98d0f381b832ef08a608b65c7dd78db066ed8b9a/src/model_loader.cpp
+ * Copyright 2026 Ettore Di Giacinto <mudler@localai.io>.
+ * SPDX-License-Identifier: Apache-2.0
+ * Local modifications and attribution additions: Copyright 2026 C89 Systems AB.
+ */
 /* Modified by C89 Systems AB: make partial model/file ownership exception-safe.
  * Derived from LocalAI rf-detr.cpp, Apache-2.0; see ../IMPORT.md. */
 #include "model_loader.hpp"
@@ -426,7 +432,8 @@ void model_free(Model* m) {
     delete m;
 }
 
-rfdetr_status model_realize_weights(Model& m, ggml_backend_t backend) {
+rfdetr_status model_realize_weights(Model& m, ggml_backend_t backend,
+                                   bool (*cancelled)(void*), void* cancel_user) {
     if (m.weights) return RFDETR_OK;
 
     if (!backend) {
@@ -483,6 +490,7 @@ rfdetr_status model_realize_weights(Model& m, ggml_backend_t backend) {
         }
 
         for (size_t position = 0; position < nbytes;) {
+            if (cancelled && cancelled(cancel_user)) return RFDETR_ERR_CANCELLED;
             const size_t chunk = std::min(buf.size(), nbytes - position);
             if (std::fread(buf.data(), 1, chunk, fp) != chunk)
                 return RFDETR_ERR_IO;

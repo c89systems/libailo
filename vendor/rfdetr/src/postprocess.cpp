@@ -1,3 +1,9 @@
+/* Derived from LocalAI rf-detr.cpp.
+ * https://github.com/localai-org/rf-detr.cpp/blob/98d0f381b832ef08a608b65c7dd78db066ed8b9a/src/postprocess.cpp
+ * Copyright 2026 Ettore Di Giacinto <mudler@localai.io>.
+ * SPDX-License-Identifier: Apache-2.0
+ * Local modifications and attribution additions: Copyright 2026 C89 Systems AB.
+ */
 /* Modified by C89 Systems AB: one deterministic selection, atomic owned results,
  * cumulative output bounds and explicit allocation/error propagation.
  * Derived from LocalAI rf-detr.cpp, Apache-2.0; see ../IMPORT.md. */
@@ -28,10 +34,11 @@ float sigmoid(float x) {
 struct candidate { size_t query; uint32_t category; float score; };
 /* Preserve upstream's half-pixel, align_corners=false bilinear mask sampling.
  * Apply sigmoid after interpolation; interpolating probabilities changes edges. */
-bool mask(const float* source, int sw, int sh, uint8_t* output,
-          int w, int h, float threshold) {
+rfdetr_status mask(const float* source, int sw, int sh, uint8_t* output,
+          int w, int h, float threshold, bool (*cancelled)(void*), void* user) {
     const float sx = (float)sw / w, sy = (float)sh / h;
     for (int y = 0; y < h; ++y) {
+        if (cancelled && cancelled(user)) return RFDETR_ERR_CANCELLED;
         const float fy = (y + .5f) * sy - .5f;
         const int iy = (int)std::floor(fy);
         const int y0 = std::clamp(iy, 0, sh - 1), y1 = std::clamp(iy + 1, 0, sh - 1);
@@ -47,16 +54,17 @@ bool mask(const float* source, int sw, int sh, uint8_t* output,
             const float d = source[(size_t)y1 * sw + x1];
             const float value = a * (1 - wx) * (1 - wy) + b * wx * (1 - wy) +
                                 c * (1 - wx) * wy + d * wx * wy;
-            if (!std::isfinite(value)) return false;
+            if (!std::isfinite(value)) return RFDETR_ERR_INFERENCE;
             output[(size_t)y * w + x] = sigmoid(value) > threshold ? 255 : 0;
         }
     }
-    return true;
+    return RFDETR_OK;
 }
 rfdetr_status select(const float* logits, const float* boxes, const float* masks,
     int mw, int mh, float mask_threshold, size_t queries, size_t classes,
     float threshold, uint32_t top, const uint32_t* filter, size_t nfilter,
-    int w, int h, size_t limit, rfdetr_detection** output, size_t* count) {
+    int w, int h, size_t limit, rfdetr_detection** output, size_t* count,
+    bool (*cancelled)(void*), void* user) {
     if (output) *output = nullptr;
     if (count) *count = 0;
     if (!output || !count || !logits || !boxes || !queries || !classes ||
@@ -70,6 +78,7 @@ rfdetr_status select(const float* logits, const float* boxes, const float* masks
         std::vector<candidate> candidates;
         candidates.reserve(queries);
         for (size_t q = 0; q < queries; ++q) {
+            if (cancelled && cancelled(user)) return RFDETR_ERR_CANCELLED;
             uint32_t category = 0;
             float best = -1;
             for (size_t c = 0; c < classes; ++c) {
@@ -114,8 +123,9 @@ rfdetr_status select(const float* logits, const float* boxes, const float* masks
                 auto* data = static_cast<uint8_t*>(std::malloc(pixels));
                 d.mask = data;
                 if (!data) { rfdetr_detections_free(result, n); return RFDETR_ERR_OUT_OF_MEMORY; }
-                if (!mask(masks + c.query * (size_t)mw * mh, mw, mh, data, w, h, mask_threshold)) {
-                    rfdetr_detections_free(result, n); return RFDETR_ERR_INFERENCE;
+                const auto status = mask(masks + c.query * (size_t)mw * mh, mw, mh, data, w, h, mask_threshold, cancelled, user);
+                if (status != RFDETR_OK) {
+                    rfdetr_detections_free(result, n); return status;
                 }
                 d.mask_width = w; d.mask_height = h;
             }
@@ -130,13 +140,14 @@ rfdetr_status select(const float* logits, const float* boxes, const float* masks
 }
 extern "C" rfdetr_status rfdetr_select_detections(const float* logits, const float* boxes,
     size_t q, size_t c, float threshold, uint32_t top, const uint32_t* filter,
-    size_t nf, int w, int h, size_t limit, rfdetr_detection** out, size_t* n) {
-    return select(logits, boxes, nullptr, 0, 0, .5f, q, c, threshold, top, filter, nf, w, h, limit, out, n);
+    size_t nf, int w, int h, size_t limit, rfdetr_detection** out, size_t* n,
+    bool (*cancelled)(void*), void* user) {
+    return select(logits, boxes, nullptr, 0, 0, .5f, q, c, threshold, top, filter, nf, w, h, limit, out, n, cancelled, user);
 }
 extern "C" rfdetr_status rfdetr_select_detections_with_masks(const float* logits, const float* boxes,
     const float* masks, int mw, int mh, float mt, size_t q, size_t c, float threshold,
     uint32_t top, const uint32_t* filter, size_t nf, int w, int h, size_t limit,
-    rfdetr_detection** out, size_t* n) {
+    rfdetr_detection** out, size_t* n, bool (*cancelled)(void*), void* user) {
     if (!masks) { if (out) *out = nullptr; if (n) *n = 0; return RFDETR_ERR_INVALID_ARG; }
-    return select(logits, boxes, masks, mw, mh, mt, q, c, threshold, top, filter, nf, w, h, limit, out, n);
+    return select(logits, boxes, masks, mw, mh, mt, q, c, threshold, top, filter, nf, w, h, limit, out, n, cancelled, user);
 }

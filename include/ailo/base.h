@@ -25,6 +25,13 @@ typedef unsigned int ailo_u32;
 /** Zero is false; nonzero is true. Native booleans require conversion. */
 typedef int ailo_bool;
 
+/** Shared placement policy for language and vision inference. */
+typedef enum ailo_backend_policy {
+  AILO_BACKEND_AUTO = 0,
+  AILO_BACKEND_CPU,
+  AILO_BACKEND_VULKAN
+} ailo_backend_policy;
+
 /** Unsigned 64-bit value: hi * 2^32 + lo; not a native-layout integer. */
 typedef struct ailo_u64 {
   ailo_u32 hi;

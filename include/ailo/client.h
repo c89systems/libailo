@@ -21,12 +21,6 @@ struct ailo_openai_config;
 struct ailo_api_info;
 typedef int (*ailo_output_sink)(void *, const void *, size_t);
 
-typedef enum ailo_backend_policy {
-  AILO_BACKEND_AUTO = 0,
-  AILO_BACKEND_CPU,
-  AILO_BACKEND_VULKAN
-} ailo_backend_policy;
-
 typedef enum ailo_role {
   AILO_ROLE_USER = 0,
   AILO_ROLE_SYSTEM,

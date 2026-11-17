@@ -1,3 +1,9 @@
+/* Derived from LocalAI rf-detr.cpp.
+ * https://github.com/localai-org/rf-detr.cpp/blob/98d0f381b832ef08a608b65c7dd78db066ed8b9a/src/two_stage.cpp
+ * Copyright 2026 Ettore Di Giacinto <mudler@localai.io>.
+ * SPDX-License-Identifier: Apache-2.0
+ * Local modifications and attribution additions: Copyright 2026 C89 Systems AB.
+ */
 #include "two_stage.hpp"
 #include "common.hpp"
 #include "trace.hpp"

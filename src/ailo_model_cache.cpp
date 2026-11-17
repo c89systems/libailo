@@ -114,7 +114,9 @@ void validate_file(int handle, const file &f, const plan &p, unsigned shard) {
       throw std::bad_alloc();
     if (EVP_DigestInit_ex(digest.get(), EVP_sha256(), nullptr) != 1)
       throw failure(AILO_INTERNAL_ERROR, "Cannot initialize model checksum");
-    std::array<unsigned char, 65536> buffer;
+    // Acquisition can run inside a default musl worker; leave stack headroom
+    // for hashing, progress callbacks and callers such as vision inference.
+    std::vector<unsigned char> buffer(65536);
     uint64_t offset = 0;
     while (offset < static_cast<uint64_t>(before.st_size)) {
       do {

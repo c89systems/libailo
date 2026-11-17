@@ -1,3 +1,10 @@
+/* Derived from stb_image_resize2, obtained through LocalAI rf-detr.cpp.
+ * https://github.com/localai-org/rf-detr.cpp/blob/98d0f381b832ef08a608b65c7dd78db066ed8b9a/third_party/stb/stb_image_resize.h
+ * Upstream: https://github.com/nothings/stb
+ * Copyright (c) 2017 Sean Barrett; author credits and full license follow below.
+ * SPDX-License-Identifier: MIT OR Unlicense
+ * Local attribution/whitespace modifications: Copyright 2026 C89 Systems AB.
+ */
 /* Modified by C89 Systems AB: normalize trailing whitespace only.
  * Obtained through LocalAI rf-detr.cpp; see ../../IMPORT.md. */
 /* stb_image_resize2 - v2.18 - public domain image resizing

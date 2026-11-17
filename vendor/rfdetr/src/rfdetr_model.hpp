@@ -1,3 +1,9 @@
+/* Derived from LocalAI rf-detr.cpp.
+ * https://github.com/localai-org/rf-detr.cpp/blob/98d0f381b832ef08a608b65c7dd78db066ed8b9a/src/rfdetr_model.hpp
+ * Copyright 2026 Ettore Di Giacinto <mudler@localai.io>.
+ * SPDX-License-Identifier: Apache-2.0
+ * Local modifications and attribution additions: Copyright 2026 C89 Systems AB.
+ */
 #ifndef RFDETR_MODEL_HPP
 #define RFDETR_MODEL_HPP
 
@@ -51,7 +57,7 @@ struct ForwardOutput {
  * Returns empty vectors in the ForwardOutput on failure. */
 ForwardOutput rfdetr_model_forward(const Model& m,
                                    const float* input_data, int input_size,
-                                   BackendCtx& bctx);
+                                   BackendCtx& bctx, bool masks = true);
 
 /* Single-backend overload for tests / parity harnesses that don't need BLAS
  * dispatch. Internally builds a transient BackendCtx with only `cpu` set. */

@@ -479,4 +479,50 @@ end
 for _,name in ipairs{"model_card","capabilities","devices","cache_stats","cache_clear","cancel","close"} do
   methods[name]=function(self) return self._native[name](self._native) end
 end
+local vision_methods={}
+local vision_mt={__index=vision_methods,__close=function(self)self:close()end}
+function M.new_vision_rfdetr(config)
+  return guarded(function()
+    object(config,keys("source backend device threads lazy logger max_encoded_bytes max_image_pixels max_decoded_bytes max_working_bytes max_result_bytes"),"RF-DETR")
+    local out={source=source(config.source),logger=config.logger,helpers=logger_helpers(config.logger)}
+    out.backend=enumeration(config.backend,backends,0,"RF-DETR backend")
+    out.device=str(config.device,"RF-DETR device",true)
+    out.threads=number(config.threads,"threads",0,true,0,256)
+    out.lazy=boolean(config.lazy,"lazy")
+    for _,k in ipairs{"max_encoded_bytes","max_image_pixels","max_decoded_bytes","max_result_bytes"}do
+      out[k]=number(config[k],k,0,true,0,math.maxinteger)
+    end
+    out.max_working_bytes=u64(config.max_working_bytes,"max_working_bytes")
+    local native,err=core.new_vision_rfdetr(out)
+    if not native then return nil,err end
+    return setmetatable({_native=native},vision_mt)
+  end)
+end
+function vision_methods:detect(input,options)
+  return guarded(function()
+    if type(input)=="string" then input={data=input} end
+    object(input,keys("data format width height stride"),"RF-DETR image")
+    local image={data=str(input.data,"image bytes",false,true)}
+    image.format=enumeration(input.format,{encoded=0,rgb8=1},0,"image format")
+    image.width=number(input.width,"width",0,true,0,0x7fffffff)
+    image.height=number(input.height,"height",0,true,0,0x7fffffff)
+    image.stride=number(input.stride,"stride",image.format==1 and image.width*3 or 0,true,0,0x7fffffff)
+    options=options or {}
+    object(options,keys("score_threshold mask_threshold max_results masks class_ids"),"RF-DETR options")
+    local out={score_threshold=number(options.score_threshold,"score_threshold",0.5,false,0,1),
+      mask_threshold=number(options.mask_threshold,"mask_threshold",0.5,false,0,1),
+      max_results=number(options.max_results,"max_results",300,true,0,0xffffffff),
+      masks=boolean(options.masks,"masks"),class_ids={}}
+    if options.class_ids~=nil then
+      local count=array(options.class_ids,"class_ids")
+      if count>65536 then invalid("class_ids exceeds 65536 entries") end
+      for i=1,count do out.class_ids[i]=number(options.class_ids[i],"class ID",nil,true,0,0xffffffff) end
+    end
+    return self._native:detect(image,out)
+  end)
+end
+for _,name in ipairs{"load","capabilities","devices","cancel","close"}do
+  vision_methods[name]=function(self)return self._native[name](self._native)end
+end
+
 return M

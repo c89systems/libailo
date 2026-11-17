@@ -1,3 +1,9 @@
+/* Derived from LocalAI rf-detr.cpp.
+ * https://github.com/localai-org/rf-detr.cpp/blob/98d0f381b832ef08a608b65c7dd78db066ed8b9a/src/common.hpp
+ * Copyright 2026 Ettore Di Giacinto <mudler@localai.io>.
+ * SPDX-License-Identifier: Apache-2.0
+ * Local modifications and attribution additions: Copyright 2026 C89 Systems AB.
+ */
 /* Modified by C89 Systems AB: scope logging to an operation, not a process.
  * Derived from LocalAI rf-detr.cpp, Apache-2.0; see ../IMPORT.md. */
 #ifndef RFDETR_COMMON_HPP

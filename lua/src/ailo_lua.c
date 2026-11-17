@@ -5,6 +5,7 @@
 #include <ailo/handler.h>
 #include <ailo/openai.h>
 #include <ailo/version.h>
+#include <ailo/vision_rfdetr.h>
 #include <lauxlib.h>
 #include <limits.h>
 #include <lualib.h>
@@ -2659,6 +2660,349 @@ static int close_client(lua_State *L) {
   lua_pushboolean(L, 1);
   return 1;
 }
+#define VISION "ailo.vision_rfdetr"
+#define VISION_WORK "ailo.vision_rfdetr_work"
+typedef struct vision {
+  ailo_vision_rfdetr *native;
+  pslog_lua_logger_ref logger;
+  unref_logger_fn unref;
+  lua_State *active;
+  int active_index, busy, progress_failed;
+} vision;
+typedef struct vision_work {
+  ailo_vision_rfdetr_result *result;
+  ailo_u32 *ids;
+  const char **hashes;
+  char *json;
+} vision_work;
+static void vision_release(vision_work *value) {
+  ailo_vision_rfdetr_result_free(value->result);
+  free(value->ids);
+  free(value->hashes);
+  ailo_string_free(value->json);
+  memset(value, 0, sizeof(*value));
+}
+static int vision_work_gc(lua_State *L) {
+  vision_release(luaL_checkudata(L, 1, VISION_WORK));
+  return 0;
+}
+static vision_work *vision_new_work(lua_State *L) {
+  vision_work *value = lua_newuserdatauv(L, sizeof(*value), 0);
+  memset(value, 0, sizeof(*value));
+  luaL_setmetatable(L, VISION_WORK);
+  return value;
+}
+static int vision_gc(lua_State *L) {
+  vision *value = luaL_checkudata(L, 1, VISION);
+  if (!value->busy) {
+    ailo_vision_rfdetr_destroy(value->native);
+    value->native = NULL;
+    if (value->unref) {
+      value->unref(&value->logger);
+      value->unref = NULL;
+    }
+  }
+  return 0;
+}
+static int vision_ready(lua_State *L, vision *value) {
+  if (value->busy)
+    return failure(L, AILO_BUSY, "RF-DETR context is active");
+  if (!value->native)
+    return failure(L, AILO_INVALID_ARGUMENT, "RF-DETR context is closed");
+  return 0;
+}
+static void vision_begin(lua_State *L, vision *value, int index) {
+  value->busy = 1;
+  value->active = L;
+  value->active_index = index;
+  value->progress_failed = 0;
+  lua_pushnil(L);
+  lua_setiuservalue(L, index, 3);
+}
+static void vision_end(vision *value) {
+  value->active = NULL;
+  value->active_index = 0;
+  value->busy = 0;
+}
+static int vision_error(lua_State *L, vision *value, int index,
+                        ailo_status status, ailo_error *error) {
+  if (value->progress_failed) {
+    failure(L, AILO_SINK_FAILED, "RF-DETR progress callback failed");
+    cause(L, index, 3);
+    return 2;
+  }
+  return failure(L, status, error->message);
+}
+static int vision_progress(void *data, unsigned shard, unsigned shards,
+                           ailo_u64 received, ailo_u64 total) {
+  vision *value = data;
+  lua_State *L = value->active;
+  ailo_u64 counts[3];
+  int result;
+  if (!L || !lua_checkstack(L, 6)) {
+    value->progress_failed = 1;
+    return 0;
+  }
+  counts[0].hi = shards;
+  counts[0].lo = shard;
+  counts[1] = received;
+  counts[2] = total;
+  /* Entire Lua callback construction runs below pcall: OOM must not longjmp
+   * across C++ inference/acquisition frames. The owner remains rooted on L. */
+  lua_pushcfunction(L, progress_thunk);
+  lua_pushvalue(L, value->active_index);
+  lua_pushlightuserdata(L, counts);
+  lua_pushinteger(L, 1);
+  if (lua_pcall(L, 3, 1, 0) != LUA_OK) {
+    value->progress_failed = 1;
+    lua_setiuservalue(L, value->active_index, 3);
+    return 0;
+  }
+  result = !(lua_isboolean(L, -1) && !lua_toboolean(L, -1));
+  lua_pop(L, 1);
+  return result;
+}
+static size_t vision_size(lua_State *L, int index, const char *key,
+                          lua_Integer maximum) {
+  lua_Integer value = integer(L, index, key);
+  if (value < 0 || value > maximum)
+    luaL_error(L, "RF-DETR %s is out of range", key);
+  return (size_t)value;
+}
+static int vision_new(lua_State *L) {
+  vision *value;
+  vision_work *storage;
+  ailo_vision_rfdetr_config config;
+  ailo_error error = {0};
+  ailo_status status;
+  int index, source_index, logger_index;
+  check_logger_fn check = NULL;
+  ref_logger_fn retain = NULL;
+  unref_logger_fn unref = NULL;
+  luaL_checktype(L, 1, LUA_TTABLE);
+  lua_getfield(L, 1, "logger");
+  logger_index = lua_gettop(L);
+  if (!lua_isnil(L, logger_index)) {
+    int helpers;
+    pslog_lua_logger_view view = {sizeof(view), PSLOG_LUA_INTEROP_ABI_VERSION,
+                                  NULL, 0};
+    lua_getfield(L, 1, "helpers");
+    helpers = lua_gettop(L);
+    luaL_checktype(L, helpers, LUA_TTABLE);
+    RESOLVE("check_logger", check_logger_fn, check);
+    RESOLVE("ref_logger", ref_logger_fn, retain);
+    RESOLVE("unref_logger", unref_logger_fn, unref);
+    if (check(L, logger_index, &view) ||
+        !(view.flags & PSLOG_LUA_LOGGER_NATIVE_SINK))
+      return failure(L, AILO_INVALID_ARGUMENT,
+                     "RF-DETR logger requires a live qualified native sink");
+  }
+  value = lua_newuserdatauv(L, sizeof(*value), 3);
+  memset(value, 0, sizeof(*value));
+  index = lua_gettop(L);
+  luaL_setmetatable(L, VISION);
+  value->logger.size = sizeof(value->logger);
+  value->logger.abi_version = PSLOG_LUA_INTEROP_ABI_VERSION;
+  value->logger.registry_ref = LUA_NOREF;
+  value->unref = unref;
+  if (retain && retain(L, logger_index, NULL, 0, &value->logger))
+    return failure(L, AILO_INVALID_ARGUMENT, "cannot retain RF-DETR logger");
+  storage = vision_new_work(L);
+  ailo_vision_rfdetr_config_init(&config);
+  config.backend = (ailo_backend_policy)vision_size(L, 1, "backend", 2);
+  config.device = string(L, 1, "device");
+  config.threads = (int)vision_size(L, 1, "threads", 256);
+  config.lazy = boolean(L, 1, "lazy");
+  config.max_encoded_bytes =
+      vision_size(L, 1, "max_encoded_bytes", LUA_MAXINTEGER);
+  config.max_image_pixels =
+      vision_size(L, 1, "max_image_pixels", LUA_MAXINTEGER);
+  config.max_decoded_bytes =
+      vision_size(L, 1, "max_decoded_bytes", LUA_MAXINTEGER);
+  config.max_result_bytes =
+      vision_size(L, 1, "max_result_bytes", LUA_MAXINTEGER);
+  lua_getfield(L, 1, "max_working_bytes");
+  config.max_working_bytes = unsigned_value(L, -1);
+  lua_pop(L, 1);
+  lua_getfield(L, 1, "source");
+  source_index = lua_gettop(L);
+  read_model_source(L, source_index, &config.source, &storage->hashes);
+  lua_getfield(L, source_index, "progress");
+  if (!lua_isnil(L, -1)) {
+    luaL_checktype(L, -1, LUA_TFUNCTION);
+    lua_setiuservalue(L, index, 1);
+    config.source.progress = vision_progress;
+    config.source.user_data = value;
+  } else
+    lua_pop(L, 1);
+  vision_begin(L, value, index);
+  status = ailo_vision_rfdetr_create_with_logger(
+      &config, value->logger.borrowed, &value->native, &error);
+  vision_end(value);
+  vision_release(storage);
+  if (status != AILO_OK) {
+    if (value->unref) {
+      value->unref(&value->logger);
+      value->unref = NULL;
+    }
+    return vision_error(L, value, index, status, &error);
+  }
+  lua_pushvalue(L, index);
+  return 1;
+}
+static int vision_load(lua_State *L) {
+  vision *value = luaL_checkudata(L, 1, VISION);
+  ailo_error error = {0};
+  ailo_status status;
+  int failed = vision_ready(L, value);
+  if (failed)
+    return failed;
+  vision_begin(L, value, 1);
+  status = ailo_vision_rfdetr_load(value->native, &error);
+  vision_end(value);
+  if (status != AILO_OK)
+    return vision_error(L, value, 1, status, &error);
+  lua_pushboolean(L, 1);
+  return 1;
+}
+static int vision_detect(lua_State *L) {
+  vision *value = luaL_checkudata(L, 1, VISION);
+  vision_work *storage;
+  ailo_vision_image image = {0};
+  ailo_vision_rfdetr_options options;
+  ailo_error error = {0};
+  ailo_status status;
+  size_t i, n;
+  double score, mask;
+  int failed = vision_ready(L, value);
+  if (failed)
+    return failed;
+  luaL_checktype(L, 2, LUA_TTABLE);
+  luaL_checktype(L, 3, LUA_TTABLE);
+  storage = vision_new_work(L);
+  lua_getfield(L, 2, "data");
+  image.data = luaL_checklstring(L, -1, &image.bytes);
+  image.format = (ailo_vision_image_format)vision_size(L, 2, "format", 1);
+  image.width = vision_size(L, 2, "width", INT_MAX);
+  image.height = vision_size(L, 2, "height", INT_MAX);
+  image.stride = vision_size(L, 2, "stride", INT_MAX);
+  ailo_vision_rfdetr_options_init(&options);
+  score = number(L, 3, "score_threshold");
+  mask = number(L, 3, "mask_threshold");
+  if (!(score >= 0 && score <= 1 && mask >= 0 && mask <= 1))
+    return failure(L, AILO_INVALID_ARGUMENT,
+                   "RF-DETR thresholds must be in [0,1]");
+  options.score_threshold = (float)score;
+  options.mask_threshold = (float)mask;
+  options.max_results = vision_size(L, 3, "max_results", 4294967295UL);
+  options.masks = boolean(L, 3, "masks");
+  lua_getfield(L, 3, "class_ids");
+  n = lua_rawlen(L, -1);
+  if (n > 65536)
+    return failure(L, AILO_OUT_OF_RANGE,
+                   "RF-DETR class allowlist exceeds 65536 IDs");
+  if (n) {
+    storage->ids = allocate(L, n, sizeof(ailo_u32));
+    for (i = 0; i < n; ++i) {
+      lua_Integer id;
+      lua_geti(L, -1, (lua_Integer)i + 1);
+      id = luaL_checkinteger(L, -1);
+      lua_pop(L, 1);
+      if (id < 0 || (unsigned long)id > 4294967295UL)
+        return failure(L, AILO_INVALID_ARGUMENT,
+                       "RF-DETR class ID is out of range");
+      storage->ids[i] = (ailo_u32)id;
+    }
+  }
+  options.class_ids = storage->ids;
+  options.class_count = n;
+  vision_begin(L, value, 1);
+  status = ailo_vision_rfdetr_detect(value->native, &image, &options,
+                                     &storage->result, &error);
+  vision_end(value);
+  if (status != AILO_OK) {
+    vision_release(storage);
+    return vision_error(L, value, 1, status, &error);
+  }
+  /* The GC-owned work object holds the native result until all Lua allocations
+   * finish. A Lua OOM during copying therefore cannot leak arrays or masks. */
+  lua_createtable(L, 0, 3);
+  set_integer(L, "width", (lua_Integer)storage->result->width);
+  set_integer(L, "height", (lua_Integer)storage->result->height);
+  lua_createtable(L, (int)storage->result->count, 0);
+  for (i = 0; i < storage->result->count; ++i) {
+    const ailo_vision_detection *d = &storage->result->detections[i];
+    lua_createtable(L, 0, 10);
+    set_integer(L, "class_id", d->class_id);
+    set_string(L, "class_name", d->class_name);
+#define VISION_NUMBER(field, source)                                           \
+  lua_pushnumber(L, source);                                                   \
+  lua_setfield(L, -2, field)
+    VISION_NUMBER("confidence", d->confidence);
+    VISION_NUMBER("x1", d->x1);
+    VISION_NUMBER("y1", d->y1);
+    VISION_NUMBER("x2", d->x2);
+    VISION_NUMBER("y2", d->y2);
+#undef VISION_NUMBER
+    if (d->mask) {
+      lua_pushlstring(L, (const char *)d->mask,
+                      d->mask_stride * d->mask_height);
+      lua_setfield(L, -2, "mask");
+      set_integer(L, "mask_width", (lua_Integer)d->mask_width);
+      set_integer(L, "mask_height", (lua_Integer)d->mask_height);
+      set_integer(L, "mask_stride", (lua_Integer)d->mask_stride);
+    }
+    lua_seti(L, -2, (lua_Integer)i + 1);
+  }
+  lua_setfield(L, -2, "detections");
+  vision_release(storage);
+  return 1;
+}
+static int vision_json(lua_State *L, int devices) {
+  vision *value = luaL_checkudata(L, 1, VISION);
+  vision_work *storage;
+  ailo_error error = {0};
+  ailo_status status;
+  int failed = vision_ready(L, value);
+  if (failed)
+    return failed;
+  storage = vision_new_work(L);
+  vision_begin(L, value, 1);
+  status = devices ? ailo_vision_rfdetr_devices(value->native, &storage->json,
+                                                &error)
+                   : ailo_vision_rfdetr_capabilities(value->native,
+                                                     &storage->json, &error);
+  vision_end(value);
+  if (status != AILO_OK) {
+    vision_release(storage);
+    return vision_error(L, value, 1, status, &error);
+  }
+  lua_pushstring(L, storage->json);
+  vision_release(storage);
+  return 1;
+}
+static int vision_capabilities(lua_State *L) { return vision_json(L, 0); }
+static int vision_devices(lua_State *L) { return vision_json(L, 1); }
+static int vision_cancel(lua_State *L) {
+  vision *value = luaL_checkudata(L, 1, VISION);
+  ailo_vision_rfdetr_cancel(value->native);
+  lua_pushboolean(L, 1);
+  return 1;
+}
+static int vision_close(lua_State *L) {
+  vision *value = luaL_checkudata(L, 1, VISION);
+  int i;
+  if (value->busy)
+    return failure(L, AILO_BUSY, "RF-DETR context is active");
+  vision_gc(L);
+  for (i = 1; i <= 3; ++i) {
+    lua_pushnil(L);
+    lua_setiuservalue(L, 1, i);
+  }
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
 static int version(lua_State *L) {
   lua_pushstring(L, AILO_VERSION);
   return 1;
@@ -2715,12 +3059,36 @@ EXPORT int luaopen_ailo_core(lua_State *L) {
       {NULL, NULL}};
   static const luaL_Reg compactor_methods[] = {
       {"info", compactor_info}, {"close", compactor_close}, {NULL, NULL}};
-  static const luaL_Reg module[] = {{"new", new_client},
-                                    {"new_cache", new_cache},
-                                    {"new_compactor", new_compactor},
-                                    {"version", version},
-                                    {NULL, NULL}};
+  static const luaL_Reg module[] = {
+      {"new", new_client},      {"new_vision_rfdetr", vision_new},
+      {"new_cache", new_cache}, {"new_compactor", new_compactor},
+      {"version", version},     {NULL, NULL}};
   luaL_checkversion(L);
+  luaL_newmetatable(L, VISION_WORK);
+  lua_pushcfunction(L, vision_work_gc);
+  lua_setfield(L, -2, "__gc");
+  lua_pop(L, 1);
+  luaL_newmetatable(L, VISION);
+  {
+    static const luaL_Reg vision_methods[] = {
+        {"load", vision_load},
+        {"detect", vision_detect},
+        {"capabilities", vision_capabilities},
+        {"devices", vision_devices},
+        {"cancel", vision_cancel},
+        {"close", vision_close},
+        {NULL, NULL}};
+    luaL_setfuncs(L, vision_methods, 0);
+  }
+  lua_pushvalue(L, -1);
+  lua_setfield(L, -2, "__index");
+  lua_pushcfunction(L, vision_gc);
+  lua_setfield(L, -2, "__gc");
+  lua_pushcfunction(L, vision_close);
+  lua_setfield(L, -2, "__close");
+  lua_pushliteral(L, "ailo.vision_rfdetr");
+  lua_setfield(L, -2, "__metatable");
+  lua_pop(L, 1);
   if (sizeof(lua_Integer) != 8)
     return luaL_error(L, "ailo requires Lua 5.5 with 64-bit integers");
   luaL_newmetatable(L, WORK);

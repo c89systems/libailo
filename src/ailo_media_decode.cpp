@@ -1,3 +1,4 @@
+#include "ailo_image_decode_internal.hpp"
 #include "ailo_media_internal.hpp"
 #include <algorithm>
 #include <climits>
@@ -101,6 +102,70 @@ struct codec_scope {
 #include <miniaudio/miniaudio.h>
 
 namespace ailo {
+namespace image {
+void decode(
+    const void *data, size_t size, size_t max_pixels,
+    const std::function<void(size_t)> &reserve,
+    const std::function<bool()> &cancelled,
+    const std::function<void(const unsigned char *, int, int)> &consume) {
+  const auto *bytes = static_cast<const unsigned char *>(data);
+  const auto format = client::media_format(bytes, size, AILO_CONTENT_IMAGE);
+  if (format == "png") {
+    size_t offset = 8;
+    bool ended = false;
+    while (offset <= size && size - offset >= 12) {
+      const auto *p = bytes + offset;
+      const uint32_t length = uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 |
+                              uint32_t(p[2]) << 8 | uint32_t(p[3]);
+      if (length > size - offset - 12)
+        throw client::failure(AILO_INVALID_ARGUMENT, "PNG chunk is truncated");
+      if (!std::memcmp(p + 4, "acTL", 4) || !std::memcmp(p + 4, "fcTL", 4) ||
+          !std::memcmp(p + 4, "fdAT", 4))
+        throw client::failure(
+            AILO_UNSUPPORTED,
+            "Animated image input requires a video/frame adapter");
+      offset += static_cast<size_t>(length) + 12;
+      if (!std::memcmp(p + 4, "IEND", 4)) {
+        ended = length == 0;
+        break;
+      }
+    }
+    if (!ended || offset != size)
+      throw client::failure(AILO_INVALID_ARGUMENT,
+                            "PNG is incomplete or has trailing data");
+  } else if (size < 4 || bytes[size - 2] != 255 || bytes[size - 1] != 217)
+    throw client::failure(AILO_INVALID_ARGUMENT,
+                          "JPEG is incomplete or has trailing data");
+  codec_memory memory{reserve, 0, 0, {}, false};
+  codec_scope scope(memory);
+  int width = 0, height = 0, channels = 0;
+  if (size > INT_MAX ||
+      !stbi_info_from_memory(bytes, static_cast<int>(size), &width, &height,
+                             &channels) ||
+      width <= 0 || height <= 0) {
+    memory.check();
+    throw client::failure(AILO_INVALID_ARGUMENT,
+                          "Invalid encoded image header");
+  }
+  if (static_cast<size_t>(width) > max_pixels / static_cast<size_t>(height))
+    throw client::failure(AILO_OUT_OF_RANGE,
+                          "Decoded image exceeds its pixel limit");
+  std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> image(
+      stbi_load_from_memory(bytes, static_cast<int>(size), &width, &height,
+                            &channels, 3),
+      stbi_image_free);
+  if (!image) {
+    memory.check();
+    throw client::failure(AILO_INVALID_ARGUMENT, "Image decoding failed");
+  }
+  if (cancelled())
+    throw client::failure(AILO_CANCELLED, "Image decoding cancelled");
+  consume(image.get(), width, height);
+}
+} // namespace image
+} // namespace ailo
+
+namespace ailo {
 namespace client {
 std::string media_format(const void *data, size_t size,
                          ailo_content_kind kind) {
@@ -144,105 +209,66 @@ mtmd_bitmap *decode_media(state &self, const media_part &part,
   const auto *bytes =
       reinterpret_cast<const unsigned char *>(part.bytes.data());
   if (part.kind == AILO_CONTENT_IMAGE) {
-    const auto format = media_format(bytes, part.bytes.size(), part.kind);
-    if (format == "png") {
-      size_t offset = 8;
-      bool ended = false;
-      while (offset <= part.bytes.size() && part.bytes.size() - offset >= 12) {
-        const auto *p = bytes + offset;
-        const uint32_t length = uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 |
-                                uint32_t(p[2]) << 8 | uint32_t(p[3]);
-        if (length > part.bytes.size() - offset - 12)
-          throw failure(AILO_INVALID_ARGUMENT, "PNG chunk is truncated");
-        if (!std::memcmp(p + 4, "acTL", 4) || !std::memcmp(p + 4, "fcTL", 4) ||
-            !std::memcmp(p + 4, "fdAT", 4))
-          throw failure(AILO_UNSUPPORTED,
-                        "Animated image input requires a video/frame adapter");
-        offset += static_cast<size_t>(length) + 12;
-        if (!std::memcmp(p + 4, "IEND", 4)) {
-          ended = length == 0;
-          break;
-        }
-      }
-      if (!ended || offset != part.bytes.size())
-        throw failure(AILO_INVALID_ARGUMENT,
-                      "PNG is incomplete or has trailing data");
-    } else if (part.bytes.size() < 4 || bytes[part.bytes.size() - 2] != 255 ||
-               bytes[part.bytes.size() - 1] != 217)
-      throw failure(AILO_INVALID_ARGUMENT,
-                    "JPEG is incomplete or has trailing data");
-    codec_memory memory{reserve, 0, 0, {}, false};
-    codec_scope scope(memory);
-    int width = 0, height = 0, channels = 0;
-    if (part.bytes.size() > INT_MAX ||
-        !stbi_info_from_memory(bytes, static_cast<int>(part.bytes.size()),
-                               &width, &height, &channels) ||
-        width <= 0 || height <= 0) {
-      memory.check();
-      throw failure(AILO_INVALID_ARGUMENT, "Invalid encoded image header");
-    }
-    if (static_cast<size_t>(width) >
-        limits.max_image_pixels / static_cast<size_t>(height))
-      throw failure(AILO_OUT_OF_RANGE, "Decoded image exceeds its pixel limit");
-    const size_t pixels =
-        static_cast<size_t>(width) * static_cast<size_t>(height);
-    std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> image(
-        stbi_load_from_memory(bytes, static_cast<int>(part.bytes.size()),
-                              &width, &height, &channels, 3),
-        stbi_image_free);
-    if (!image) {
-      memory.check();
-      throw failure(AILO_INVALID_ARGUMENT, "Image decoding failed");
-    }
-    if (self.is_cancelled())
-      throw failure(AILO_CANCELLED, "Image decoding cancelled");
-    if (part.detail == AILO_MEDIA_DETAIL_LOW && std::max(width, height) > 512) {
-      const double scale = 512.0 / std::max(width, height);
-      const int nx = std::max(1, static_cast<int>(width * scale));
-      const int ny = std::max(1, static_cast<int>(height * scale));
-      reserve(static_cast<size_t>(nx) * static_cast<size_t>(ny) * 6);
-      std::vector<unsigned char> resized(static_cast<size_t>(nx) *
-                                         static_cast<size_t>(ny) * 3);
-      // Area averages avoid inventing texture when selecting coarse detail.
-      for (int y = 0; y < ny; ++y) {
-        if (self.is_cancelled())
-          throw failure(AILO_CANCELLED, "Image resizing cancelled");
-        const int y0 = static_cast<int>(static_cast<size_t>(y) *
-                                        static_cast<size_t>(height) /
-                                        static_cast<size_t>(ny));
-        const int y1 = static_cast<int>(static_cast<size_t>(y + 1) *
-                                        static_cast<size_t>(height) /
-                                        static_cast<size_t>(ny));
-        for (int x = 0; x < nx; ++x) {
-          const int x0 = static_cast<int>(static_cast<size_t>(x) *
-                                          static_cast<size_t>(width) /
-                                          static_cast<size_t>(nx));
-          const int x1 = static_cast<int>(static_cast<size_t>(x + 1) *
-                                          static_cast<size_t>(width) /
-                                          static_cast<size_t>(nx));
-          const unsigned n = static_cast<unsigned>((x1 - x0) * (y1 - y0));
-          for (unsigned c = 0; c < 3; ++c) {
-            uint64_t sum = 0;
-            for (int yy = y0; yy < y1; ++yy)
-              for (int xx = x0; xx < x1; ++xx)
-                sum += image.get()[(static_cast<size_t>(yy) *
+    mtmd_bitmap *result = nullptr;
+    image::decode(
+        bytes, part.bytes.size(), limits.max_image_pixels, reserve,
+        [&] { return self.is_cancelled(); },
+        [&](const unsigned char *image, int width, int height) {
+          const size_t pixels =
+              static_cast<size_t>(width) * static_cast<size_t>(height);
+          if (part.detail == AILO_MEDIA_DETAIL_LOW &&
+              std::max(width, height) > 512) {
+            const double scale = 512.0 / std::max(width, height);
+            const int nx = std::max(1, static_cast<int>(width * scale));
+            const int ny = std::max(1, static_cast<int>(height * scale));
+            reserve(static_cast<size_t>(nx) * static_cast<size_t>(ny) * 6);
+            std::vector<unsigned char> resized(static_cast<size_t>(nx) *
+                                               static_cast<size_t>(ny) * 3);
+            // Area averages avoid inventing texture when selecting coarse
+            // detail.
+            for (int y = 0; y < ny; ++y) {
+              if (self.is_cancelled())
+                throw failure(AILO_CANCELLED, "Image resizing cancelled");
+              const int y0 = static_cast<int>(static_cast<size_t>(y) *
+                                              static_cast<size_t>(height) /
+                                              static_cast<size_t>(ny));
+              const int y1 = static_cast<int>(static_cast<size_t>(y + 1) *
+                                              static_cast<size_t>(height) /
+                                              static_cast<size_t>(ny));
+              for (int x = 0; x < nx; ++x) {
+                const int x0 = static_cast<int>(static_cast<size_t>(x) *
+                                                static_cast<size_t>(width) /
+                                                static_cast<size_t>(nx));
+                const int x1 = static_cast<int>(static_cast<size_t>(x + 1) *
+                                                static_cast<size_t>(width) /
+                                                static_cast<size_t>(nx));
+                const unsigned n = static_cast<unsigned>((x1 - x0) * (y1 - y0));
+                for (unsigned c = 0; c < 3; ++c) {
+                  uint64_t sum = 0;
+                  for (int yy = y0; yy < y1; ++yy)
+                    for (int xx = x0; xx < x1; ++xx)
+                      sum += image[(static_cast<size_t>(yy) *
                                         static_cast<size_t>(width) +
                                     static_cast<size_t>(xx)) *
                                        3 +
                                    c];
-            resized[(static_cast<size_t>(y) * static_cast<size_t>(nx) +
-                     static_cast<size_t>(x)) *
-                        3 +
-                    c] = static_cast<unsigned char>(sum / n);
+                  resized[(static_cast<size_t>(y) * static_cast<size_t>(nx) +
+                           static_cast<size_t>(x)) *
+                              3 +
+                          c] = static_cast<unsigned char>(sum / n);
+                }
+              }
+            }
+            result =
+                mtmd_bitmap_init(static_cast<uint32_t>(nx),
+                                 static_cast<uint32_t>(ny), resized.data());
+            return;
           }
-        }
-      }
-      return mtmd_bitmap_init(static_cast<uint32_t>(nx),
-                              static_cast<uint32_t>(ny), resized.data());
-    }
-    reserve(pixels * 3);
-    return mtmd_bitmap_init(static_cast<uint32_t>(width),
-                            static_cast<uint32_t>(height), image.get());
+          reserve(pixels * 3);
+          result = mtmd_bitmap_init(static_cast<uint32_t>(width),
+                                    static_cast<uint32_t>(height), image);
+        });
+    return result;
   }
   const int rate = mtmd_get_audio_sample_rate(self.media->context.get());
   return decode_audio(self, part, rate, reserve);

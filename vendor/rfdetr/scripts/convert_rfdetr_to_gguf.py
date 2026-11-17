@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+# Derived from LocalAI rf-detr.cpp at 98d0f381b832ef08a608b65c7dd78db066ed8b9a.
+# https://github.com/localai-org/rf-detr.cpp/blob/98d0f381b832ef08a608b65c7dd78db066ed8b9a/scripts/convert_rfdetr_to_gguf.py
+# Copyright 2026 Ettore Di Giacinto <mudler@localai.io>.
+# SPDX-License-Identifier: Apache-2.0
+# Attribution additions: Copyright 2026 C89 Systems AB.
 """Convert an upstream rfdetr PyTorch checkpoint to GGUF (format v2).
 
 Usage:

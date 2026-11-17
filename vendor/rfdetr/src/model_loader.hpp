@@ -1,3 +1,9 @@
+/* Derived from LocalAI rf-detr.cpp.
+ * https://github.com/localai-org/rf-detr.cpp/blob/98d0f381b832ef08a608b65c7dd78db066ed8b9a/src/model_loader.hpp
+ * Copyright 2026 Ettore Di Giacinto <mudler@localai.io>.
+ * SPDX-License-Identifier: Apache-2.0
+ * Local modifications and attribution additions: Copyright 2026 C89 Systems AB.
+ */
 #ifndef RFDETR_MODEL_LOADER_HPP
 #define RFDETR_MODEL_LOADER_HPP
 
@@ -134,7 +140,8 @@ rfdetr_status model_validate_tensors(const Model& m);
  *
  * Idempotent: if `m.weights` is already non-null, returns RFDETR_OK without
  * doing anything. Returns RFDETR_ERR_MODEL_LOAD on failure (logged). */
-rfdetr_status model_realize_weights(Model& m, ::ggml_backend_t backend);
+rfdetr_status model_realize_weights(Model& m, ::ggml_backend_t backend,
+    bool (*cancelled)(void*) = nullptr, void* cancel_user = nullptr);
 
 /* Build the list of *expected* tensor names for a given variant config. Used
  * by both `model_validate_tensors` and the test-fixture generator. */
