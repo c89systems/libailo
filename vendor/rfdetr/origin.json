@@ -1,0 +1,8 @@
+{
+  "upstream": "https://github.com/localai-org/rf-detr.cpp",
+  "revision": "98d0f381b832ef08a608b65c7dd78db066ed8b9a",
+  "url": "https://codeload.github.com/localai-org/rf-detr.cpp/tar.gz/98d0f381b832ef08a608b65c7dd78db066ed8b9a",
+  "sha256": "5100a9b61a45cfd9f31be8bb60b8d05fd75456e90978907bbae57c65b8c972fe",
+  "license": "Apache-2.0",
+  "modified": true
+}

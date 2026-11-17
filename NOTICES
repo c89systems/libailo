@@ -1,0 +1,26 @@
+libailo third-party attribution
+
+Local RF-DETR adaptations: Copyright (c) 2026 C89 Systems AB.
+
+RF-DETR inference and conversion sources in vendor/rfdetr/src,
+vendor/rfdetr/include and vendor/rfdetr/scripts derive from:
+  LocalAI rf-detr.cpp, https://github.com/localai-org/rf-detr.cpp
+  Copyright (c) 2026 Ettore Di Giacinto and upstream contributors.
+  Apache License 2.0: vendor/rfdetr/LICENSE.
+The exact import revision and local adaptation boundary are in
+vendor/rfdetr/IMPORT.md. Modified files carry modification notices.
+The model architecture and checkpoint conversion target Roboflow RF-DETR:
+  https://github.com/roboflow/rf-detr
+  Copyright (c) 2025 Roboflow, Inc.; Apache License 2.0.
+
+stb_image_resize2 v2.18 in vendor/rfdetr/third_party/stb is by Jeff Roberts
+and Jorge L Rodriguez, from https://github.com/nothings/stb, obtained through
+the LocalAI snapshot. Its MIT/public-domain license and copyright notices
+are preserved in that directory and in the source header.
+
+Existing llama.cpp/GGML, media codecs, hash libraries, compiler runtime,
+Vulkan/Mesa and SDK dependencies retain their own notices and licenses.
+Installed distributions include these under share/ailo/licenses and identify
+dependencies in share/ailo/dependencies.json; source provenance for license
+snapshots is recorded in vendor/licenses/sources.json. This notice does not
+replace those license texts. Model weights are not included in libailo.

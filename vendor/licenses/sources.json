@@ -18,5 +18,13 @@
   "stb.txt": {
     "url": "https://github.com/ggml-org/llama.cpp/blob/b11430/vendor/stb/stb_image.h",
     "sha256": "36df9677aa6a2ae37a01c7aaa39c3206fa02a4e06bb5037ebe89e5828b931f31"
+  },
+  "rfdetr.txt": {
+    "url": "https://github.com/localai-org/rf-detr.cpp/blob/98d0f381b832ef08a608b65c7dd78db066ed8b9a/LICENSE",
+    "sha256": "c5cb7d6c35a9a9a07563274ca608a012ca740770331e4f49cb17b00e6520bffa"
+  },
+  "rfdetr-stb.txt": {
+    "url": "https://github.com/localai-org/rf-detr.cpp/blob/98d0f381b832ef08a608b65c7dd78db066ed8b9a/third_party/stb/stb_image_resize.h",
+    "sha256": "c0e9125c1e3cca0e0eb72e7823cece677d7c2611e133e3e410fea9ddd13e0560"
   }
 }
