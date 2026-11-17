@@ -514,6 +514,35 @@ should_quantize_q8_0 = should_quantize
 QUANT_DTYPES = {"q4_0", "q4_1", "q5_0", "q5_1", "q8_0"}
 
 
+def checkpoint_class_names(checkpoint, num_classes):
+    """Return logit-slot names, preserving the checkpoint's foreground IDs."""
+    names = checkpoint.get("class_names")
+    if names is None:
+        args = checkpoint.get("args", checkpoint.get("hyper_parameters", {}))
+        names = args.get("class_names") if isinstance(args, dict) else getattr(args, "class_names", None)
+    if names is None:
+        return None
+    if isinstance(names, str):
+        names = [names]
+    if not isinstance(names, (list, tuple)) or any(
+            not isinstance(name, str) or "\0" in name or len(name.encode("utf-8")) > 65536
+            for name in names):
+        raise ValueError("checkpoint class_names must contain bounded UTF-8 strings without NUL")
+    names = list(names)
+    if not names:
+        return None
+    # Roboflow stores 80 contiguous COCO names for the 91 sparse COCO logit
+    # slots. Custom training uses contiguous foreground IDs and may retain one
+    # unnamed final background slot; never shift foreground IDs to accommodate it.
+    if num_classes == 91 and names == [name for _, name in _COCO_91]:
+        return list(COCO_CLASS_NAMES)
+    if len(names) == num_classes - 1:
+        return names + [""]
+    if len(names) != num_classes:
+        raise ValueError("checkpoint class_names do not match class_embed logit slots")
+    return names
+
+
 def write_gguf(out_path, variant_name, variant_cfg, name_map, state_dict,
                dtype_str, num_classes=None, class_names=None):
     """Write the GGUF.
@@ -728,6 +757,11 @@ def main() -> int:
         print("error: class_embed.weight missing from state_dict", file=sys.stderr)
         return 5
     actual_num_classes = int(class_embed_w.shape[0])
+    try:
+        class_names = checkpoint_class_names(ckpt, actual_num_classes)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 5
     print(f"[convert] num_classes={actual_num_classes}, "
           f"class_embed shape={tuple(class_embed_w.shape)}", file=sys.stderr)
 
@@ -756,7 +790,8 @@ def main() -> int:
     print(f"\nWriting GGUF -> {args.output} (dtype={args.dtype}) ...", file=sys.stderr)
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     n_written = write_gguf(args.output, args.variant, variant_cfg, name_map, sd,
-                           args.dtype, num_classes=actual_num_classes)
+                           args.dtype, num_classes=actual_num_classes,
+                           class_names=class_names)
     print(f"[done] wrote {n_written} tensors to {args.output}", file=sys.stderr)
     return 0
 

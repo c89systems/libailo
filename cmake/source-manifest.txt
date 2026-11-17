@@ -356,6 +356,8 @@ scripts/test_openai_inference.sh
 tests/test_serving_media.sh
 NOTICES
 tests/rfdetr_native.cpp
+tests/rfdetr_conversion_data.py
+tests/test_rfdetr_conversion.cmake
 vendor/licenses/rfdetr.txt
 vendor/licenses/rfdetr-stb.txt
 vendor/rfdetr/CMakeLists.txt

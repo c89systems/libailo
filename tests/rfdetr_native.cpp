@@ -140,6 +140,25 @@ void loader_contract(const char *path) {
   gguf_set_val_u32(g, "rfdetr.projector.in_dim", 160);
   require(!load()); // The backbone publishes at most four feature maps.
 }
+void conversion_contract(const std::string &root) {
+  const auto read = [&](const char *name) {
+    rfdetr_status status = RFDETR_OK;
+    std::unique_ptr<rfdetr::Model, decltype(&rfdetr::model_free)> model(
+        rfdetr::model_load(root + "/" + name + ".gguf", &status),
+        rfdetr::model_free);
+    require(model && status == RFDETR_OK);
+    return model->config.class_names;
+  };
+  require(read("custom") == std::vector<std::string>({"cat", "猫", ""}));
+  for (const auto *name : {"namespace", "lightning", "top-level"})
+    require(read(name) == std::vector<std::string>({"cat", "dog"}));
+  for (const auto *name : {"unnamed", "empty"})
+    require(read(name) == std::vector<std::string>({"class_0", "class_1"}));
+  require(read("single") == std::vector<std::string>({"cat", ""}));
+  const auto coco = read("coco");
+  require(coco.size() == 91 && coco[0].empty() && coco[12].empty() &&
+          coco[1] == "person" && coco[18] == "dog" && coco[90] == "toothbrush");
+}
 void exercise(const char *path) {
   int outer = 0, inner = 0;
   {
@@ -363,11 +382,17 @@ extern "C" void *__wrap_calloc(size_t n, size_t size) {
   return fail_calloc ? nullptr : __real_calloc(n, size);
 }
 int main(int argc, char **argv) {
-  if (argc != 2)
+  if (argc != 2 && !(argc == 3 && std::string(argv[1]) == "--conversion"))
     return 2;
   try {
-    ailo_test::on_small_worker([&] { exercise(argv[1]); });
-    std::remove(argv[1]);
+    ailo_test::on_small_worker([&] {
+      if (argc == 3)
+        conversion_contract(argv[2]);
+      else
+        exercise(argv[1]);
+    });
+    if (argc == 2)
+      std::remove(argv[1]);
     return 0;
   } catch (const std::exception &error) {
     std::fprintf(stderr, "%s\n", error.what());

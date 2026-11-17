@@ -266,6 +266,17 @@ if(AILO_BUILD_TESTS)
   endif()
   set(AILO_RFDETR_REFERENCE_ROOT "" CACHE PATH "Explicitly prepared RF-DETR checkpoints, GGUFs and CPU oracle data")
   set(AILO_RFDETR_REFERENCE_PYTHON "" CACHE FILEPATH "Python with pinned RF-DETR preparation requirements; never a runtime dependency")
+  if(AILO_RFDETR_REFERENCE_PYTHON)
+    add_test(NAME rfdetr-conversion COMMAND "${CMAKE_COMMAND}"
+      "-DAILO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+      "-DAILO_WORK=${CMAKE_CURRENT_BINARY_DIR}/rfdetr-conversion"
+      "-DAILO_PYTHON=${AILO_RFDETR_REFERENCE_PYTHON}"
+      "-DAILO_NATIVE=$<TARGET_FILE:ailo_rfdetr_native_test>"
+      "-DAILO_RUNNER=${CMAKE_CROSSCOMPILING_EMULATOR}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rfdetr_conversion.cmake")
+    set_tests_properties(rfdetr-conversion PROPERTIES TIMEOUT 30 LABELS "unit;vision;local"
+      ENVIRONMENT "GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0")
+  endif()
   if(AILO_RFDETR_REFERENCE_ROOT)
     foreach(backend cpu vulkan)
       if(backend STREQUAL "vulkan" AND NOT AILO_VULKAN)
