@@ -89,6 +89,7 @@ void exercise(const char *model_path, const char *root_path, bool vulkan,
   ok(ailo_vision_rfdetr_create(&config, &raw_context, &error), error);
   std::unique_ptr<ailo_vision_rfdetr, decltype(&ailo_vision_rfdetr_destroy)>
       context(raw_context, ailo_vision_rfdetr_destroy);
+  const auto loaded_at = std::chrono::steady_clock::now();
   ailo_vision_image image{rgb.data(), rgb.size(), AILO_VISION_IMAGE_RGB8,
                           width,      height,     width * 3};
   ailo_vision_rfdetr_options options{};
@@ -98,6 +99,7 @@ void exercise(const char *model_path, const char *root_path, bool vulkan,
   ok(ailo_vision_rfdetr_detect(context.get(), &image, &options, &raw_result,
                                &error),
      error);
+  const auto first_at = std::chrono::steady_clock::now();
   std::unique_ptr<ailo_vision_rfdetr_result,
                   decltype(&ailo_vision_rfdetr_result_free)>
       result(raw_result, ailo_vision_rfdetr_result_free);
@@ -164,9 +166,11 @@ void exercise(const char *model_path, const char *root_path, bool vulkan,
   const auto png = read(root / "source.png");
   image = {png.data(), png.size(), AILO_VISION_IMAGE_ENCODED, 0, 0, 0};
   ailo_vision_rfdetr_result *second = nullptr;
+  const auto warm_start = std::chrono::steady_clock::now();
   ok(ailo_vision_rfdetr_detect(context.get(), &image, &options, &second,
                                &error),
      error);
+  const auto warm_at = std::chrono::steady_clock::now();
   std::unique_ptr<ailo_vision_rfdetr_result,
                   decltype(&ailo_vision_rfdetr_result_free)>
       second_owner(second, ailo_vision_rfdetr_result_free);
@@ -184,27 +188,44 @@ void exercise(const char *model_path, const char *root_path, bool vulkan,
   std::unique_ptr<char, decltype(&ailo_string_free)> caps_owner(
       caps, ailo_string_free);
   std::printf("%s\n", caps);
+  require(std::strstr(caps, vulkan ? "\"actual_backend\":\"vulkan\""
+                                   : "\"actual_backend\":\"cpu\""),
+          "Reported placement");
+  if (vulkan) {
+    const auto *operations = std::strstr(caps, "\"gpu_operations\":");
+    require(operations &&
+                std::strtoul(operations + std::strlen("\"gpu_operations\":"),
+                             nullptr, 10) > 0,
+            "Observed GPU operations");
+  }
   context.reset();
   require(result->detections[0].class_name &&
               std::isfinite(result->detections[0].confidence),
           "Owned result after destroy");
   second_owner.reset();
   result.reset();
-  // Diagnose raw CPU parity separately from public output matching. Keep the
-  // public context's device buffers released before this second model owner.
+  // Diagnose raw selected-backend parity separately from public matching. Keep
+  // the public context's device buffers released before this second model
+  // owner.
   rfdetr_status status = RFDETR_OK;
-  auto backend = rfdetr::init_backend_ctx(2, &status);
+  auto *registry = vulkan ? ggml_backend_reg_by_name("Vulkan") : nullptr;
+  require(!vulkan || (registry && ggml_backend_reg_dev_count(registry)),
+          "Native Vulkan device");
+  auto backend = rfdetr::init_backend_ctx(
+      2, &status, vulkan ? ggml_backend_reg_dev_get(registry, 0) : nullptr);
   struct cleanup {
     rfdetr::BackendCtx &ctx;
     ~cleanup() { rfdetr::free_backend_ctx(ctx); }
   } release{backend};
-  require(status == RFDETR_OK, "CPU backend");
+  require(status == RFDETR_OK && bool(backend.gpu) == vulkan,
+          "Selected raw backend");
   std::unique_ptr<rfdetr::Model, decltype(&rfdetr::model_free)> native(
       rfdetr::model_load(model_path, &status), rfdetr::model_free);
   require(native && status == RFDETR_OK &&
               rfdetr::model_validate_tensors(*native) == RFDETR_OK,
           "Native model load");
-  require(rfdetr::model_realize_weights(*native, backend.cpu) == RFDETR_OK,
+  require(rfdetr::model_realize_weights(
+              *native, backend.gpu ? backend.gpu : backend.cpu) == RFDETR_OK,
           "Native weight upload");
   rfdetr_image native_image{int(width), int(height), rgb.data(), rgb.size(),
                             width * 3,  nullptr,     nullptr};
@@ -260,6 +281,24 @@ void exercise(const char *model_path, const char *root_path, bool vulkan,
       std::chrono::duration<double>(std::chrono::steady_clock::now() - begin)
           .count();
   std::printf("elapsed_s=%.3f peak_rss_kib=%ld\n", elapsed, usage.ru_maxrss);
+  const auto millis = [](auto duration) {
+    return std::chrono::duration<double, std::milli>(duration).count();
+  };
+  std::printf("load_ms=%.3f first_rgb_ms=%.3f warm_png_ms=%.3f\n",
+              millis(loaded_at - begin), millis(first_at - loaded_at),
+              millis(warm_at - warm_start));
+  std::ifstream proc("/proc/self/status");
+  std::string line;
+  bool swap_observed = false;
+  while (std::getline(proc, line)) {
+    if (line.compare(0, 7, "VmSwap:") == 0) {
+      const auto swap_kib = std::strtoul(line.c_str() + 7, nullptr, 10);
+      std::printf("swap_kib=%lu\n", swap_kib);
+      require(!swap_kib, "Qualification process used swap");
+      swap_observed = true;
+    }
+  }
+  require(swap_observed, "Swap observation is required");
   require(usage.ru_maxrss < 16L * 1024 * 1024, "16 GiB qualification budget");
   require(preprocessing && proposals && decoder && matched,
           "Reference numerical tolerance");

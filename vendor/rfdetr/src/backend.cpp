@@ -8,8 +8,32 @@
  * and cancellation. Derived from LocalAI rf-detr.cpp, Apache-2.0; see ../IMPORT.md. */
 #include "backend.hpp"
 #include <algorithm>
+#include <array>
+#include <unordered_set>
 namespace rfdetr {
 namespace {
+struct graph_inputs {
+    struct entry { ggml_tensor* node; std::array<ggml_tensor*, GGML_MAX_SRC> src; };
+    std::vector<entry> entries;
+    bool allocated = false;
+    explicit graph_inputs(ggml_cgraph* graph) {
+        entries.reserve(ggml_graph_n_nodes(graph));
+        for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+            auto* node = ggml_graph_node(graph, i);
+            entry saved{node, {}};
+            std::copy_n(node->src, GGML_MAX_SRC, saved.src.begin());
+            entries.push_back(saved);
+        }
+    }
+    void restore() noexcept {
+        for (const auto& saved : entries) std::copy(saved.src.begin(), saved.src.end(), saved.node->src);
+    }
+    ~graph_inputs() { if (!allocated) restore(); }
+};
+bool computes(const ggml_tensor* node) {
+    return node->op != GGML_OP_NONE && node->op != GGML_OP_RESHAPE &&
+        node->op != GGML_OP_VIEW && node->op != GGML_OP_PERMUTE && node->op != GGML_OP_TRANSPOSE;
+}
 bool aborted(void* p) {
     auto& ctx = *static_cast<BackendCtx*>(p);
     return ctx.cancelled && ctx.cancelled(ctx.cancel_user);
@@ -78,24 +102,48 @@ bool backend_ctx_graph_alloc(BackendCtx& ctx, ggml_cgraph* graph, int which) {
     if (aborted(&ctx)) { ctx.failure = RFDETR_ERR_CANCELLED; return false; }
     if (ctx.sched) {
         ggml_backend_sched_reset(ctx.sched);
+        graph_inputs inputs(graph);
         size_t measured[2] = {0, 0};
         ggml_backend_sched_reserve_size(ctx.sched, graph, measured);
+        // Splitting a measure graph rewires cross-backend inputs into the
+        // scheduler's temporary metadata arena. That arena is replaced by
+        // the next split. Never feed those temporary copies into reserve or
+        // alloc: restore original edges between every sizing/allocation pass.
+        inputs.restore();
+        ggml_backend_sched_reset(ctx.sched);
         if (!admit(ctx, std::max(measured[0], ctx.graph_bytes[0]),
                        std::max(measured[1], ctx.graph_bytes[1]))) return false;
         // Measuring installs an allocation plan without creating its buffers.
         // Reserve explicitly: alloc_graph may otherwise reuse that empty plan.
-        if (!ggml_backend_sched_reserve(ctx.sched, graph) ||
-            !ggml_backend_sched_alloc_graph(ctx.sched, graph)) {
+        const bool reserved = ggml_backend_sched_reserve(ctx.sched, graph);
+        inputs.restore();
+        if (!reserved || !ggml_backend_sched_alloc_graph(ctx.sched, graph)) {
             ctx.failure = RFDETR_ERR_OUT_OF_MEMORY; return false;
         }
+        inputs.allocated = true; // Compute needs the final split's copies.
         ctx.graph_bytes[0] = ggml_backend_sched_get_buffer_size(ctx.sched, ctx.gpu);
         ctx.graph_bytes[1] = ggml_backend_sched_get_buffer_size(ctx.sched, ctx.cpu);
-        for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
-            auto* node = ggml_graph_node(graph, i);
-            if (node->op == GGML_OP_NONE || ggml_backend_sched_get_tensor_backend(ctx.sched, node) != ctx.cpu) continue;
-            const std::string name = std::string("ggml:") + ggml_op_name(node->op);
-            if (std::find(ctx.cpu_fallback_ops.begin(), ctx.cpu_fallback_ops.end(), name) == ctx.cpu_fallback_ops.end())
-                ctx.cpu_fallback_ops.push_back(name);
+        std::unordered_set<ggml_tensor*> to_host, to_device;
+        for (const auto& saved : inputs.entries) {
+            auto* node = saved.node;
+            if (!computes(node)) continue;
+            const auto destination = ggml_backend_sched_get_tensor_backend(ctx.sched, node);
+            if (destination == ctx.gpu) ++ctx.gpu_nodes;
+            else if (destination == ctx.cpu) {
+                ++ctx.cpu_nodes;
+                const std::string name = std::string("ggml:") + ggml_op_name(node->op);
+                if (std::find(ctx.cpu_fallback_ops.begin(), ctx.cpu_fallback_ops.end(), name) == ctx.cpu_fallback_ops.end())
+                    ctx.cpu_fallback_ops.push_back(name);
+            }
+            for (size_t j = 0; j < saved.src.size(); ++j) {
+                auto* source = saved.src[j];
+                if (!source || source == node->src[j]) continue;
+                const auto origin = ggml_backend_sched_get_tensor_backend(ctx.sched, source);
+                if (origin == ctx.gpu && destination == ctx.cpu && to_host.insert(source).second)
+                    ctx.device_to_host_bytes += ggml_nbytes(source);
+                if (origin == ctx.cpu && destination == ctx.gpu && to_device.insert(source).second)
+                    ctx.host_to_device_bytes += ggml_nbytes(source);
+            }
         }
         return true;
     }
@@ -110,6 +158,8 @@ bool backend_ctx_graph_alloc(BackendCtx& ctx, ggml_cgraph* graph, int which) {
         ctx.failure = RFDETR_ERR_OUT_OF_MEMORY; return false;
     }
     ctx.graph_bytes[which] = ggml_gallocr_get_buffer_size(allocator, 0);
+    for (int i = 0; i < ggml_graph_n_nodes(graph); ++i)
+        if (computes(ggml_graph_node(graph, i))) ++ctx.cpu_nodes;
     return true;
 }
 int backend_ctx_graph_compute(BackendCtx& ctx, ggml_cgraph* graph, int) {

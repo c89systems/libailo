@@ -440,6 +440,8 @@ void ailo_vision_rfdetr::detect(const rfdetr_image &image,
   backend.temporary_bytes = add(native.transient, codec_bytes);
   backend.failure = RFDETR_OK;
   backend.cpu_fallback_ops.clear();
+  backend.gpu_nodes = backend.cpu_nodes = 0;
+  backend.host_to_device_bytes = backend.device_to_host_bytes = 0;
   size_t reserved = add(backend.fixed_bytes, backend.temporary_bytes);
   reserved = add(reserved, add(backend.graph_bytes[0], backend.graph_bytes[1]));
   if (reserved > working_limit)
@@ -660,8 +662,9 @@ AILO_PUBLIC ailo_status ailo_vision_rfdetr_capabilities(
           json.string(value.loaded->precision);
         else
           json.null();
-        json.key("vulkan_qualified");
-        json.boolean(false);
+        // Qualification is evidence for pinned model/device cases, not a
+        // universal runtime property of every GGUF. Report placement and the
+        // observed schedule instead of a hard-coded qualification flag.
         json.key("cpu_fallback_operations");
         json.array();
         if (value.loaded && value.loaded->backend.gpu) {
@@ -671,6 +674,23 @@ AILO_PUBLIC ailo_status ailo_vision_rfdetr_capabilities(
           json.string("postprocessing");
         }
         json.end_array();
+        json.key("last_graph_schedule");
+        if (!value.loaded || (!value.loaded->backend.gpu_nodes &&
+                              !value.loaded->backend.cpu_nodes))
+          json.null();
+        else {
+          const auto &backend = value.loaded->backend;
+          json.object();
+          json.key("gpu_operations");
+          json.number(backend.gpu_nodes);
+          json.key("cpu_operations");
+          json.number(backend.cpu_nodes);
+          json.key("scheduled_host_to_device_bytes");
+          json.string(std::to_string(backend.host_to_device_bytes));
+          json.key("scheduled_device_to_host_bytes");
+          json.string(std::to_string(backend.device_to_host_bytes));
+          json.end_object();
+        }
         json.key("working_memory_limit_bytes");
         json.string(std::to_string(value.working_limit));
         json.key("native_peak_admitted_bytes");

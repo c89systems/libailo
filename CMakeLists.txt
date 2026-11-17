@@ -244,6 +244,13 @@ if(AILO_BUILD_TESTS)
   target_compile_features(ailo_vision_rfdetr_inference_test PRIVATE cxx_std_17)
   target_compile_options(ailo_vision_rfdetr_inference_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
   ailo_local_executable(ailo_vision_rfdetr_inference_test)
+  if(AILO_VULKAN AND TARGET ailo_static)
+    add_executable(ailo_rfdetr_vulkan_test tests/rfdetr_vulkan.cpp)
+    target_link_libraries(ailo_rfdetr_vulkan_test PRIVATE ailo_static ailo-rfdetr ggml Threads::Threads)
+    target_compile_features(ailo_rfdetr_vulkan_test PRIVATE cxx_std_17)
+    target_compile_options(ailo_rfdetr_vulkan_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    ailo_local_executable(ailo_rfdetr_vulkan_test)
+  endif()
   set(AILO_RFDETR_REFERENCE_ROOT "" CACHE PATH "Explicitly prepared RF-DETR checkpoints, GGUFs and CPU oracle data")
   set(AILO_RFDETR_REFERENCE_PYTHON "" CACHE FILEPATH "Python with pinned RF-DETR preparation requirements; never a runtime dependency")
   if(AILO_RFDETR_REFERENCE_ROOT)
@@ -255,7 +262,21 @@ if(AILO_BUILD_TESTS)
         set_tests_properties(vision-rfdetr-inference-${variant}-${precision} PROPERTIES TIMEOUT 120
           LABELS "model;integration;vision" ENVIRONMENT "GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0")
       endforeach()
+      if(AILO_VULKAN)
+        foreach(precision f32 f16)
+          add_test(NAME vision-rfdetr-vulkan-${variant}-${precision}
+            COMMAND ailo_vision_rfdetr_inference_test "${AILO_RFDETR_REFERENCE_ROOT}/${variant}-${precision}.gguf"
+              "${AILO_RFDETR_REFERENCE_ROOT}/${variant}-reference" vulkan ${precision})
+          set_tests_properties(vision-rfdetr-vulkan-${variant}-${precision} PROPERTIES TIMEOUT 120
+            LABELS "model;integration;vision;vulkan" ENVIRONMENT "GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0")
+        endforeach()
+      endif()
     endforeach()
+    if(TARGET ailo_rfdetr_vulkan_test)
+      add_test(NAME rfdetr-vulkan COMMAND ailo_rfdetr_vulkan_test)
+      set_tests_properties(rfdetr-vulkan PROPERTIES TIMEOUT 30 LABELS "unit;vision;vulkan"
+        ENVIRONMENT "GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0")
+    endif()
     if(AILO_RFDETR_REFERENCE_PYTHON)
       add_custom_target(ailo_rfdetr_reference_data
         COMMAND "${AILO_RFDETR_REFERENCE_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/vision_rfdetr_reference.py"

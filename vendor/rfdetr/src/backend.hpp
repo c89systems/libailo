@@ -27,6 +27,10 @@ struct BackendCtx {
     // A graph is measured without allocating before it may consume this budget.
     size_t memory_limit = SIZE_MAX, fixed_bytes = 0, temporary_bytes = 0;
     size_t peak_bytes = 0;
+    // Observed scheduled operations/copy payloads for the last inference, not
+    // physical PCIe traffic (UMA buffers can share the same system memory).
+    size_t gpu_nodes = 0, cpu_nodes = 0;
+    size_t host_to_device_bytes = 0, device_to_host_bytes = 0;
     bool (*cancelled)(void*) = nullptr;
     void* cancel_user = nullptr;
     rfdetr_status failure = RFDETR_OK;
