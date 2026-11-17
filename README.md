@@ -20,6 +20,11 @@ complete for the pinned public C inventory, including independently owned
 callback adapters and callable native views; no gaps remain in
 [docs/facade-coverage.json](docs/facade-coverage.json). Standalone model
 download/cache helpers are implemented in [include/ailo/model.h](include/ailo/model.h).
+RF-DETR detection and instance segmentation have an independent
+[C89 API](include/ailo/vision_rfdetr.h) and matching Lua constructor. Nano and
+Seg-Nano F32/F16 weights are qualified on x86_64 CPU and Raphael Vulkan; `auto` selects
+CPU. CPU F16 weights retain F16 storage with F32 linear operands. See the
+[vision contract](docs/vision-rfdetr.md); Roboflow HTTP endpoints remain separate work.
 The initial inference receiver is implemented in [include/ailo/client.h](include/ailo/client.h):
 model acquisition/loading, Jinja templates, real token streaming, sampling,
 multiple candidates, log probabilities, constrained JSON, generated function

@@ -33,8 +33,8 @@ it does not defer the required local multi-GPU implementation.
 
 ## Dependency and implementation boundaries
 
-The planned RF-DETR vision extension and its implementation order are specified
-in [vision-rfdetr.md](vision-rfdetr.md); its HTTP adapter is later work.
+The RF-DETR C89/Lua vision API is independent of language-model clients;
+[vision-rfdetr.md](vision-rfdetr.md) specifies its contract. Its HTTP adapter is later work.
 
 1. Project-owned C is compiled with explicit `-std=c89`, strict pedantic checks,
    and warnings as errors. Do not express this as CMake `C_STANDARD 90`.

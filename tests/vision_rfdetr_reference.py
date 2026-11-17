@@ -101,9 +101,17 @@ def main():
     manifest = {"variant": args.variant, "checkpoint": inputs["models"][args.variant],
                 "image": inputs["image"], "score_threshold": 0.5,
                 "mask_threshold": 0.5, "max_results": 300,
+                "conversion": {"converter": identity(converter_path),
+                               "format_version": converter.FORMAT_VERSION,
+                               "outputs": {dtype: identity(args.checkpoint.parent /
+                                   f"{args.variant}-{dtype}.gguf") for dtype in ["f32", "f16"]}},
+                "preprocessing": {"layout": "NCHW", "shape": list(tensor.shape),
+                                  "resize": "bilinear_no_antialias", "scale": "1/255",
+                                  "mean": [float(v) for v in wrapper.means],
+                                  "std": [float(v) for v in wrapper.stds]},
                 "f16_encoder_reference": "converter-selected F16 weights, PyTorch F32 arithmetic",
                 "packages": {name: importlib.metadata.version(name) for name in
-                             ["torch", "torchvision", "rfdetr", "transformers", "numpy", "pillow"]}}
+                             ["torch", "torchvision", "rfdetr", "transformers", "numpy", "pillow", "gguf"]}}
     (args.output / "origin.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(f"{args.variant}: wrote {len(selected['scores'])} official CPU detections")
 
