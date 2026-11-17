@@ -16,6 +16,7 @@
 #include "ggml-backend.h"
 #include "gguf.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -294,6 +295,9 @@ Model* model_load(const std::string& path, rfdetr_status* out_status) {
     /* Absent key means legacy: every GGUF converted before this key existed
      * must keep producing exactly the outputs it produced before. */
     std::string resize_mode;
+    if (gguf_find_key(gguf, "rfdetr.preprocess.resize_mode") >= 0 &&
+        !get_str(gguf, "rfdetr.preprocess.resize_mode", resize_mode))
+        return fail(RFDETR_ERR_MODEL_FORMAT, "rfdetr.preprocess.resize_mode must be a string");
     if (get_str(gguf, "rfdetr.preprocess.resize_mode", resize_mode)) {
         if (resize_mode == "bilinear_no_antialias") {
             c.preprocess_bilinear_no_antialias = true;
@@ -345,12 +349,13 @@ Model* model_load(const std::string& path, rfdetr_status* out_status) {
         !c.decoder.model_dim || c.decoder.model_dim > 4096 ||
         !c.decoder.self_attn_heads || c.decoder.model_dim % c.decoder.self_attn_heads ||
         !c.decoder.cross_attn_heads || c.decoder.model_dim % c.decoder.cross_attn_heads ||
-        !c.decoder.cross_attn_n_levels || c.decoder.cross_attn_n_levels > 16 ||
+        c.decoder.cross_attn_n_levels != 1 ||
         !c.decoder.cross_attn_n_points || c.decoder.cross_attn_n_points > 64 ||
         !c.decoder.ffn_dim || c.decoder.ffn_dim > 16384 ||
-        !c.projector.in_dim || c.projector.in_dim > 16384 ||
+        c.decoder.model_dim % 4 || c.num_queries > side * side ||
+        c.projector.in_dim != c.backbone.out_feature_indices.size() * c.backbone.dim ||
         c.projector.out_dim != c.decoder.model_dim || !c.projector.bottleneck_dim ||
-        c.projector.bottleneck_dim > 16384 || c.projector.n_bottlenecks > 64 ||
+        c.projector.bottleneck_dim != c.projector.out_dim / 2 || c.projector.n_bottlenecks > 64 ||
         !c.two_stage.n_groups || c.two_stage.n_groups > 64 ||
         c.backbone.global_attn_indices.size() > c.backbone.depth ||
         c.backbone.out_feature_indices.empty() ||
@@ -358,23 +363,30 @@ Model* model_load(const std::string& path, rfdetr_status* out_status) {
         return fail(RFDETR_ERR_MODEL_FORMAT, "invalid RF-DETR graph dimensions");
     for (auto i : c.backbone.global_attn_indices)
         if (i >= c.backbone.depth) return fail(RFDETR_ERR_MODEL_FORMAT, "invalid global attention layer");
-    for (auto i : c.backbone.out_feature_indices)
-        if (i >= c.backbone.depth) return fail(RFDETR_ERR_MODEL_FORMAT, "invalid backbone feature layer");
+    // Attention blocks are zero-based; HF feature stages are one-based and
+    // include depth itself (Nano/Seg-Nano use stage 12). Distinct stages are
+    // required because the backbone fills only one output slot per stage.
+    auto stages = c.backbone.out_feature_indices;
+    std::sort(stages.begin(), stages.end());
+    for (size_t i = 0; i < stages.size(); ++i)
+        if (!stages[i] || stages[i] > c.backbone.depth || (i && stages[i] == stages[i - 1]))
+            return fail(RFDETR_ERR_MODEL_FORMAT, "invalid or duplicate backbone feature stage");
 
     /* Segmentation head (optional). Pretrained detection variants converted
      * before the seg field was added simply lack the key — that's not an
      * error, just leaves has_segmentation_head=false. */
-    if (!get_bool(gguf, "rfdetr.has_segmentation_head", c.has_segmentation_head)) {
-        c.has_segmentation_head = false;
-    }
+    if (gguf_find_key(gguf, "rfdetr.has_segmentation_head") >= 0 &&
+        !get_bool(gguf, "rfdetr.has_segmentation_head", c.has_segmentation_head))
+        return fail(RFDETR_ERR_MODEL_FORMAT, "rfdetr.has_segmentation_head must be boolean");
     if (c.has_segmentation_head) {
         if (!get_u32(gguf, "rfdetr.mask_downsample_ratio", c.mask_downsample_ratio)) {
             return fail(RFDETR_ERR_MODEL_FORMAT,
                         "rfdetr.mask_downsample_ratio missing for seg model");
         }
-        if (c.mask_downsample_ratio == 0) {
+        if (c.mask_downsample_ratio == 0 || c.mask_downsample_ratio > c.image_size ||
+            c.image_size % c.mask_downsample_ratio) {
             return fail(RFDETR_ERR_MODEL_FORMAT,
-                        "rfdetr.mask_downsample_ratio must be > 0");
+                        "rfdetr.mask_downsample_ratio must divide image_size");
         }
     }
 
@@ -597,153 +609,107 @@ rfdetr_status model_realize_weights(Model& m, ggml_backend_t backend,
     return RFDETR_OK;
 }
 
+std::vector<TensorSpec> expected_tensor_specs(const Config& cfg) {
+    std::vector<TensorSpec> specs;
+    auto tensor = [&](const std::string& name, int64_t a, int64_t b = 1,
+                      int64_t c = 1, int64_t d = 1, bool quantizable = false) {
+        specs.push_back({name, {a, b, c, d}, quantizable});
+    };
+    auto norm = [&](const std::string& name, int64_t dim) {
+        tensor(name + ".weight", dim);
+        tensor(name + ".bias", dim);
+    };
+    auto linear = [&](const std::string& name, int64_t in, int64_t out) {
+        tensor(name + ".weight", in, out, 1, 1, true);
+        tensor(name + ".bias", out);
+    };
+    auto bbox = [&](const std::string& name, int64_t dim) {
+        linear(name + ".layers.0", dim, dim);
+        linear(name + ".layers.1", dim, dim);
+        linear(name + ".layers.2", dim, 4);
+    };
+    const int64_t bd = cfg.backbone.dim, dm = cfg.decoder.model_dim;
+    tensor("backbone.patch_embed.weight", cfg.patch_size, cfg.patch_size, 3, bd);
+    tensor("backbone.patch_embed.bias", bd);
+    tensor("backbone.cls_token", bd);
+    tensor("backbone.pos_embed", bd,
+           int64_t(cfg.backbone.pos_embed_train_size) * cfg.backbone.pos_embed_train_size + 1);
+    for (uint32_t i = 0; i < cfg.backbone.depth; ++i) {
+        const std::string p = "backbone.blocks." + std::to_string(i) + ".";
+        norm(p + "norm1", bd);
+        for (const char* op : {"q", "k", "v", "proj"}) linear(p + "attn." + op, bd, bd);
+        tensor(p + "layer_scale1", bd);
+        norm(p + "norm2", bd);
+        linear(p + "mlp.fc1", bd, cfg.backbone.ffn_dim);
+        linear(p + "mlp.fc2", cfg.backbone.ffn_dim, bd);
+        tensor(p + "layer_scale2", bd);
+    }
+    norm("backbone.norm", bd);
+    auto convx = [&](const std::string& name, int64_t k, int64_t in, int64_t out) {
+        tensor(name + ".conv.weight", k, k, in, out);
+        norm(name + ".norm", out);
+    };
+    const int64_t pd = cfg.projector.out_dim, bn = cfg.projector.bottleneck_dim;
+    convx("projector.cv1", 1, cfg.projector.in_dim, pd);
+    convx("projector.cv2", 1, pd + cfg.projector.n_bottlenecks * bn, pd);
+    for (uint32_t i = 0; i < cfg.projector.n_bottlenecks; ++i) {
+        const std::string p = "projector.bottleneck." + std::to_string(i);
+        convx(p + ".cv1", 3, bn, bn);
+        convx(p + ".cv2", 3, bn, bn);
+    }
+    norm("projector.final_norm", pd);
+    for (uint32_t i = 0; i < cfg.two_stage.n_groups; ++i) {
+        const std::string g = std::to_string(i);
+        linear("two_stage.enc_output." + g, dm, dm);
+        norm("two_stage.enc_output_norm." + g, dm);
+        linear("two_stage.enc_out_class_embed." + g, dm, cfg.num_classes);
+        bbox("two_stage.enc_out_bbox_embed." + g, dm);
+    }
+    tensor("decoder.queries.feat", dm, cfg.num_queries);
+    tensor("decoder.queries.refpoints", 4, cfg.num_queries);
+    linear("decoder.ref_point_head.layers.0", 2 * dm, dm);
+    linear("decoder.ref_point_head.layers.1", dm, dm);
+    const int64_t samples = int64_t(cfg.decoder.cross_attn_heads) *
+        cfg.decoder.cross_attn_n_levels * cfg.decoder.cross_attn_n_points;
+    for (uint32_t i = 0; i < cfg.decoder.layers; ++i) {
+        const std::string p = "decoder.layers." + std::to_string(i) + ".";
+        linear(p + "self_attn.in_proj", dm, 3 * dm);
+        linear(p + "self_attn.out_proj", dm, dm);
+        norm(p + "norm1", dm);
+        linear(p + "cross_attn.sampling_offsets", dm, 2 * samples);
+        linear(p + "cross_attn.attention_weights", dm, samples);
+        linear(p + "cross_attn.value_proj", dm, dm);
+        linear(p + "cross_attn.output_proj", dm, dm);
+        norm(p + "norm2", dm);
+        linear(p + "linear1", dm, cfg.decoder.ffn_dim);
+        linear(p + "linear2", cfg.decoder.ffn_dim, dm);
+        norm(p + "norm3", dm);
+    }
+    norm("decoder.norm", dm);
+    linear("heads.class_embed", dm, cfg.num_classes);
+    bbox("heads.bbox_embed", dm);
+    if (cfg.has_segmentation_head) {
+        for (uint32_t i = 0; i < cfg.decoder.layers; ++i) {
+            const std::string p = "segmentation_head.blocks." + std::to_string(i) + ".";
+            tensor(p + "dwconv.weight", 3, 3, 1, dm);
+            tensor(p + "dwconv.bias", dm);
+            norm(p + "norm", dm);
+            linear(p + "pwconv1", dm, dm);
+        }
+        tensor("segmentation_head.spatial_features_proj.weight", 1, 1, dm, dm);
+        tensor("segmentation_head.spatial_features_proj.bias", dm);
+        norm("segmentation_head.query_features_block.norm_in", dm);
+        linear("segmentation_head.query_features_block.layers.0", dm, 4 * dm);
+        linear("segmentation_head.query_features_block.layers.2", 4 * dm, dm);
+        linear("segmentation_head.query_features_proj", dm, dm);
+        tensor("segmentation_head.bias", 1);
+    }
+    return specs;
+}
+
 std::vector<std::string> expected_tensor_names(const Config& cfg) {
     std::vector<std::string> names;
-
-    // --- Backbone embeddings (4) ---
-    names.emplace_back("backbone.patch_embed.weight");
-    names.emplace_back("backbone.patch_embed.bias");
-    names.emplace_back("backbone.cls_token");
-    names.emplace_back("backbone.pos_embed");
-
-    // --- Backbone blocks (18 each) ---
-    for (uint32_t i = 0; i < cfg.backbone.depth; ++i) {
-        std::string p = "backbone.blocks." + std::to_string(i) + ".";
-        names.emplace_back(p + "norm1.weight");
-        names.emplace_back(p + "norm1.bias");
-        names.emplace_back(p + "attn.q.weight");
-        names.emplace_back(p + "attn.q.bias");
-        names.emplace_back(p + "attn.k.weight");
-        names.emplace_back(p + "attn.k.bias");
-        names.emplace_back(p + "attn.v.weight");
-        names.emplace_back(p + "attn.v.bias");
-        names.emplace_back(p + "attn.proj.weight");
-        names.emplace_back(p + "attn.proj.bias");
-        names.emplace_back(p + "layer_scale1");
-        names.emplace_back(p + "norm2.weight");
-        names.emplace_back(p + "norm2.bias");
-        names.emplace_back(p + "mlp.fc1.weight");
-        names.emplace_back(p + "mlp.fc1.bias");
-        names.emplace_back(p + "mlp.fc2.weight");
-        names.emplace_back(p + "mlp.fc2.bias");
-        names.emplace_back(p + "layer_scale2");
-    }
-    // --- Backbone final norm (2) ---
-    names.emplace_back("backbone.norm.weight");
-    names.emplace_back("backbone.norm.bias");
-
-    // --- Projector (single P4 C2f) ---
-    names.emplace_back("projector.cv1.conv.weight");
-    names.emplace_back("projector.cv1.norm.weight");
-    names.emplace_back("projector.cv1.norm.bias");
-    names.emplace_back("projector.cv2.conv.weight");
-    names.emplace_back("projector.cv2.norm.weight");
-    names.emplace_back("projector.cv2.norm.bias");
-    for (uint32_t j = 0; j < cfg.projector.n_bottlenecks; ++j) {
-        std::string p = "projector.bottleneck." + std::to_string(j) + ".";
-        names.emplace_back(p + "cv1.conv.weight");
-        names.emplace_back(p + "cv1.norm.weight");
-        names.emplace_back(p + "cv1.norm.bias");
-        names.emplace_back(p + "cv2.conv.weight");
-        names.emplace_back(p + "cv2.norm.weight");
-        names.emplace_back(p + "cv2.norm.bias");
-    }
-    names.emplace_back("projector.final_norm.weight");
-    names.emplace_back("projector.final_norm.bias");
-
-    // --- Two-stage groups (12 each) ---
-    for (uint32_t g = 0; g < cfg.two_stage.n_groups; ++g) {
-        const std::string gi = std::to_string(g);
-        names.emplace_back("two_stage.enc_output." + gi + ".weight");
-        names.emplace_back("two_stage.enc_output." + gi + ".bias");
-        names.emplace_back("two_stage.enc_output_norm." + gi + ".weight");
-        names.emplace_back("two_stage.enc_output_norm." + gi + ".bias");
-        names.emplace_back("two_stage.enc_out_class_embed." + gi + ".weight");
-        names.emplace_back("two_stage.enc_out_class_embed." + gi + ".bias");
-        for (int j = 0; j < 3; ++j) {
-            const std::string ji = std::to_string(j);
-            names.emplace_back("two_stage.enc_out_bbox_embed." + gi + ".layers." + ji + ".weight");
-            names.emplace_back("two_stage.enc_out_bbox_embed." + gi + ".layers." + ji + ".bias");
-        }
-    }
-
-    // --- Decoder queries (group 0 slice) ---
-    names.emplace_back("decoder.queries.feat");
-    names.emplace_back("decoder.queries.refpoints");
-
-    // --- Decoder ref_point_head (2-layer MLP) ---
-    names.emplace_back("decoder.ref_point_head.layers.0.weight");
-    names.emplace_back("decoder.ref_point_head.layers.0.bias");
-    names.emplace_back("decoder.ref_point_head.layers.1.weight");
-    names.emplace_back("decoder.ref_point_head.layers.1.bias");
-
-    // --- Decoder layers (22 each) ---
-    for (uint32_t i = 0; i < cfg.decoder.layers; ++i) {
-        std::string p = "decoder.layers." + std::to_string(i) + ".";
-        names.emplace_back(p + "self_attn.in_proj.weight");
-        names.emplace_back(p + "self_attn.in_proj.bias");
-        names.emplace_back(p + "self_attn.out_proj.weight");
-        names.emplace_back(p + "self_attn.out_proj.bias");
-        names.emplace_back(p + "norm1.weight");
-        names.emplace_back(p + "norm1.bias");
-        names.emplace_back(p + "cross_attn.sampling_offsets.weight");
-        names.emplace_back(p + "cross_attn.sampling_offsets.bias");
-        names.emplace_back(p + "cross_attn.attention_weights.weight");
-        names.emplace_back(p + "cross_attn.attention_weights.bias");
-        names.emplace_back(p + "cross_attn.value_proj.weight");
-        names.emplace_back(p + "cross_attn.value_proj.bias");
-        names.emplace_back(p + "cross_attn.output_proj.weight");
-        names.emplace_back(p + "cross_attn.output_proj.bias");
-        names.emplace_back(p + "norm2.weight");
-        names.emplace_back(p + "norm2.bias");
-        names.emplace_back(p + "linear1.weight");
-        names.emplace_back(p + "linear1.bias");
-        names.emplace_back(p + "linear2.weight");
-        names.emplace_back(p + "linear2.bias");
-        names.emplace_back(p + "norm3.weight");
-        names.emplace_back(p + "norm3.bias");
-    }
-
-    // --- Decoder final norm ---
-    names.emplace_back("decoder.norm.weight");
-    names.emplace_back("decoder.norm.bias");
-
-    // --- Heads (shared single instances) ---
-    names.emplace_back("heads.class_embed.weight");
-    names.emplace_back("heads.class_embed.bias");
-    for (int j = 0; j < 3; ++j) {
-        const std::string ji = std::to_string(j);
-        names.emplace_back("heads.bbox_embed.layers." + ji + ".weight");
-        names.emplace_back("heads.bbox_embed.layers." + ji + ".bias");
-    }
-
-    // --- Segmentation head (RFDETRSeg* variants only) ---
-    if (cfg.has_segmentation_head) {
-        // SegmentationHead builds one DepthwiseConvBlock per decoder layer
-        // (rfdetr.models.heads.segmentation.SegmentationHead): 4 for
-        // nano/small, 5 for medium/large, 6 for xlarge/2xlarge.
-        for (uint32_t b = 0; b < cfg.decoder.layers; ++b) {
-            const std::string p = "segmentation_head.blocks." + std::to_string(b) + ".";
-            names.emplace_back(p + "dwconv.weight");
-            names.emplace_back(p + "dwconv.bias");
-            names.emplace_back(p + "norm.weight");
-            names.emplace_back(p + "norm.bias");
-            names.emplace_back(p + "pwconv1.weight");
-            names.emplace_back(p + "pwconv1.bias");
-        }
-        names.emplace_back("segmentation_head.spatial_features_proj.weight");
-        names.emplace_back("segmentation_head.spatial_features_proj.bias");
-        names.emplace_back("segmentation_head.query_features_block.norm_in.weight");
-        names.emplace_back("segmentation_head.query_features_block.norm_in.bias");
-        names.emplace_back("segmentation_head.query_features_block.layers.0.weight");
-        names.emplace_back("segmentation_head.query_features_block.layers.0.bias");
-        names.emplace_back("segmentation_head.query_features_block.layers.2.weight");
-        names.emplace_back("segmentation_head.query_features_block.layers.2.bias");
-        names.emplace_back("segmentation_head.query_features_proj.weight");
-        names.emplace_back("segmentation_head.query_features_proj.bias");
-        names.emplace_back("segmentation_head.bias");
-    }
-
+    for (const auto& spec : expected_tensor_specs(cfg)) names.push_back(spec.name);
     return names;
 }
 
@@ -792,18 +758,27 @@ rfdetr_status model_validate_tensors(const Model& m) {
         }
     }
 
-    const auto expected = expected_tensor_names(m.config);
-    std::vector<std::string> missing;
-    for (const auto& n : expected) {
-        if (m.tensors.find(n) == m.tensors.end()) {
-            missing.push_back(n);
+    for (const auto& spec : expected_tensor_specs(m.config)) {
+        const auto found = m.tensors.find(spec.name);
+        if (found == m.tensors.end() || !found->second) {
+            rfdetr_logf(RFDETR_LOG_ERROR, "model_validate_tensors: missing '%s'", spec.name.c_str());
+            return RFDETR_ERR_MODEL_LOAD;
         }
-    }
-    if (!missing.empty()) {
-        rfdetr_logf(RFDETR_LOG_ERROR,
-                    "model_validate_tensors: %zu missing tensor(s); first: '%s'",
-                    missing.size(), missing.front().c_str());
-        return RFDETR_ERR_MODEL_LOAD;
+        const auto* t = found->second;
+        for (size_t axis = 0; axis < 4; ++axis) {
+            if (t->ne[axis] != spec.ne[axis]) {
+                rfdetr_logf(RFDETR_LOG_ERROR,
+                    "model_validate_tensors: '%s' axis %zu is %lld, expected %lld",
+                    spec.name.c_str(), axis, (long long)t->ne[axis], (long long)spec.ne[axis]);
+                return RFDETR_ERR_MODEL_FORMAT;
+            }
+        }
+        if (t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_F16 &&
+            !(spec.quantizable && ggml_is_quantized(t->type))) {
+            rfdetr_logf(RFDETR_LOG_ERROR, "model_validate_tensors: unsupported storage for '%s'",
+                        spec.name.c_str());
+            return RFDETR_ERR_MODEL_FORMAT;
+        }
     }
     return RFDETR_OK;
 }

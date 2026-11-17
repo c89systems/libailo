@@ -129,9 +129,8 @@ Model* model_load(const std::string& path, rfdetr_status* out_status);
  * underlying ggml_context. */
 void model_free(Model* m);
 
-/* Validate that the expected tensor set for the config's variant is present
- * in `m->tensors`. Returns RFDETR_OK if all expected tensors are present,
- * RFDETR_ERR_MODEL_LOAD with a logged error otherwise. */
+/* Validate names, every axis and storage types before graph construction;
+ * malformed model descriptors must not reach assertion-based GGML APIs. */
 rfdetr_status model_validate_tensors(const Model& m);
 
 /* Allocate a backend buffer for the model's tensors and copy data from the
@@ -146,6 +145,16 @@ rfdetr_status model_realize_weights(Model& m, ::ggml_backend_t backend,
 /* Build the list of *expected* tensor names for a given variant config. Used
  * by both `model_validate_tensors` and the test-fixture generator. */
 std::vector<std::string> expected_tensor_names(const Config& cfg);
+
+/* One descriptor schema drives admission and compact synthetic fixtures.
+ * Quantization is valid only for mul_mat weights, never scalar/broadcast
+ * operands, convolution kernels or embeddings read directly on the host. */
+struct TensorSpec {
+    std::string name;
+    int64_t ne[4];
+    bool quantizable;
+};
+std::vector<TensorSpec> expected_tensor_specs(const Config& cfg);
 
 /* Count the segmentation-head blocks actually present in `m.tensors`, by
  * probing `segmentation_head.blocks.N.dwconv.weight` for N = 0, 1, 2, ...

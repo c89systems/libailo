@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -21,6 +22,111 @@ void logger(rfdetr_log_level, const char *, void *p) {
   ++*static_cast<int *>(p);
 }
 bool abort_graph(void *p) { return *static_cast<bool *>(p); }
+void loader_contract(const char *path) {
+  std::unique_ptr<gguf_context, decltype(&gguf_free)> file(gguf_init_empty(),
+                                                           gguf_free);
+  require(bool(file));
+  auto *g = file.get();
+  gguf_set_val_str(g, "rfdetr.format.version", "2");
+  gguf_set_val_str(g, "rfdetr.variant", "fixture");
+  const struct {
+    const char *key;
+    uint32_t value;
+  } dimensions[] = {{"image_size", 16},
+                    {"patch_size", 4},
+                    {"num_queries", 2},
+                    {"group_detr", 1},
+                    {"num_classes", 2},
+                    {"backbone.dim", 32},
+                    {"backbone.depth", 12},
+                    {"backbone.heads", 4},
+                    {"backbone.ffn_dim", 64},
+                    {"backbone.num_windows", 2},
+                    {"backbone.pos_embed_train_size", 4},
+                    {"projector.in_dim", 128},
+                    {"projector.out_dim", 32},
+                    {"projector.bottleneck_dim", 16},
+                    {"projector.n_bottlenecks", 1},
+                    {"decoder.layers", 2},
+                    {"decoder.model_dim", 32},
+                    {"decoder.ffn_dim", 64},
+                    {"decoder.self_attn_heads", 4},
+                    {"decoder.cross_attn_heads", 4},
+                    {"decoder.cross_attn_n_levels", 1},
+                    {"decoder.cross_attn_n_points", 2},
+                    {"two_stage.n_groups", 1}};
+  for (const auto &item : dimensions)
+    gguf_set_val_u32(g, ("rfdetr." + std::string(item.key)).c_str(),
+                     item.value);
+  const char *names[] = {"cat", "dog"};
+  const float mean[] = {0, 0, 0}, deviation[] = {1, 1, 1};
+  const int32_t attention[] = {3, 6, 9}, stages[] = {3, 6, 9, 12};
+  gguf_set_arr_str(g, "rfdetr.class_names", names, 2);
+  gguf_set_arr_data(g, "rfdetr.preprocess.mean", GGUF_TYPE_FLOAT32, mean, 3);
+  gguf_set_arr_data(g, "rfdetr.preprocess.std", GGUF_TYPE_FLOAT32, deviation,
+                    3);
+  gguf_set_arr_data(g, "rfdetr.backbone.global_attn_indices", GGUF_TYPE_INT32,
+                    attention, 3);
+  gguf_set_arr_data(g, "rfdetr.backbone.out_feature_indices", GGUF_TYPE_INT32,
+                    stages, 4);
+  gguf_set_val_bool(g, "rfdetr.has_segmentation_head", true);
+  gguf_set_val_u32(g, "rfdetr.mask_downsample_ratio", 4);
+  auto load = [&] {
+    require(gguf_write_to_file(g, path, false));
+    rfdetr_status status = RFDETR_OK;
+    auto *model = rfdetr::model_load(path, &status);
+    require((model && status == RFDETR_OK) ||
+            (!model && status == RFDETR_ERR_MODEL_FORMAT));
+    return std::unique_ptr<rfdetr::Model, decltype(&rfdetr::model_free)>(
+        model, rfdetr::model_free);
+  };
+  auto model = load();
+  require(bool(model)); // Stage 12 is a valid HF stage, not an attention index.
+  std::unique_ptr<ggml_context, decltype(&ggml_free)> arena(
+      ggml_init({512 * 1024, nullptr, true}), ggml_free);
+  require(bool(arena));
+  for (const auto &spec : rfdetr::expected_tensor_specs(model->config))
+    model->tensors[spec.name] =
+        ggml_new_tensor(arena.get(), GGML_TYPE_F32, 4, spec.ne);
+  require(rfdetr::model_validate_tensors(*model) == RFDETR_OK);
+  // Exercise structural mismatches before any allocation/graph assertion.
+  for (const char *name :
+       {"backbone.patch_embed.weight", "backbone.pos_embed",
+        "projector.cv2.conv.weight",
+        "decoder.layers.0.cross_attn.sampling_offsets.weight",
+        "heads.class_embed.weight",
+        "segmentation_head.blocks.1.dwconv.weight"}) {
+    auto *t = model->tensors.at(name);
+    ++t->ne[3];
+    require(rfdetr::model_validate_tensors(*model) == RFDETR_ERR_MODEL_FORMAT);
+    --t->ne[3];
+    t->type = GGML_TYPE_I32;
+    require(rfdetr::model_validate_tensors(*model) == RFDETR_ERR_MODEL_FORMAT);
+    t->type = GGML_TYPE_F16;
+    require(rfdetr::model_validate_tensors(*model) == RFDETR_OK);
+    t->type = GGML_TYPE_F32;
+  }
+  gguf_set_val_str(g, "rfdetr.has_segmentation_head", "true");
+  require(!load());
+  gguf_set_val_bool(g, "rfdetr.has_segmentation_head", true);
+  gguf_set_val_u32(g, "rfdetr.mask_downsample_ratio", 32);
+  require(!load());
+  gguf_set_val_u32(g, "rfdetr.mask_downsample_ratio", 4);
+  gguf_set_val_bool(g, "rfdetr.preprocess.resize_mode", true);
+  require(!load());
+  gguf_set_val_str(g, "rfdetr.preprocess.resize_mode", "bilinear_no_antialias");
+  gguf_set_val_u32(g, "rfdetr.decoder.cross_attn_n_levels", 2);
+  require(!load()); // The native deformable-attention operator is single-level.
+  gguf_set_val_u32(g, "rfdetr.decoder.cross_attn_n_levels", 1);
+  const int32_t invalid_stages[] = {0, 6, 9, 12};
+  gguf_set_arr_data(g, "rfdetr.backbone.out_feature_indices", GGUF_TYPE_INT32,
+                    invalid_stages, 4);
+  require(!load());
+  const int32_t duplicate_stages[] = {3, 6, 6, 12};
+  gguf_set_arr_data(g, "rfdetr.backbone.out_feature_indices", GGUF_TYPE_INT32,
+                    duplicate_stages, 4);
+  require(!load());
+}
 void exercise(const char *path) {
   int outer = 0, inner = 0;
   {
@@ -149,6 +255,7 @@ void exercise(const char *path) {
   rfdetr_status status = RFDETR_OK;
   auto *model = rfdetr::model_load(path, &status);
   require(!model && status == RFDETR_ERR_MODEL_FORMAT);
+  loader_contract(path);
 }
 } // namespace
 extern "C" void *__real_calloc(size_t, size_t);
