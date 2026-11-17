@@ -57,6 +57,18 @@ if(AILO_LUA_TESTS)
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/vision_rfdetr.lua" "${CMAKE_INSTALL_PREFIX}/share/lua/5.5/?.lua;${CMAKE_INSTALL_PREFIX}/share/lua/5.5/?/init.lua"
     "${cpath}" "${CMAKE_CURRENT_BINARY_DIR}/rfdetr-invalid.gguf")
   set_tests_properties(lua-vision-rfdetr PROPERTIES TIMEOUT 15 LABELS "lua;unit;local;vision")
+  set(AILO_RFDETR_REFERENCE_ROOT "" CACHE PATH "Prepared RF-DETR model/oracle directory")
+  if(AILO_RFDETR_REFERENCE_ROOT)
+    foreach(backend cpu vulkan)
+      if(backend STREQUAL "vulkan" AND NOT ailo_VULKAN)
+        continue()
+      endif()
+      add_test(NAME lua-vision-rfdetr-${backend} COMMAND "${AILO_LUA_LOADER}" --library-path "${runtime}" $<TARGET_FILE:ailo_lua_runner>
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/vision_rfdetr_inference.lua" "${CMAKE_INSTALL_PREFIX}/share/lua/5.5/?.lua;${CMAKE_INSTALL_PREFIX}/share/lua/5.5/?/init.lua"
+        "${cpath}" "${AILO_RFDETR_REFERENCE_ROOT}" ${backend})
+      set_tests_properties(lua-vision-rfdetr-${backend} PROPERTIES TIMEOUT 90 LABELS "lua;model;vision;integration")
+    endforeach()
+  endif()
   # Preserve the complete ownership/OOM assertions without instrumenting model
   # generation. Only the model-free unload regression needs Valgrind here.
   if(NOT ailo_VULKAN)

@@ -16,3 +16,4 @@ tests/load_only.lua
 examples/infer.lua
 tests/rocks.sh
 tests/vision_rfdetr.lua
+tests/vision_rfdetr_inference.lua

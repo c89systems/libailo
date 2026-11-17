@@ -3,6 +3,7 @@
 #include "ailo/model.h"
 #include "ailo/native.h"
 #include "ailo/version.h"
+#include "ailo/vision_rfdetr.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -10,6 +11,45 @@ static int count_tokens(void *data, const ailo_event *event) {
   if (event->kind == AILO_EVENT_TEXT_DELTA)
     ++*(unsigned int *)data;
   return 1;
+}
+
+static int vision_contract(const char *path) {
+  ailo_vision_rfdetr_config config;
+  ailo_vision_rfdetr_options options;
+  ailo_vision_image image;
+  ailo_vision_rfdetr *context = NULL;
+  ailo_vision_rfdetr_result *result = NULL;
+  ailo_error error;
+  unsigned char pixel[3] = {1, 2, 3};
+  char *json = NULL;
+  int failed = 0;
+  ailo_vision_rfdetr_config_init(&config);
+  ailo_vision_rfdetr_options_init(&options);
+  config.source.local_path = path;
+  config.backend = AILO_BACKEND_CPU;
+  config.lazy = 1;
+  if (options.score_threshold != 0.5f || options.max_results != 300 ||
+      ailo_vision_rfdetr_create(&config, &context, &error) != AILO_OK)
+    return 1;
+  if (ailo_vision_rfdetr_capabilities(context, &json, &error) != AILO_OK ||
+      !json || !strstr(json, "\"loaded\":false"))
+    failed = 1;
+  ailo_string_free(json);
+  memset(&image, 0, sizeof(image));
+  image.data = pixel;
+  image.bytes = image.stride = 3;
+  image.width = image.height = 1;
+  image.format = AILO_VISION_IMAGE_RGB8;
+  /* This is deliberately a language-model GGUF: the installed vision entry
+   * point must return a model error and leave its result empty. */
+  if (ailo_vision_rfdetr_detect(context, &image, &options, &result, &error) !=
+          AILO_MODEL_FAILED ||
+      result)
+    failed = 1;
+  ailo_vision_rfdetr_result_free(result);
+  ailo_vision_rfdetr_cancel(context);
+  ailo_vision_rfdetr_destroy(context);
+  return failed;
 }
 
 int main(int argc, char **argv) {
@@ -29,6 +69,8 @@ int main(int argc, char **argv) {
   const char *native_version = NULL;
   if (argc != 2)
     return 2;
+  if (vision_contract(argv[1]))
+    return 1;
   if (strcmp(AILO_VERSION, EXPECTED_VERSION) != 0 || AILO_ABI_VERSION != 0)
     return 1;
   if (ailo_llama_version(&native_version, &error) != AILO_OK ||
