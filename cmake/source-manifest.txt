@@ -141,6 +141,7 @@ docs/facade-coverage.json
 docs/gpu-userspace-dependencies.md
 docs/inference-backend.md
 docs/static-vulkan.md
+docs/vision-rfdetr.md
 docs/upstream-api.json
 examples/model_cache.c
 examples/infer.c
