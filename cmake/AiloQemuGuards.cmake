@@ -1,0 +1,40 @@
+# Test tooling only. Native glibc and every musl execution retain their native
+# allocation/protection paths; this preload is never linked into or installed
+# with libailo. QEMU -E/loader --preload scopes it to each emulated test process.
+if(NOT CMAKE_CROSSCOMPILING OR NOT AILO_TARGET_ID STREQUAL "aarch64-linux-gnu")
+  return()
+endif()
+find_program(AILO_QEMU_AARCH64 qemu-aarch64 REQUIRED)
+add_library(ailo_qemu_glibc_guards SHARED tests/qemu_glibc_guards.c)
+ailo_c89_target(ailo_qemu_glibc_guards)
+target_link_libraries(ailo_qemu_glibc_guards PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+set_target_properties(ailo_qemu_glibc_guards PROPERTIES
+  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/qemu-tests")
+add_library(ailo_qemu_guard_spawn SHARED tests/qemu_guard_spawn.c)
+ailo_c89_target(ailo_qemu_guard_spawn)
+target_link_libraries(ailo_qemu_guard_spawn PRIVATE Threads::Threads)
+add_executable(ailo_qemu_guard_test tests/qemu_guards.cpp)
+target_compile_features(ailo_qemu_guard_test PRIVATE cxx_std_17)
+target_compile_options(ailo_qemu_guard_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_link_libraries(ailo_qemu_guard_test PRIVATE ailo_qemu_guard_spawn Threads::Threads)
+ailo_native_runtime(loader paths)
+foreach(component cpkt cpktmisc lonejson pslog liblql lockdc)
+  list(APPEND paths "${AILO_DEPENDENCY_ROOT}/${component}/install/lib")
+endforeach()
+list(APPEND paths "${CMAKE_CURRENT_BINARY_DIR}")
+list(JOIN paths ":" runtime)
+set(control "${AILO_QEMU_AARCH64};-L;/;-E;GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0;${loader};--library-path;${runtime}")
+set(runner "${AILO_QEMU_AARCH64};-L;/;-E;GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0;${loader};--preload;$<TARGET_FILE:ailo_qemu_glibc_guards>;--library-path;${runtime}")
+get_property(executables DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(target IN LISTS executables)
+  get_target_property(type ${target} TYPE)
+  if(type STREQUAL "EXECUTABLE")
+    set_property(TARGET ${target} PROPERTY CROSSCOMPILING_EMULATOR "${runner}")
+    add_dependencies(${target} ailo_qemu_glibc_guards)
+  endif()
+endforeach()
+add_test(NAME qemu-glibc-guards COMMAND "${CMAKE_COMMAND}"
+  "-DAILO_RUNNER=${runner}" "-DAILO_CONTROL=${control}"
+  "-DAILO_PROGRAM=$<TARGET_FILE:ailo_qemu_guard_test>"
+  -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_qemu_guards.cmake")
+set_tests_properties(qemu-glibc-guards PROPERTIES TIMEOUT 30 LABELS "unit;local;contract;qemu")

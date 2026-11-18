@@ -272,7 +272,7 @@ if(AILO_BUILD_TESTS)
       "-DAILO_WORK=${CMAKE_CURRENT_BINARY_DIR}/rfdetr-conversion"
       "-DAILO_PYTHON=${AILO_RFDETR_REFERENCE_PYTHON}"
       "-DAILO_NATIVE=$<TARGET_FILE:ailo_rfdetr_native_test>"
-      "-DAILO_RUNNER=${CMAKE_CROSSCOMPILING_EMULATOR}"
+      "-DAILO_RUNNER=$<TARGET_PROPERTY:ailo_rfdetr_native_test,CROSSCOMPILING_EMULATOR>"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rfdetr_conversion.cmake")
     set_tests_properties(rfdetr-conversion PROPERTIES TIMEOUT 30 LABELS "unit;vision;local"
       ENVIRONMENT "GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0")
@@ -360,7 +360,7 @@ if(AILO_BUILD_TESTS)
     ailo_local_executable(ailo_model_fixture)
     set(AILO_MODEL_FIXTURE "${CMAKE_CURRENT_BINARY_DIR}/model-fixtures/tiny-llama.gguf")
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/model-fixtures")
-    add_test(NAME model-fixture COMMAND "${CMAKE_COMMAND}" "-DAILO_FIXTURE_WRITER=$<TARGET_FILE:ailo_model_fixture>" "-DAILO_MODEL_FIXTURE=${AILO_MODEL_FIXTURE}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_model_fixture.cmake")
+    add_test(NAME model-fixture COMMAND "${CMAKE_COMMAND}" "-DAILO_FIXTURE_WRITER=$<TARGET_FILE:ailo_model_fixture>" "-DAILO_FIXTURE_RUNNER=$<TARGET_PROPERTY:ailo_model_fixture,CROSSCOMPILING_EMULATOR>" "-DAILO_MODEL_FIXTURE=${AILO_MODEL_FIXTURE}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_model_fixture.cmake")
     set_tests_properties(model-fixture PROPERTIES TIMEOUT 30 LABELS "unit;local;contract" FIXTURES_SETUP model-gguf)
     foreach(kind static shared)
       if(TARGET ailo_${kind})
@@ -934,6 +934,7 @@ if(AILO_BUILD_TESTS)
         "EXPECTED_LLAMA_REVISION=\"${AILO_LLAMA_REVISION}\"")
     endif()
   endforeach()
+  include(cmake/AiloQemuGuards.cmake)
   get_property(ailo_tests DIRECTORY PROPERTY TESTS)
   foreach(test IN LISTS ailo_tests)
     set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT

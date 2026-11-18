@@ -54,7 +54,16 @@ execution_for() {
     headers=$("$readelf" -l "$1")
     if [[ "$headers" == *INTERP* ]]; then
       # Loading explicitly avoids redirecting open("/") into the toolchain.
-      execution+=("${loaders[0]}" --library-path "$runtime_path")
+      if [[ "$target" == aarch64-linux-gnu ]]; then
+        [[ -f "$binary/qemu-tests/libailo_qemu_glibc_guards.so" ]] || {
+          printf 'install-tree: build the QEMU glibc guard test preload first\n' >&2; exit 1;
+        }
+        execution+=(-E GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0
+          "${loaders[0]}" --preload "$binary/qemu-tests/libailo_qemu_glibc_guards.so"
+          --library-path "$runtime_path")
+      else
+        execution+=("${loaders[0]}" --library-path "$runtime_path")
+      fi
     fi
   fi
 }
