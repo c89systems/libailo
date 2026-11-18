@@ -206,10 +206,33 @@ void exercise(const char *model_path, const char *root_path, bool vulkan,
                              nullptr, 10) > 0,
             "Observed GPU operations");
   }
+  std::vector<unsigned char> owned_mask;
+  if (result->detections[0].mask)
+    owned_mask.assign(result->detections[0].mask,
+                      result->detections[0].mask + width * height);
+  ok(ailo_vision_rfdetr_unload(context.get(), &error), error);
+  char *unloaded = nullptr;
+  ok(ailo_vision_rfdetr_capabilities(context.get(), &unloaded, &error), error);
+  const bool released = std::strstr(unloaded, "\"loaded\":false");
+  ailo_string_free(unloaded);
+  require(released, "Model buffers unloaded");
+  ok(ailo_vision_rfdetr_unload(context.get(), &error), error);
+  ok(ailo_vision_rfdetr_load(context.get(), &error), error);
+  ailo_vision_rfdetr_result *reloaded = nullptr;
+  ok(ailo_vision_rfdetr_detect(context.get(), &image, &options, &reloaded,
+                               &error),
+     error);
+  const bool reused = reloaded && reloaded->count == result->count;
+  ailo_vision_rfdetr_result_free(reloaded);
+  require(reused, "Copied model source survives unload/reload");
   context.reset();
   require(result->detections[0].class_name &&
               std::isfinite(result->detections[0].confidence),
           "Owned result after destroy");
+  require(owned_mask.empty() ||
+              !std::memcmp(owned_mask.data(), result->detections[0].mask,
+                           owned_mask.size()),
+          "Owned mask survives unload/reload/destroy");
   second_owner.reset();
   result.reset();
   // Diagnose raw selected-backend parity separately from public matching. Keep

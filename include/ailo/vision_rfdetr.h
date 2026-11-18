@@ -77,6 +77,10 @@ ailo_vision_rfdetr_create_with_logger(const ailo_vision_rfdetr_config *,
                                       struct pslog_logger *,
                                       ailo_vision_rfdetr **, ailo_error *);
 ailo_status ailo_vision_rfdetr_load(ailo_vision_rfdetr *, ailo_error *);
+/** Release loaded model/backend buffers; keep configuration for a later load.
+ * Owned inference results remain valid. Idempotent; overlapping calls are BUSY.
+ */
+ailo_status ailo_vision_rfdetr_unload(ailo_vision_rfdetr *, ailo_error *);
 ailo_status ailo_vision_rfdetr_detect(ailo_vision_rfdetr *,
                                       const ailo_vision_image *,
                                       const ailo_vision_rfdetr_options *,

@@ -2,6 +2,7 @@
 #define AILO_BASE_H
 
 #include <limits.h>
+#include <stddef.h>
 
 #if CHAR_BIT != 8 || USHRT_MAX != 65535U || UINT_MAX != 4294967295U
 #error libailo requires 8-bit bytes, 16-bit short and 32-bit int
@@ -24,6 +25,10 @@ typedef int ailo_i32;
 typedef unsigned int ailo_u32;
 /** Zero is false; nonzero is true. Native booleans require conversion. */
 typedef int ailo_bool;
+
+/** Synchronous borrowed-byte receiver: positive accepts, zero cancels,
+ * negative fails. The receiver consumes all bytes before returning. */
+typedef int (*ailo_output_sink)(void *, const void *, size_t);
 
 /** Shared placement policy for language and vision inference. */
 typedef enum ailo_backend_policy {

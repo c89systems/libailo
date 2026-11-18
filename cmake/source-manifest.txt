@@ -58,6 +58,7 @@ src/ailo_openai_retention_internal.hpp
 src/ailo_openai_retention.cpp
 include/ailo/openai.h
 include/ailo/handler.h
+include/ailo/http.h
 src/ailo_handler.c
 src/ailo_prompt.cpp
 tests/handler.c
@@ -147,6 +148,7 @@ docs/gpu-userspace-dependencies.md
 docs/inference-backend.md
 docs/static-vulkan.md
 docs/vision-rfdetr.md
+docs/roboflow.md
 docs/upstream-api.json
 examples/model_cache.c
 examples/infer.c

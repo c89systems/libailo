@@ -25,7 +25,8 @@ static int progress(void *user, unsigned shard, unsigned shards, ailo_u64 got,
   ++state->calls;
   state->busy = ailo_vision_rfdetr_capabilities(state->context, &json,
                                                 &error) == AILO_BUSY &&
-                json == NULL;
+                json == NULL &&
+                ailo_vision_rfdetr_unload(state->context, &error) == AILO_BUSY;
   ailo_string_free(json);
   ailo_vision_rfdetr_cancel(state->context);
   return 1;
@@ -72,6 +73,10 @@ int main(int argc, char **argv) {
   config.threads = 1;
   CHECK(ailo_vision_rfdetr_create(&config, &context, &error) == AILO_OK &&
         context);
+  CHECK(ailo_vision_rfdetr_unload(NULL, &error) == AILO_INVALID_ARGUMENT);
+  CHECK(ailo_vision_rfdetr_unload(context, &error) == AILO_OK &&
+        ailo_vision_rfdetr_unload(context, &error) == AILO_OK &&
+        !callback.calls);
   callback.context = context;
   CHECK(ailo_vision_rfdetr_capabilities(context, &json, &error) == AILO_OK);
   CHECK(strstr(json, "\"loaded\":false") && strstr(json, "\"variant\":null") &&

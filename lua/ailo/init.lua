@@ -521,7 +521,7 @@ function vision_methods:detect(input,options)
     return self._native:detect(image,out)
   end)
 end
-for _,name in ipairs{"load","capabilities","devices","cancel","close"}do
+for _,name in ipairs{"load","unload","capabilities","devices","cancel","close"}do
   vision_methods[name]=function(self)return self._native[name](self._native)end
 end
 

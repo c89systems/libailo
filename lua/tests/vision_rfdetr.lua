@@ -11,6 +11,7 @@ end
 fails('invalid_argument',function()return ailo.new_vision_rfdetr{source={}}end)
 do
   local c=ok(ailo.new_vision_rfdetr(config()))
+  ok(c:unload());ok(c:unload())
   assert(ok(c:capabilities()):find('"loaded":false',1,true))
   assert(ok(c:devices()):find('CPU',1,true))
   fails('invalid_argument',function()return c:detect({data='xx',format='rgb8',width=1,height=1})end)
@@ -21,6 +22,7 @@ do
   fails('model_failed',function()return c:load()end)
   ok(c:cancel());ok(c:close());ok(c:close())
   fails('invalid_argument',function()return c:load()end)
+  fails('invalid_argument',function()return c:unload()end)
 end
 do
   local c,calls
@@ -28,6 +30,7 @@ do
   c=ok(ailo.new_vision_rfdetr(config(function()
     calls=calls+1
     fails('busy',function()return c:load()end)
+    fails('busy',function()return c:unload()end)
     fails('busy',function()return c:capabilities()end)
     fails('busy',function()return c:close()end)
     ok(c:cancel());collectgarbage('collect');return true

@@ -2850,7 +2850,9 @@ static int vision_new(lua_State *L) {
   lua_pushvalue(L, index);
   return 1;
 }
-static int vision_load(lua_State *L) {
+static int vision_model_operation(lua_State *L,
+                                  ailo_status (*operation)(ailo_vision_rfdetr *,
+                                                           ailo_error *)) {
   vision *value = luaL_checkudata(L, 1, VISION);
   ailo_error error = {0};
   ailo_status status;
@@ -2858,12 +2860,18 @@ static int vision_load(lua_State *L) {
   if (failed)
     return failed;
   vision_begin(L, value, 1);
-  status = ailo_vision_rfdetr_load(value->native, &error);
+  status = operation(value->native, &error);
   vision_end(value);
   if (status != AILO_OK)
     return vision_error(L, value, 1, status, &error);
   lua_pushboolean(L, 1);
   return 1;
+}
+static int vision_load(lua_State *L) {
+  return vision_model_operation(L, ailo_vision_rfdetr_load);
+}
+static int vision_unload(lua_State *L) {
+  return vision_model_operation(L, ailo_vision_rfdetr_unload);
 }
 static int vision_detect(lua_State *L) {
   vision *value = luaL_checkudata(L, 1, VISION);
@@ -3071,13 +3079,10 @@ EXPORT int luaopen_ailo_core(lua_State *L) {
   luaL_newmetatable(L, VISION);
   {
     static const luaL_Reg vision_methods[] = {
-        {"load", vision_load},
-        {"detect", vision_detect},
-        {"capabilities", vision_capabilities},
-        {"devices", vision_devices},
-        {"cancel", vision_cancel},
-        {"close", vision_close},
-        {NULL, NULL}};
+        {"load", vision_load},       {"unload", vision_unload},
+        {"detect", vision_detect},   {"capabilities", vision_capabilities},
+        {"devices", vision_devices}, {"cancel", vision_cancel},
+        {"close", vision_close},     {NULL, NULL}};
     luaL_setfuncs(L, vision_methods, 0);
   }
   lua_pushvalue(L, -1);

@@ -52,7 +52,7 @@ RF-DETR uses `ailo.new_vision_rfdetr{source={local_path="rfdetr-nano.gguf"}}`.
 Call `detector:detect(jpeg_or_png_bytes, {score_threshold=0.5, masks=false})`;
 RGB8 accepts `{data=bytes, format="rgb8", width=w, height=h, stride=w*3}`.
 Results own their detections, names and binary mask strings. `capabilities`,
-`devices`, `load`, `cancel` and `close` mirror the [C API](../include/ailo/vision_rfdetr.h).
+`devices`, `load`, `unload`, `cancel` and `close` mirror the [C API](../include/ailo/vision_rfdetr.h).
 `auto` selects CPU; Vulkan is explicit. HTTP adapters are outside this API.
 
 `new` copies configuration through the C constructor. Choose `source.local_path`

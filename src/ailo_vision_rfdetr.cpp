@@ -572,6 +572,17 @@ AILO_PUBLIC ailo_status ailo_vision_rfdetr_load(ailo_vision_rfdetr *self,
   return operation(self, error, ailo::client::log_phase::load,
                    [](auto &value) { value.load(); });
 }
+AILO_PUBLIC ailo_status ailo_vision_rfdetr_unload(ailo_vision_rfdetr *self,
+                                                  ailo_error *error) {
+  return operation(self, error, ailo::client::log_phase::destroy,
+                   [](auto &value) {
+                     // HTTP model removal releases device/weight buffers, not
+                     // the borrowed context or its copied source configuration.
+                     // Result ownership is independent of this model owner.
+                     value.checkpoint();
+                     value.loaded.reset();
+                   });
+}
 AILO_PUBLIC ailo_status ailo_vision_rfdetr_detect(
     ailo_vision_rfdetr *self, const ailo_vision_image *input,
     const ailo_vision_rfdetr_options *parameters,

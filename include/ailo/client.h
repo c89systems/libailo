@@ -19,7 +19,6 @@ struct ailo_compaction_info;
 struct ailo_auto_compaction_policy;
 struct ailo_openai_config;
 struct ailo_api_info;
-typedef int (*ailo_output_sink)(void *, const void *, size_t);
 
 typedef enum ailo_role {
   AILO_ROLE_USER = 0,
