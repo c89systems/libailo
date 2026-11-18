@@ -32,6 +32,10 @@ float sigmoid(float x) {
     return x >= 0 ? 1.f / (1.f + z) : z / (1.f + z);
 }
 struct candidate { size_t query; uint32_t category; float score; };
+bool better(const candidate& a, const candidate& b) {
+    if (a.score != b.score) return a.score > b.score;
+    return a.query == b.query ? a.category < b.category : a.query < b.query;
+}
 /* Preserve upstream's half-pixel, align_corners=false bilinear mask sampling.
  * Apply sigmoid after interpolation; interpolating probabilities changes edges. */
 rfdetr_status mask(const float* source, int sw, int sh, uint8_t* output,
@@ -64,7 +68,7 @@ rfdetr_status select(const float* logits, const float* boxes, const float* masks
     int mw, int mh, float mask_threshold, size_t queries, size_t classes,
     float threshold, uint32_t top, const uint32_t* filter, size_t nfilter,
     int w, int h, size_t limit, rfdetr_detection** output, size_t* count,
-    bool (*cancelled)(void*), void* user) {
+    bool (*cancelled)(void*), void* user, bool flattened = false) {
     if (output) *output = nullptr;
     if (count) *count = 0;
     if (!output || !count || !logits || !boxes || !queries || !classes ||
@@ -76,7 +80,13 @@ rfdetr_status select(const float* logits, const float* boxes, const float* masks
         return RFDETR_ERR_INVALID_ARG;
     try {
         std::vector<candidate> candidates;
-        candidates.reserve(queries);
+        // A bounded top-k heap avoids a queries*classes candidate allocation.
+        // Background and class-name filters are applied by the protocol layer
+        // after top-k, matching Roboflow's order of operations.
+        const size_t capacity = flattened ? std::min(size_t(top), queries * classes) : queries;
+        if (flattened && capacity > limit / sizeof(candidate))
+            return RFDETR_ERR_RESOURCE_LIMIT;
+        candidates.reserve(capacity);
         for (size_t q = 0; q < queries; ++q) {
             if (cancelled && cancelled(user)) return RFDETR_ERR_CANCELLED;
             uint32_t category = 0;
@@ -86,17 +96,32 @@ rfdetr_status select(const float* logits, const float* boxes, const float* masks
                 if (!std::isfinite(raw)) return RFDETR_ERR_INFERENCE;
                 const float score = sigmoid(raw);
                 if (score > best) { best = score; category = (uint32_t)c; }
+                if (flattened && capacity && score > threshold) {
+                    candidate item{q, (uint32_t)c, score};
+                    if (candidates.size() < capacity) {
+                        candidates.push_back(item);
+                        std::push_heap(candidates.begin(), candidates.end(), better);
+                    } else if (better(item, candidates.front())) {
+                        std::pop_heap(candidates.begin(), candidates.end(), better);
+                        candidates.back() = item;
+                        std::push_heap(candidates.begin(), candidates.end(), better);
+                    }
+                }
             }
             for (size_t j = 0; j < 4; ++j)
                 if (!std::isfinite(boxes[q * 4 + j])) return RFDETR_ERR_INFERENCE;
+            if (flattened) continue;
             if (best <= threshold) continue;
             if (nfilter && std::find(filter, filter + nfilter, category) == filter + nfilter) continue;
             candidates.push_back({q, category, best});
         }
-        std::sort(candidates.begin(), candidates.end(), [](const candidate& a, const candidate& b) {
-            return a.score == b.score ? a.query < b.query : a.score > b.score;
-        });
+        std::sort(candidates.begin(), candidates.end(), better);
         if (top && candidates.size() > top) candidates.resize(top);
+        if (flattened && nfilter)
+            candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
+                [&](const candidate& item) {
+                    return std::find(filter, filter + nfilter, item.category) == filter + nfilter;
+                }), candidates.end());
         const size_t n = candidates.size();
         if (!n) return RFDETR_OK;
         if (n > limit / sizeof(rfdetr_detection)) return RFDETR_ERR_RESOURCE_LIMIT;
@@ -136,6 +161,16 @@ rfdetr_status select(const float* logits, const float* boxes, const float* masks
     } catch (const std::bad_alloc&) {
         return RFDETR_ERR_OUT_OF_MEMORY;
     }
+}
+}
+namespace rfdetr {
+rfdetr_status select_roboflow(const float* logits, const float* boxes,
+    const float* masks, int mw, int mh, float mt, size_t q, size_t c,
+    float threshold, uint32_t top, int w, int h, size_t limit,
+    rfdetr_detection** out, size_t* n, bool (*cancelled)(void*), void* user,
+    const uint32_t* filter, size_t nfilter) {
+    return select(logits, boxes, masks, mw, mh, mt, q, c, threshold, top,
+                  filter, nfilter, w, h, limit, out, n, cancelled, user, true);
 }
 }
 extern "C" rfdetr_status rfdetr_select_detections(const float* logits, const float* boxes,

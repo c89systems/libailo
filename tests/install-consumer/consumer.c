@@ -2,6 +2,7 @@
 #include "ailo/client.h"
 #include "ailo/model.h"
 #include "ailo/native.h"
+#include "ailo/roboflow.h"
 #include "ailo/version.h"
 #include "ailo/vision_rfdetr.h"
 #include <stdio.h>
@@ -11,6 +12,56 @@ static int count_tokens(void *data, const ailo_event *event) {
   if (event->kind == AILO_EVENT_TEXT_DELTA)
     ++*(unsigned int *)data;
   return 1;
+}
+static int http_begin(void *data, const ailo_http_response *response) {
+  int *counts = (int *)data;
+  ++counts[0];
+  return response->status == 200 && response->request_id &&
+         strlen(response->request_id) == 36;
+}
+static int http_write(void *data, const void *bytes, size_t size) {
+  int *counts = (int *)data;
+  (void)bytes;
+  counts[1] += (int)size;
+  return 1;
+}
+static int http_finish(void *data) {
+  ++((int *)data)[2];
+  return 1;
+}
+static void http_abort(void *data) { ++((int *)data)[3]; }
+static int roboflow_contract(ailo_vision_rfdetr *context) {
+  ailo_roboflow_config config;
+  ailo_roboflow_model binding;
+  ailo_roboflow_handler *handler = NULL;
+  ailo_roboflow_info info;
+  ailo_http_request request;
+  ailo_http_transport transport;
+  ailo_error error;
+  int counts[4] = {0, 0, 0, 0};
+  int failed;
+  ailo_roboflow_config_init(&config);
+  binding.model_id = "fixture/1";
+  binding.context = context;
+  config.models = &binding;
+  config.model_count = 1;
+  if (ailo_roboflow_handler_create(&config, &handler, &error) != AILO_OK)
+    return 1;
+  memset(&request, 0, sizeof(request));
+  request.method = "GET";
+  request.target = "/model/registry";
+  transport.user_data = counts;
+  transport.begin = http_begin;
+  transport.write = http_write;
+  transport.finish = http_finish;
+  transport.abort = http_abort;
+  failed = ailo_roboflow_handler_handle(handler, &request, &transport, &info,
+                                        &error) != AILO_OK ||
+           counts[0] != 1 || !counts[1] || counts[2] != 1 || counts[3] ||
+           !info.completed || info.aborted;
+  ailo_roboflow_handler_cancel(handler);
+  ailo_roboflow_handler_destroy(handler);
+  return failed;
 }
 
 static int vision_contract(const char *path) {
@@ -47,6 +98,8 @@ static int vision_contract(const char *path) {
       result)
     failed = 1;
   ailo_vision_rfdetr_result_free(result);
+  if (roboflow_contract(context))
+    failed = 1;
   ailo_vision_rfdetr_cancel(context);
   ailo_vision_rfdetr_destroy(context);
   return failed;

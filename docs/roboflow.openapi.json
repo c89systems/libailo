@@ -1,0 +1,821 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "libailo Roboflow RF-DETR inference profile",
+    "version": "1.0.0",
+    "description": "Local RF-DETR detection and instance segmentation, compatible with the relevant Roboflow Inference v1.8.5 routes. The embedding application owns authentication, sockets and TLS. Model IDs are configured local aliases. Python pickle/NumPy images, visualization, training preprocessing overrides and Roboflow platform workflows are outside this profile.",
+    "license": {
+      "name": "MIT",
+      "identifier": "MIT"
+    },
+    "x-protocol-reference": "https://github.com/roboflow/inference/tree/b044636e3b64c63c807a34727ec37f96db523e41"
+  },
+  "paths": {
+    "/info": {
+      "get": {
+        "operationId": "info",
+        "responses": {
+          "200": {
+            "description": "Receiver identity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "version",
+                    "uuid"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "uuid": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/model/registry": {
+      "get": {
+        "operationId": "registry",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Registry"
+          }
+        }
+      }
+    },
+    "/model/add": {
+      "post": {
+        "operationId": "add",
+        "requestBody": {
+          "$ref": "#/components/requestBodies/Model"
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Registry"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/model/remove": {
+      "post": {
+        "operationId": "remove",
+        "requestBody": {
+          "$ref": "#/components/requestBodies/Model"
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Registry"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/model/clear": {
+      "post": {
+        "operationId": "clear",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Registry"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/infer/object_detection": {
+      "post": {
+        "operationId": "object_detection",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DetectionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Detection"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/infer/instance_segmentation": {
+      "post": {
+        "operationId": "instance_segmentation",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SegmentationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Segmentation"
+          },
+          "422": {
+            "$ref": "#/components/responses/Validation"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/{project}/{version}": {
+      "parameters": [
+        {
+          "name": "project",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "version",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "image",
+          "in": "query",
+          "schema": {
+            "type": "string",
+            "format": "uri"
+          }
+        },
+        {
+          "name": "confidence",
+          "in": "query",
+          "schema": {
+            "oneOf": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              {
+                "const": "default"
+              }
+            ],
+            "default": 0.4,
+            "description": "Legacy numeric values >= 1 are percentages (1 means 0.01), with a 0.01 floor. default uses Roboflow RF-DETR built-in 0.4."
+          }
+        },
+        {
+          "name": "max_detections",
+          "in": "query",
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "default": 300
+          }
+        },
+        {
+          "name": "response_mask_format",
+          "in": "query",
+          "schema": {
+            "type": "string",
+            "enum": [
+              "polygon",
+              "rle"
+            ],
+            "default": "polygon"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "legacy_get",
+        "description": "Infer from the image URL query parameter using the task of the configured model.",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Segmentation"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "operationId": "legacy_post",
+        "description": "Infer from raw JPEG/PNG, raw base64, a multipart file part, or the image URL query parameter.",
+        "requestBody": {
+          "content": {
+            "image/jpeg": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            },
+            "image/png": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "string",
+                "description": "Raw base64 image, or image/base64 form field."
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "file"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Segmentation"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "operationId": "openapi",
+        "responses": {
+          "200": {
+            "description": "This OpenAPI document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "requestBodies": {
+      "Model": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "model_id"
+              ],
+              "properties": {
+                "model_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "api_key": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Accepted but not used to authenticate or select artifact sources."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "400 invalid image/options; 404 unknown model/route; 405 wrong method (Allow header); 413 request limit; 500 private server failure; 501 unsupported option; 503 busy (Retry-After: 1); 507 memory admission limit. A transport failure after response begin aborts framing.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "message"
+              ],
+              "properties": {
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Validation": {
+        "description": "Invalid JSON or request fields",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "detail"
+              ],
+              "properties": {
+                "detail": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "loc",
+                      "msg",
+                      "type"
+                    ],
+                    "properties": {
+                      "loc": {
+                        "type": "array",
+                        "items": {
+                          "type": [
+                            "string",
+                            "integer"
+                          ]
+                        }
+                      },
+                      "msg": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "Registry": {
+        "description": "Currently loaded configured models",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "models"
+              ],
+              "properties": {
+                "models": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "model_id",
+                      "task_type"
+                    ],
+                    "properties": {
+                      "model_id": {
+                        "type": "string"
+                      },
+                      "task_type": {
+                        "type": "string",
+                        "enum": [
+                          "object-detection",
+                          "instance-segmentation"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "Detection": {
+        "description": "One result for one image; ordered array for an image batch.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/DetectionResponse"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DetectionResponse"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "Segmentation": {
+        "description": "Task-specific predictions. Legacy detection models omit mask fields. Full-image polygon or COCO RLE masks; ordered array for a batch.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/SegmentationResponse"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SegmentationResponse"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Image": {
+        "type": "object",
+        "required": [
+          "type",
+          "value"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "base64",
+              "url"
+            ]
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "DetectionRequest": {
+        "type": "object",
+        "required": [
+          "model_id",
+          "image"
+        ],
+        "properties": {
+          "model_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "api_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "image": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Image"
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/components/schemas/Image"
+                },
+                "description": "Ordered batch. The embedding application configures the image limit; default 8."
+              }
+            ]
+          },
+          "confidence": {
+            "oneOf": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              {
+                "const": "default"
+              }
+            ],
+            "default": 0.4,
+            "description": "default uses Roboflow RF-DETR built-in 0.4. best requires unavailable evaluation metadata and is rejected."
+          },
+          "class_filter": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "max_detections": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "default": 300
+          },
+          "iou_threshold": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "default": 0.3,
+            "description": "Accepted; RF-DETR is NMS-free."
+          },
+          "class_agnostic_nms": {
+            "type": "boolean",
+            "default": false
+          },
+          "max_candidates": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 3000
+          },
+          "visualize_predictions": {
+            "const": false,
+            "default": false
+          }
+        }
+      },
+      "SegmentationRequest": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DetectionRequest"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "response_mask_format": {
+                "type": "string",
+                "enum": [
+                  "polygon",
+                  "rle"
+                ],
+                "default": "polygon"
+              },
+              "mask_decode_mode": {
+                "type": "string",
+                "const": "accurate",
+                "default": "accurate",
+                "description": "Full-image masks. Reduced-grid fast/tradeoff modes are unsupported and return 501."
+              },
+              "tradeoff_factor": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "default": 0
+              },
+              "allow_reduced_mask_resolution": {
+                "const": false,
+                "default": false
+              }
+            }
+          }
+        ]
+      },
+      "ImageSize": {
+        "type": "object",
+        "required": [
+          "width",
+          "height"
+        ],
+        "properties": {
+          "width": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "Prediction": {
+        "type": "object",
+        "required": [
+          "x",
+          "y",
+          "width",
+          "height",
+          "confidence",
+          "class",
+          "class_id",
+          "detection_id"
+        ],
+        "properties": {
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "width": {
+            "type": "number"
+          },
+          "height": {
+            "type": "number"
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "class": {
+            "type": "string"
+          },
+          "class_id": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "detection_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "MaskPrediction": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Prediction"
+          },
+          {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "mask_format",
+                  "points"
+                ],
+                "properties": {
+                  "mask_format": {
+                    "const": "polygon"
+                  },
+                  "points": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "x",
+                        "y"
+                      ],
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "mask_format",
+                  "rle"
+                ],
+                "properties": {
+                  "mask_format": {
+                    "const": "rle"
+                  },
+                  "rle": {
+                    "type": "object",
+                    "required": [
+                      "size",
+                      "counts"
+                    ],
+                    "properties": {
+                      "size": {
+                        "type": "array",
+                        "prefixItems": [
+                          {
+                            "type": "integer"
+                          },
+                          {
+                            "type": "integer"
+                          }
+                        ],
+                        "minItems": 2,
+                        "maxItems": 2
+                      },
+                      "counts": {
+                        "type": "string",
+                        "description": "COCO compressed RLE, column-major pixels, zero run first."
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "DetectionResponse": {
+        "type": "object",
+        "required": [
+          "inference_id",
+          "time",
+          "image",
+          "predictions"
+        ],
+        "properties": {
+          "inference_id": {
+            "type": "string"
+          },
+          "time": {
+            "type": "number",
+            "minimum": 0
+          },
+          "image": {
+            "$ref": "#/components/schemas/ImageSize"
+          },
+          "predictions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prediction"
+            }
+          }
+        }
+      },
+      "SegmentationResponse": {
+        "type": "object",
+        "required": [
+          "inference_id",
+          "time",
+          "image",
+          "predictions"
+        ],
+        "properties": {
+          "inference_id": {
+            "type": "string"
+          },
+          "time": {
+            "type": "number",
+            "minimum": 0
+          },
+          "image": {
+            "$ref": "#/components/schemas/ImageSize"
+          },
+          "predictions": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Prediction"
+                },
+                {
+                  "$ref": "#/components/schemas/MaskPrediction"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

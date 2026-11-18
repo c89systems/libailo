@@ -3,7 +3,7 @@
 Agreed direction, 2026-11-17. Extend [architecture.md](architecture.md) with
 native RF-DETR detection and instance segmentation. Implement the broad surface
 first, with short build/unit feedback loops; real-model qualification follows.
-Roboflow-compatible HTTP endpoints are subsequent work, outside this slice.
+Roboflow-compatible HTTP endpoints use the separate [Roboflow handler](roboflow.md).
 
 ## Source and runtime boundary
 
@@ -123,7 +123,7 @@ download no models during ordinary builds or fast unit checks. LocalAI's
 `mudler/rfdetr-cpp-*` Hugging Face repositories offer community GGUF conversions,
 not official Roboflow artifacts; they may be used only with pinned provenance
 and matching conversion metadata. No browser login, click-through or paid-model
-dependency. Roboflow HTTP compatibility is specified after native qualification.
+dependency. Roboflow HTTP compatibility is specified in [roboflow.md](roboflow.md).
 
 Optional CPU oracle checks use `tests/fixtures/rfdetr.json` for exact input
 identities. Set `AILO_RFDETR_REFERENCE_ROOT` to a prepared directory with

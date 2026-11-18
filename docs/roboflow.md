@@ -1,6 +1,6 @@
 # Roboflow RF-DETR handler
 
-Implement the Roboflow Inference v1 detection/instance-segmentation HTTP profile,
+Roboflow Inference v1 detection/instance-segmentation HTTP profile,
 referencing release [v1.8.5](https://github.com/roboflow/inference/tree/b044636e3b64c63c807a34727ec37f96db523e41)
 (`b044636e3b64c63c807a34727ec37f96db523e41`). This extends the native
 [RF-DETR contract](vision-rfdetr.md); it does not add a production HTTP listener.
@@ -17,6 +17,8 @@ referencing release [v1.8.5](https://github.com/roboflow/inference/tree/b044636e
   `POST /model/add`, `/model/remove`, `/model/clear`, and `GET /openapi.json`.
   Registry operations describe/load/unload the configured contexts; unloading
   releases model memory while retaining the context's copied configuration.
+  Lua uses `ailo.new_roboflow_handler{models={{model_id="project/1",context=model}}}`
+  and the same `handle(request, transport)` callbacks as the OpenAI receiver.
 - Follow upstream defaults and field names: confidence 0.4, maximum 300
   detections, pixel-space center `x/y/width/height`, `confidence`, `class`,
   `class_id`, detection/inference IDs, elapsed seconds and image dimensions.
@@ -29,6 +31,7 @@ referencing release [v1.8.5](https://github.com/roboflow/inference/tree/b044636e
   media resolver, with byte/deadline/cancellation enforcement. Python pickle/
   NumPy transport and platform workflows, billing, active-learning persistence
   and visualization rendering are outside this native prediction profile.
+  Mask decoding uses `accurate`; reduced-grid `fast`/`tradeoff` modes return 501.
   Reject unsupported meaningful options rather than pretend to honor them.
 - Keep request images and native prediction results explicitly materialized and
   bounded. Serialize JSON directly through lonejson to the transport; no complete
@@ -36,7 +39,8 @@ referencing release [v1.8.5](https://github.com/roboflow/inference/tree/b044636e
   failures after begin and private-error redaction follow the existing serving
   contract. A batch retains input order. Serialize mutable handler operations;
   overlap/reentry reports busy, independent handlers can run concurrently.
-  Cancellation is safe from another thread and reaches bound vision contexts.
+  Cancellation is safe from another thread and reaches the handler's active
+  vision operation; idle handlers do not cancel other context borrowers.
 - Defaults: 32 MiB request body, 16 KiB target, eight images, 128 MiB decoded
   batch and 128 MiB response. Enforce model-specific image/working/result limits
   as well. Large buffers stay on the heap and guarded 128 KiB workers remain a
@@ -47,6 +51,8 @@ referencing release [v1.8.5](https://github.com/roboflow/inference/tree/b044636e
   lifecycle, cancellation and transport failure with fast tests, then run real
   Nano/Seg-Nano HTTP inference through the production handler. Preserve SDK
   exports, installed consumers, licenses and source inclusion manifests.
+  The optional `AILO_ROBOFLOW_REFERENCE_PYTHON` CMake input enables contour
+  fixtures using `tests/roboflow-reference-requirements.txt`; it is not a runtime dependency.
 
 Keep this document small. OpenAPI describes the implemented compatibility
 profile; it must not advertise unrelated Roboflow platform endpoints or options

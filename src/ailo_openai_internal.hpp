@@ -3,46 +3,12 @@
 #include "ailo/compaction.h"
 #include "ailo/openai.h"
 #include "ailo_openai_retention_internal.hpp"
+#include "ailo_wire_json_internal.hpp"
 #include <functional>
 #include <lonejson.h>
 
 namespace ailo {
 namespace client {
-using byte_sink = std::function<void(const void *, size_t)>;
-// Direct lonejson sink writer. No output collector, including per SSE frame.
-class wire_json {
-  std::unique_ptr<lonejson, decltype(&lonejson_free)> runtime{nullptr,
-                                                              lonejson_free};
-  lonejson_writer writer{};
-  byte_sink sink;
-  std::exception_ptr problem;
-  static lonejson_status forward(void *, const void *, size_t,
-                                 lonejson_error *) noexcept;
-  void check(lonejson_status);
-
-public:
-  explicit wire_json(byte_sink, size_t limit = 64 * 1024 * 1024);
-  ~wire_json();
-  wire_json(const wire_json &) = delete;
-  void object();
-  void end_object();
-  void array();
-  void end_array();
-  void key(const char *);
-  void key(const std::string &);
-  void string(const std::string &);
-  void string(const void *, size_t);
-  void string_begin();
-  void string_chunk(const void *, size_t);
-  void string_end();
-  void number_text(const std::string &);
-  void number(uint64_t);
-  void real(double);
-  void boolean(bool);
-  void null();
-  void value(const std::string &);
-  void finish();
-};
 struct openai_state {
   openai_retention_policy policy;
   ailo_record_repository repository{};

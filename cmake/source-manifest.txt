@@ -70,6 +70,8 @@ scripts/test_openai_agent.sh
 docs/serving.md
 lua/tests/handler.lua
 src/ailo_openai_internal.hpp
+src/ailo_wire_json_internal.hpp
+src/ailo_wire_json.cpp
 src/ailo_openai.cpp
 src/ailo_openai_chat.cpp
 src/ailo_openai_responses.cpp
@@ -149,6 +151,18 @@ docs/inference-backend.md
 docs/static-vulkan.md
 docs/vision-rfdetr.md
 docs/roboflow.md
+docs/roboflow.openapi.json
+cmake/AiloRoboflow.cmake
+include/ailo/roboflow.h
+src/ailo_roboflow_internal.hpp
+src/ailo_roboflow.cpp
+src/ailo_roboflow_request.cpp
+src/ailo_roboflow_masks.cpp
+tests/roboflow.cpp
+tests/roboflow_masks_fixture.py
+tests/roboflow-reference-requirements.txt
+lua/tests/roboflow.lua
+lua/tests/roboflow_inference.lua
 docs/upstream-api.json
 examples/model_cache.c
 examples/infer.c
@@ -407,6 +421,7 @@ vendor/rfdetr/third_party/stb/stb_image_resize.h
 include/ailo/vision_rfdetr.h
 src/ailo_image_decode_internal.hpp
 src/ailo_vision_rfdetr.cpp
+src/ailo_vision_rfdetr_internal.hpp
 tests/vision_rfdetr.c
 tests/vision_rfdetr_worker.cpp
 tests/test_rfdetr_provenance.cmake

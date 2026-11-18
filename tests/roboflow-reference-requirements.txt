@@ -1,0 +1,3 @@
+# Optional offline contour oracle only; never a product runtime dependency.
+numpy==1.26.4
+opencv-python-headless==4.11.0.86

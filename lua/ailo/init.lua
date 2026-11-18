@@ -525,4 +525,35 @@ for _,name in ipairs{"load","unload","capabilities","devices","cancel","close"}d
   vision_methods[name]=function(self)return self._native[name](self._native)end
 end
 
+local roboflow_methods={handle=handler_methods.handle}
+local roboflow_mt={__index=roboflow_methods,__close=function(self)self:close()end}
+function M.new_roboflow_handler(config)
+  return guarded(function()
+    config=config or {}
+    object(config,keys("models resolver resolver_timeout_ms max_body_bytes max_target_bytes max_images max_decoded_bytes max_response_bytes"),"Roboflow handler")
+    local out={models={},resolver=config.resolver}
+    if out.resolver~=nil and type(out.resolver)~="function"then invalid("resolver must be a function")end
+    local models=config.models or {}
+    local count=array(models,"models")
+    if count>4096 then invalid("too many model bindings")end
+    for i=1,count do
+      local m=models[i]
+      object(m,keys("model_id context"),"Roboflow model binding")
+      if type(m.context)~="table" or getmetatable(m.context)~=vision_mt then invalid("context must be an RF-DETR context")end
+      out.models[i]={model_id=str(m.model_id,"model_id",false),context=m.context._native}
+    end
+    for _,name in ipairs{"max_body_bytes","max_decoded_bytes","max_response_bytes","resolver_timeout_ms"}do
+      out[name]=number(config[name],name,0,true,0,math.maxinteger)
+    end
+    out.max_target_bytes=number(config.max_target_bytes,"max_target_bytes",0,true,0,16384)
+    out.max_images=number(config.max_images,"max_images",0,true,0,4096)
+    local native,err=core.new_roboflow_handler(out)
+    if not native then return nil,err end
+    return setmetatable({_native=native},roboflow_mt)
+  end)
+end
+for _,name in ipairs{"cancel","close"}do
+  roboflow_methods[name]=function(self)return self._native[name](self._native)end
+end
+
 return M

@@ -42,6 +42,11 @@ else()
   set(model_source "${CMAKE_CURRENT_BINARY_DIR}/model.c")
 endif()
 add_executable(consumer ${source})
+file(READ "${AILO_TEST_PREFIX}/share/doc/ailo/docs/roboflow.openapi.json" roboflow_spec)
+string(JSON roboflow_version GET "${roboflow_spec}" openapi)
+if(NOT roboflow_version STREQUAL "3.1.0")
+  message(FATAL_ERROR "Installed Roboflow specification is missing or invalid")
+endif()
 add_executable(model_consumer ${model_source})
 # Only verification executables receive local toolchain/SDK runtime paths.
 # These settings never become part of installed package metadata.

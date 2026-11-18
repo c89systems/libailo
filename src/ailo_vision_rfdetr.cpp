@@ -5,6 +5,7 @@
 #include "ailo_client_internal.hpp"
 #include "ailo_image_decode_internal.hpp"
 #include "ailo_logging_internal.hpp"
+#include "ailo_vision_rfdetr_internal.hpp"
 #include "backend.hpp"
 #include "common.hpp"
 #include "image_io.hpp"
@@ -96,6 +97,7 @@ struct ailo_vision_rfdetr {
   std::mutex mutex;
   std::atomic<uint64_t> cancel_epoch{0};
   uint64_t operation_epoch = 0;
+  const std::function<bool()> *parent_cancelled = nullptr;
   bool backend_owned = false, progress_failed = false;
   std::unique_ptr<ailo::client::logging_state> logging;
   std::unique_ptr<loaded_model> loaded;
@@ -109,16 +111,31 @@ struct ailo_vision_rfdetr {
       backend_owned = true;
     }
   }
-  bool is_cancelled() const { return cancel_epoch.load() != operation_epoch; }
+  bool is_cancelled() const {
+    return cancel_epoch.load() != operation_epoch ||
+           (parent_cancelled && (*parent_cancelled)());
+  }
   void checkpoint() const {
     if (is_cancelled())
       throw failure(AILO_CANCELLED, "RF-DETR operation cancelled");
   }
   void load(size_t ambient_bytes = 0);
   void detect(const rfdetr_image &, const ailo_vision_rfdetr_options &,
-              result_owner &, size_t codec_bytes);
+              result_owner &, size_t codec_bytes, bool roboflow,
+              const std::vector<std::string> *classes);
 };
 namespace {
+struct parent_cancellation {
+  ailo_vision_rfdetr &self;
+  parent_cancellation(ailo_vision_rfdetr &value,
+                      const std::function<bool()> *cancelled)
+      : self(value) {
+    // Installed only under the native operation lock. Cancel the owning
+    // handler's workers without cancelling a different context borrower.
+    self.parent_cancelled = cancelled;
+  }
+  ~parent_cancellation() { self.parent_cancelled = nullptr; }
+};
 bool abort_operation(void *user) {
   return static_cast<ailo_vision_rfdetr *>(user)->is_cancelled();
 }
@@ -438,7 +455,9 @@ void ailo_vision_rfdetr::load(size_t ambient_bytes) {
 }
 void ailo_vision_rfdetr::detect(const rfdetr_image &image,
                                 const ailo_vision_rfdetr_options &options,
-                                result_owner &result, size_t codec_bytes) {
+                                result_owner &result, size_t codec_bytes,
+                                bool roboflow,
+                                const std::vector<std::string> *classes) {
   load(codec_bytes);
   checkpoint();
   auto &native = *loaded;
@@ -479,7 +498,33 @@ void ailo_vision_rfdetr::detect(const rfdetr_image &image,
   // The native allocation shares this result's budget with its C++ owner and
   // public views; charge the already-live owner before allocating detections.
   const size_t native_budget = config.max_result_bytes - sizeof(result_owner);
-  if (options.masks) {
+  if (options.masks && output.masks.empty())
+    throw failure(AILO_MODEL_FAILED, "RF-DETR model omitted requested masks");
+  if (roboflow) {
+    std::vector<uint32_t> allowed;
+    const bool filtered = classes && !classes->empty();
+    const auto background = std::find(
+        c.class_names.begin(), c.class_names.end(), "background_class83422");
+    if (filtered || background != c.class_names.end()) {
+      for (size_t i = 0; i < c.class_names.size(); ++i)
+        if (c.class_names[i] != "background_class83422" &&
+            (!filtered || std::find(classes->begin(), classes->end(),
+                                    c.class_names[i]) != classes->end()))
+          allowed.push_back(static_cast<uint32_t>(i));
+      // A nonempty name filter with no matching labels selects no pairs.
+      // UINT32_MAX cannot be a valid logit index (classes <= UINT32_MAX).
+      if (allowed.empty())
+        allowed.push_back(UINT32_MAX);
+    }
+    check(rfdetr::select_roboflow(
+        output.class_logits.data(), output.bbox_cxcywh.data(),
+        options.masks ? output.masks.data() : nullptr, output.mask_w,
+        output.mask_h, options.mask_threshold, c.num_queries, c.num_classes,
+        options.score_threshold, static_cast<uint32_t>(options.max_results),
+        image.width, image.height, native_budget, &result.native,
+        &result.native_count, abort_operation, this, allowed.data(),
+        allowed.size()));
+  } else if (options.masks) {
     if (output.masks.empty())
       throw failure(AILO_MODEL_FAILED, "RF-DETR model omitted requested masks");
     check(rfdetr_select_detections_with_masks(
@@ -518,7 +563,21 @@ void ailo_vision_rfdetr::detect(const rfdetr_image &image,
     result.names.push_back(c.class_names[result.native[i].class_id]);
   for (size_t i = 0; i < result.native_count; ++i) {
     const auto &d = result.native[i];
-    result.values.push_back({d.class_id, result.names[i].c_str(), d.score, d.x1,
+    auto category = d.class_id;
+    if (roboflow) {
+      // Only Roboflow's explicit marker establishes a background slot. Empty
+      // COCO labels retain their native IDs; guessing would shift valid labels.
+      const auto bg = std::find(c.class_names.begin(), c.class_names.end(),
+                                "background_class83422");
+      if (bg != c.class_names.end()) {
+        const auto index = static_cast<size_t>(bg - c.class_names.begin());
+        if (category == index)
+          continue;
+        if (category > index)
+          --category;
+      }
+    }
+    result.values.push_back({category, result.names[i].c_str(), d.score, d.x1,
                              d.y1, d.x2, d.y2, d.mask,
                              static_cast<size_t>(d.mask_width),
                              static_cast<size_t>(d.mask_height),
@@ -583,10 +642,12 @@ AILO_PUBLIC ailo_status ailo_vision_rfdetr_unload(ailo_vision_rfdetr *self,
                      value.loaded.reset();
                    });
 }
-AILO_PUBLIC ailo_status ailo_vision_rfdetr_detect(
-    ailo_vision_rfdetr *self, const ailo_vision_image *input,
-    const ailo_vision_rfdetr_options *parameters,
-    ailo_vision_rfdetr_result **out, ailo_error *error) {
+static ailo_status
+detect_impl(ailo_vision_rfdetr *self, const ailo_vision_image *input,
+            const ailo_vision_rfdetr_options *parameters,
+            ailo_vision_rfdetr_result **out, ailo_error *error, bool roboflow,
+            const std::vector<std::string> *classes = nullptr,
+            const std::function<bool()> *cancelled = nullptr) {
   if (out)
     *out = nullptr;
   if (!input || !out)
@@ -595,6 +656,8 @@ AILO_PUBLIC ailo_status ailo_vision_rfdetr_detect(
   std::unique_ptr<result_owner> result;
   const auto status = operation(
       self, error, ailo::client::log_phase::generate, [&](auto &value) {
+        parent_cancellation parent(value, cancelled);
+        value.checkpoint();
         ailo_vision_rfdetr_options options{};
         ailo_vision_rfdetr_options_init(&options);
         if (parameters)
@@ -625,7 +688,8 @@ AILO_PUBLIC ailo_status ailo_vision_rfdetr_detect(
                                    mul(static_cast<size_t>(w), 3),
                                    abort_operation,
                                    &value};
-                value.detect(image, options, *result, decoded);
+                value.detect(image, options, *result, decoded, roboflow,
+                             classes);
               });
         } else {
           rfdetr_image image{static_cast<int>(input->width),
@@ -635,12 +699,46 @@ AILO_PUBLIC ailo_status ailo_vision_rfdetr_detect(
                              input->stride,
                              abort_operation,
                              &value};
-          value.detect(image, options, *result, 0);
+          value.detect(image, options, *result, 0, roboflow, classes);
         }
       });
   if (status == AILO_OK)
     *out = result.release();
   return status;
+}
+AILO_PUBLIC ailo_status ailo_vision_rfdetr_detect(
+    ailo_vision_rfdetr *self, const ailo_vision_image *input,
+    const ailo_vision_rfdetr_options *parameters,
+    ailo_vision_rfdetr_result **out, ailo_error *error) {
+  return detect_impl(self, input, parameters, out, error, false);
+}
+ailo_status ailo::vision::roboflow_detect(
+    ailo_vision_rfdetr *self, const ailo_vision_image *input,
+    const ailo_vision_rfdetr_options *parameters,
+    ailo_vision_rfdetr_result **out, ailo_error *error,
+    const std::vector<std::string> *classes,
+    const std::function<bool()> *cancelled) {
+  return detect_impl(self, input, parameters, out, error, true, classes,
+                     cancelled);
+}
+ailo_status
+ailo::vision::roboflow_load(ailo_vision_rfdetr *self, ailo_error *error,
+                            const std::function<bool()> &cancelled) {
+  return operation(self, error, ailo::client::log_phase::load,
+                   [&](auto &value) {
+                     parent_cancellation parent(value, &cancelled);
+                     value.checkpoint();
+                     value.load();
+                     value.checkpoint();
+                   });
+}
+ailo_status ailo::vision::limits(ailo_vision_rfdetr *self, image_limits &out,
+                                 ailo_error *error) {
+  return operation(
+      self, error, ailo::client::log_phase::metadata, [&](auto &value) {
+        out = {value.config.max_encoded_bytes, value.config.max_image_pixels,
+               value.config.max_decoded_bytes};
+      });
 }
 AILO_PUBLIC ailo_status ailo_vision_rfdetr_capabilities(
     ailo_vision_rfdetr *self, char **out, ailo_error *error) {

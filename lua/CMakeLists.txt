@@ -57,8 +57,16 @@ if(AILO_LUA_TESTS)
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/vision_rfdetr.lua" "${CMAKE_INSTALL_PREFIX}/share/lua/5.5/?.lua;${CMAKE_INSTALL_PREFIX}/share/lua/5.5/?/init.lua"
     "${cpath}" "${CMAKE_CURRENT_BINARY_DIR}/rfdetr-invalid.gguf")
   set_tests_properties(lua-vision-rfdetr PROPERTIES TIMEOUT 15 LABELS "lua;unit;local;vision")
+  add_test(NAME lua-roboflow COMMAND "${AILO_LUA_LOADER}" --library-path "${runtime}" $<TARGET_FILE:ailo_lua_runner>
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/roboflow.lua" "${CMAKE_INSTALL_PREFIX}/share/lua/5.5/?.lua;${CMAKE_INSTALL_PREFIX}/share/lua/5.5/?/init.lua"
+    "${cpath}" "${CMAKE_CURRENT_BINARY_DIR}/roboflow-invalid.gguf")
+  set_tests_properties(lua-roboflow PROPERTIES TIMEOUT 15 LABELS "lua;unit;local;vision")
   set(AILO_RFDETR_REFERENCE_ROOT "" CACHE PATH "Prepared RF-DETR model/oracle directory")
   if(AILO_RFDETR_REFERENCE_ROOT)
+    add_test(NAME lua-roboflow-inference COMMAND "${AILO_LUA_LOADER}" --library-path "${runtime}" $<TARGET_FILE:ailo_lua_runner>
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/roboflow_inference.lua" "${CMAKE_INSTALL_PREFIX}/share/lua/5.5/?.lua;${CMAKE_INSTALL_PREFIX}/share/lua/5.5/?/init.lua"
+      "${cpath}" "${AILO_RFDETR_REFERENCE_ROOT}")
+    set_tests_properties(lua-roboflow-inference PROPERTIES TIMEOUT 60 LABELS "lua;model;vision;integration")
     foreach(backend cpu vulkan)
       if(backend STREQUAL "vulkan" AND NOT ailo_VULKAN)
         continue()
