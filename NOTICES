@@ -22,6 +22,13 @@ The RF-DETR convolution composition also adapts ggml_conv_2d from
 ggml-org/llama.cpp v0.8.0, Copyright (c) 2023-2026 The ggml authors,
 under MIT; its inline notice and the distributed GGML license apply.
 
+Alibaba MNN 3.6.2, https://github.com/alibaba/MNN, is built as a separate
+native archive. Copyright (c) 2018 Alibaba Group Holding Limited and
+contributors. Apache License 2.0. The profile includes upstream's copies of
+FlatBuffers, half, Skia CV code and TensorFlow Lite CPU code. Their license
+texts and provenance are in vendor/licenses. Any weight or exporter used to
+qualify YOLO26 is a separate local test input.
+
 Existing llama.cpp/GGML, media codecs, hash libraries, compiler runtime,
 Vulkan/Mesa and SDK dependencies retain their own notices and licenses.
 Installed distributions include these under share/ailo/licenses and identify

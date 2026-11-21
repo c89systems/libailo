@@ -74,8 +74,14 @@ struct handler {
   ailo_roboflow_handler *value = nullptr;
   ailo_error error{};
   ailo_roboflow_info info{};
-  explicit handler(ailo_roboflow_config config = {}) {
-    ok(ailo_roboflow_handler_create(&config, &value, &error), error);
+  explicit handler(ailo_roboflow_config config = {},
+                   const ailo_roboflow_yolo26_model *yolo = nullptr) {
+    if (yolo)
+      ok(ailo_roboflow_handler_create_with_yolo26(&config, yolo, 1, &value,
+                                                  &error),
+         error);
+    else
+      ok(ailo_roboflow_handler_create(&config, &value, &error), error);
   }
   ~handler() { ailo_roboflow_handler_destroy(value); }
   ailo_status invoke(receiver &r, const char *method, const char *target,
@@ -729,6 +735,111 @@ void inference(const char *path, const char *root, bool masks,
               masks ? "segmentation" : "detection", predictions.size(),
               detected.body.size(), detected.largest);
 }
+void yolo_inference(const char *model_path, const char *image_path) {
+  ailo_error error{};
+  ailo_vision_yolo26_config yc{};
+  yc.local_path = model_path;
+  yc.lazy = 1;
+  ailo_vision_yolo26 *yolo = nullptr;
+  ok(ailo_vision_yolo26_create(&yc, &yolo, &error), error);
+  std::unique_ptr<ailo_vision_yolo26, decltype(&ailo_vision_yolo26_destroy)>
+      yolo_owner(yolo, ailo_vision_yolo26_destroy);
+  ailo_vision_rfdetr_config rc{};
+  rc.source.local_path =
+      model_path; // Borrow a second, lazy model without loading it.
+  rc.lazy = 1;
+  ailo_vision_rfdetr *rfdetr = nullptr;
+  ok(ailo_vision_rfdetr_create(&rc, &rfdetr, &error), error);
+  std::unique_ptr<ailo_vision_rfdetr, decltype(&ailo_vision_rfdetr_destroy)>
+      rfdetr_owner(rfdetr, ailo_vision_rfdetr_destroy);
+  const ailo_roboflow_model rb{"rfdetr/1", rfdetr};
+  const ailo_roboflow_yolo26_model yb{"nano/1", yolo},
+      duplicate{"rfdetr/1", yolo};
+  ailo_roboflow_config config{};
+  config.models = &rb;
+  config.model_count = 1;
+  ailo_roboflow_handler *out = nullptr;
+  require(ailo_roboflow_handler_create_with_yolo26(
+              &config, &duplicate, 1, &out, &error) == AILO_INVALID_ARGUMENT &&
+              !out,
+          "Mixed registry rejects duplicate model IDs");
+  handler h(config, &yb);
+  receiver registry;
+  ok(h.invoke(registry, "GET", "/model/registry"), h.error);
+  require(registry.json().at("models").elements.empty(), "Lazy mixed registry");
+  const std::string model = "{\"model_id\":\"nano/1\"}";
+  receiver add;
+  ok(h.invoke(add, "POST", "/model/add", model), h.error);
+  const auto loaded = add.json().at("models").elements;
+  require(loaded.size() == 1 && loaded[0].at("model_id").str() == "nano/1" &&
+              loaded[0].at("task_type").str() == "object-detection",
+          "YOLO26 registry reports detection task");
+  const auto bytes = read(image_path), b64 = encoded(bytes);
+  const std::string image = "{\"type\":\"base64\",\"value\":\"" + b64 + "\"}";
+  const std::string prefix =
+      "{\"id\":\"yolo-test\",\"model_id\":\"nano/1\",\"confidence\":0.35,";
+  const auto input = prefix + "\"image\":" + image + "}";
+  receiver detected;
+  ok(h.invoke(detected, "POST", "/infer/object_detection", input), h.error);
+  const auto body = detected.json();
+  const auto items = body.at("predictions").elements;
+  require(h.info.completed && detected.largest <= 4096 &&
+              body.at("inference_id").str() == "yolo-test" &&
+              body.at("image").at("width").integer() == 720 &&
+              body.at("image").at("height").integer() == 1280 &&
+              items.size() == 2,
+          "YOLO26 Roboflow prediction framing");
+  const auto &dog = items[0];
+  require(dog.at("class").str() == "dog" &&
+              dog.at("class_id").integer() == 16 &&
+              std::fabs(rf::real(dog.at("confidence")) - .801831) <= .01 &&
+              std::fabs(rf::real(dog.at("x")) - 354.42) <= 2 &&
+              std::fabs(rf::real(dog.at("width")) - 583.65) <= 2 &&
+              dog.at("detection_id").str().size() == 36 &&
+              !rf::field(dog, "points"),
+          "YOLO26 prediction wire shape and pixels");
+  receiver task;
+  require(h.invoke(task, "POST", "/infer/instance_segmentation", input) ==
+                  AILO_UNSUPPORTED &&
+              task.status == 400 && task.finishes == 1,
+          "YOLO26 inference rejects segmentation task");
+  receiver batch;
+  ok(h.invoke(batch, "POST", "/infer/object_detection",
+              prefix + "\"class_filter\":[\"person\"],\"image\":[" + image +
+                  "," + image + "]}"),
+     h.error);
+  const auto outputs = ailo::client::storage::parse(batch.body, 65536);
+  require(outputs.elements.size() == 2 && batch.largest <= 4096,
+          "YOLO26 batch");
+  for (const auto &v : outputs.elements) {
+    const auto filtered = v.at("predictions").elements;
+    require(filtered.size() == 1 && filtered[0].at("class").str() == "person",
+            "YOLO26 class filter is applied to every image");
+  }
+  receiver legacy;
+  ok(h.invoke(legacy, "POST", "/nano/1?confidence=35&max_detections=1", bytes,
+              "image/png"),
+     h.error);
+  require(legacy.json().at("predictions").elements.size() == 1,
+          "YOLO26 legacy limit");
+  receiver disconnect;
+  disconnect.fail_write = 0;
+  require(h.invoke(disconnect, "POST", "/infer/object_detection", input) ==
+                  AILO_CANCELLED &&
+              disconnect.aborts == 1 && !disconnect.finishes,
+          "Disconnect aborts the YOLO26 stream");
+  receiver clear;
+  ok(h.invoke(clear, "POST", "/model/clear"), h.error);
+  require(clear.json().at("models").elements.empty(),
+          "Clear unloads mixed registry");
+  ailo_vision_yolo26_info status{};
+  ok(ailo_vision_yolo26_get_info(yolo, &status, &error), error);
+  require(!status.loaded, "Clear releases YOLO26 runtime");
+  receiver remove;
+  ok(h.invoke(remove, "POST", "/model/remove", model), h.error);
+  require(remove.json().at("models").elements.empty(),
+          "YOLO26 remove is idempotent");
+}
 } // namespace
 int main(int argc, char **argv) {
   try {
@@ -739,6 +850,8 @@ int main(int argc, char **argv) {
         masks_fixture(argv[2]);
       else if (argc == 3 && std::string(argv[1]) == "--openapi")
         openapi_contract(argv[2]);
+      else if (argc == 4 && std::string(argv[1]) == "--yolo26")
+        yolo_inference(argv[2], argv[3]);
       else if (argc == 5 || argc == 6)
         inference(argv[1], argv[2], std::string(argv[3]) == "segmentation",
                   argv[4], argc == 6 && std::string(argv[5]) == "vulkan");

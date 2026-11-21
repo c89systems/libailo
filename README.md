@@ -26,6 +26,8 @@ Seg-Nano F32/F16 weights are qualified on x86_64 CPU and Raphael Vulkan; `auto` 
 CPU. CPU F16 weights retain F16 storage with F32 linear operands. See the
 [vision contract](docs/vision-rfdetr.md). The independent [Roboflow handler](docs/roboflow.md)
 provides detection/segmentation, local model management and a served [OpenAPI specification](docs/roboflow.openapi.json).
+MNN runs local NMS-free YOLO26 detection exports through the same handler and
+its own [C89 and Lua vision API](docs/vision-yolo26.md).
 The initial inference receiver is implemented in [include/ailo/client.h](include/ailo/client.h):
 model acquisition/loading, Jinja templates, real token streaming, sampling,
 multiple candidates, log probabilities, constrained JSON, generated function

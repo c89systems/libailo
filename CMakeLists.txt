@@ -142,6 +142,13 @@ endif()
 add_subdirectory("${AILO_DEPENDENCY_BUILD_ROOT}/llama/source" "${AILO_DEPENDENCY_BUILD_ROOT}/llama/build" EXCLUDE_FROM_ALL)
 set(ailo_llama_source "${AILO_DEPENDENCY_BUILD_ROOT}/llama/source")
 add_subdirectory(vendor/rfdetr)
+add_subdirectory(vendor/mnn)
+set(ailo_mnn_link MNN)
+if(AILO_VULKAN)
+  # MNN's Vulkan runtime and operators register through static initializers.
+  # Symbol-driven archive extraction alone discards those objects.
+  set(ailo_mnn_link "$<LINK_LIBRARY:WHOLE_ARCHIVE,MNN>")
+endif()
 include(cmake/AiloCacheIdentity.cmake)
 # Reuse only the pinned in-process template interpreter, never llama-server or
 # the common CLI/server support library. Its C++ types stay private.
@@ -191,12 +198,13 @@ foreach(target ailo_static ailo_shared)
     target_sources(${target} PRIVATE src/ailo_gpu.cpp)
     target_sources(${target} PRIVATE src/ailo_media.cpp)
     target_sources(${target} PRIVATE src/ailo_vision_rfdetr.cpp)
+    target_sources(${target} PRIVATE src/ailo_vision_yolo26.cpp)
     target_sources(${target} PRIVATE src/ailo_roboflow.cpp src/ailo_roboflow_request.cpp src/ailo_roboflow_masks.cpp)
     target_sources(${target} PRIVATE src/ailo_model_metadata.cpp)
     target_compile_definitions(${target} PRIVATE _FILE_OFFSET_BITS=64)
     target_include_directories(${target} PRIVATE "${AILO_DEPENDENCY_BUILD_ROOT}/llama/source")
     target_include_directories(${target} SYSTEM PRIVATE "${ailo_llama_source}/common" "${ailo_llama_source}/vendor")
-    target_link_libraries(${target} PRIVATE ailo-templates ailo-media-codecs ailo-rfdetr llama ggml mtmd)
+    target_link_libraries(${target} PRIVATE ailo-templates ailo-media-codecs ailo-rfdetr llama ggml mtmd "${ailo_mnn_link}")
     target_compile_features(${target} PRIVATE cxx_std_17)
     target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic;-Werror;-fvisibility=hidden;-fvisibility-inlines-hidden>")
     target_compile_definitions(${target} PRIVATE AILO_NATIVE_CPU)
@@ -231,6 +239,47 @@ endif()
 
 include(cmake/AiloInstall.cmake)
 if(AILO_BUILD_TESTS)
+  add_executable(ailo_vision_yolo26_test tests/vision_yolo26.cpp)
+  if(TARGET ailo_shared)
+    target_link_libraries(ailo_vision_yolo26_test PRIVATE ailo_shared)
+  else()
+    target_link_libraries(ailo_vision_yolo26_test PRIVATE ailo_static)
+  endif()
+  target_compile_features(ailo_vision_yolo26_test PRIVATE cxx_std_17)
+  target_compile_options(ailo_vision_yolo26_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  ailo_local_executable(ailo_vision_yolo26_test)
+  add_test(NAME vision-yolo26-lifecycle COMMAND ailo_vision_yolo26_test "${CMAKE_CURRENT_BINARY_DIR}/invalid-yolo26.mnn")
+  set_tests_properties(vision-yolo26-lifecycle PROPERTIES TIMEOUT 20 LABELS "unit;vision;local"
+    ENVIRONMENT "GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0")
+  set(AILO_YOLO26_REFERENCE_ROOT "" CACHE PATH "Prepared local YOLO26 Nano MNN and oracle fixtures")
+  set(AILO_YOLO26_REFERENCE_PYTHON "" CACHE FILEPATH "Prepared Python for optional YOLO26 fixture generation")
+  set(AILO_YOLO26_CHECKPOINT "" CACHE FILEPATH "Official local YOLO26n checkpoint")
+  set(AILO_YOLO26_IMAGE "" CACHE FILEPATH "Local dog JPEG for YOLO26 qualification")
+  if(AILO_YOLO26_REFERENCE_ROOT)
+    foreach(backend cpu vulkan)
+      if(backend STREQUAL "vulkan" AND NOT AILO_VULKAN)
+        continue()
+      endif()
+      add_test(NAME vision-yolo26-nano-${backend} COMMAND ailo_vision_yolo26_test
+        "${AILO_YOLO26_REFERENCE_ROOT}/yolo26n.mnn" "${AILO_YOLO26_REFERENCE_ROOT}/dog.png"
+        "${AILO_YOLO26_REFERENCE_ROOT}/reference.f32" ${backend})
+      set_tests_properties(vision-yolo26-nano-${backend} PROPERTIES TIMEOUT 60 LABELS "model;vision;integration"
+        ENVIRONMENT "GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0")
+    endforeach()
+    if(AILO_YOLO26_REFERENCE_PYTHON AND AILO_YOLO26_CHECKPOINT AND AILO_YOLO26_IMAGE)
+      file(READ "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/yolo26.json" yolo26_pins)
+      string(JSON yolo26_checkpoint_sha GET "${yolo26_pins}" nano sha256)
+      string(JSON yolo26_image_sha GET "${yolo26_pins}" image sha256)
+      add_custom_target(ailo_yolo26_reference_data
+        COMMAND "${CMAKE_COMMAND}" -E env "YOLO_AUTOINSTALL=False"
+          "YOLO_CONFIG_DIR=${CMAKE_CURRENT_BINARY_DIR}/yolo26-export"
+          "MPLCONFIGDIR=${CMAKE_CURRENT_BINARY_DIR}/yolo26-export"
+          "${AILO_YOLO26_REFERENCE_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/yolo26_reference.py"
+          "${AILO_YOLO26_CHECKPOINT}" "${AILO_YOLO26_IMAGE}" "${AILO_YOLO26_REFERENCE_ROOT}"
+          --checkpoint-sha256 "${yolo26_checkpoint_sha}" --image-sha256 "${yolo26_image_sha}"
+        VERBATIM)
+    endif()
+  endif()
   if(TARGET ailo_static)
     add_executable(ailo_roboflow_test tests/roboflow.cpp)
     target_include_directories(ailo_roboflow_test PRIVATE src)
@@ -240,6 +289,12 @@ if(AILO_BUILD_TESTS)
     ailo_local_executable(ailo_roboflow_test)
     add_test(NAME roboflow-handler COMMAND ailo_roboflow_test)
     add_test(NAME roboflow-openapi COMMAND ailo_roboflow_test --openapi "${CMAKE_CURRENT_SOURCE_DIR}/docs/roboflow.openapi.json")
+    if(AILO_YOLO26_REFERENCE_ROOT)
+      add_test(NAME roboflow-yolo26-nano COMMAND ailo_roboflow_test --yolo26
+        "${AILO_YOLO26_REFERENCE_ROOT}/yolo26n.mnn" "${AILO_YOLO26_REFERENCE_ROOT}/dog.png")
+      set_tests_properties(roboflow-yolo26-nano PROPERTIES TIMEOUT 60 LABELS "model;vision;integration"
+        ENVIRONMENT "GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0")
+    endif()
     set_tests_properties(roboflow-openapi PROPERTIES TIMEOUT 30 LABELS "unit;vision;contract;local"
       ENVIRONMENT "GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0")
     set_tests_properties(roboflow-handler PROPERTIES TIMEOUT 30 LABELS "unit;vision;contract;local"

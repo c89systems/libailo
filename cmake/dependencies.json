@@ -135,6 +135,13 @@
     "url": "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/v0.8.0",
     "sha256": "51b1e025d7b12e83fa55736e65bc254acd9d23e49f546be7531368fef82210ee"
   },
+  "mnn": {
+    "version": "3.6.2",
+    "revision": "7e3c6fb5225d3ccf22807ee641332669df34650d",
+    "upstream": "https://github.com/alibaba/MNN",
+    "url": "https://codeload.github.com/alibaba/MNN/tar.gz/refs/tags/3.6.2",
+    "sha256": "3470ee82104c3c2b570ef581030e29956bb38f972c5f6cef51805ba8f41a40e5"
+  },
   "vulkan-headers": {
     "version": "v1.4.367",
     "upstream": "https://github.com/KhronosGroup/Vulkan-Headers",

@@ -56,6 +56,10 @@ Results own their detections, names and binary mask strings. `capabilities`,
 `auto` selects CPU; Vulkan is explicit. HTTP uses the separate
 [`ailo.new_roboflow_handler`](../docs/roboflow.md) constructor.
 
+YOLO26 uses `ailo.new_vision_yolo26{local_path="yolo26n.mnn"}` with the same
+image and detection tables, an `info` method, and object detection through the
+same Roboflow handler.
+
 `new` copies configuration through the C constructor. Choose `source.local_path`
 or explicit Hugging Face `repo`, `revision`, `filename`. `cache_root`, `sha256`
 (dense array, false skips one checksum), `allow_download`, `split_shards`,

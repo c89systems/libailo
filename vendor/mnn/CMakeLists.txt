@@ -1,0 +1,26 @@
+set(ailo_mnn_source "${AILO_DEPENDENCY_BUILD_ROOT}/mnn/source")
+if(NOT EXISTS "${ailo_mnn_source}/CMakeLists.txt")
+  message(FATAL_ERROR "Prepare pinned MNN with scripts/deps.sh --target ${AILO_TARGET_ID} --component mnn")
+endif()
+
+set(MNN_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(MNN_SEP_BUILD OFF CACHE BOOL "" FORCE)
+set(MNN_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(MNN_BUILD_TEST OFF CACHE BOOL "" FORCE)
+set(MNN_BUILD_CONVERTER OFF CACHE BOOL "" FORCE)
+set(MNN_BUILD_PROTOBUFFER OFF CACHE BOOL "" FORCE)
+set(MNN_OPENMP OFF CACHE BOOL "" FORCE)
+set(MNN_KLEIDIAI OFF CACHE BOOL "" FORCE)
+set(MNN_VULKAN ${AILO_VULKAN} CACHE BOOL "" FORCE)
+# Direct calls through the same pinned static loader and Mesa closure as GGML.
+set(MNN_USE_SYSTEM_LIB ON CACHE BOOL "" FORCE)
+# Upstream x86 assembly omits .note.GNU-stack. Mark every assembler object
+# non-executable at assembly time, including for consumers of the archive.
+add_compile_options("$<$<COMPILE_LANGUAGE:ASM>:-Wa,--noexecstack>")
+add_subdirectory("${ailo_mnn_source}" "${CMAKE_CURRENT_BINARY_DIR}/runtime" EXCLUDE_FROM_ALL)
+target_include_directories(MNN SYSTEM INTERFACE "${ailo_mnn_source}/include")
+if(AILO_VULKAN)
+  target_include_directories(MNN_Vulkan SYSTEM PRIVATE "${Vulkan_INCLUDE_DIR}")
+  target_link_libraries(MNN PUBLIC Vulkan::Vulkan)
+endif()
+set(AILO_MNN_SOURCE "${ailo_mnn_source}" PARENT_SCOPE)

@@ -61,6 +61,11 @@ if(AILO_LUA_TESTS)
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/roboflow.lua" "${CMAKE_INSTALL_PREFIX}/share/lua/5.5/?.lua;${CMAKE_INSTALL_PREFIX}/share/lua/5.5/?/init.lua"
     "${cpath}" "${CMAKE_CURRENT_BINARY_DIR}/roboflow-invalid.gguf")
   set_tests_properties(lua-roboflow PROPERTIES TIMEOUT 15 LABELS "lua;unit;local;vision")
+  set(AILO_YOLO26_REFERENCE_ROOT "" CACHE PATH "Prepared YOLO26n model/oracle directory")
+  add_test(NAME lua-vision-yolo26 COMMAND "${AILO_LUA_LOADER}" --library-path "${runtime}" $<TARGET_FILE:ailo_lua_runner>
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/vision_yolo26.lua" "${CMAKE_INSTALL_PREFIX}/share/lua/5.5/?.lua;${CMAKE_INSTALL_PREFIX}/share/lua/5.5/?/init.lua"
+    "${cpath}" "${AILO_YOLO26_REFERENCE_ROOT}")
+  set_tests_properties(lua-vision-yolo26 PROPERTIES TIMEOUT 60 LABELS "lua;vision;integration")
   set(AILO_RFDETR_REFERENCE_ROOT "" CACHE PATH "Prepared RF-DETR model/oracle directory")
   if(AILO_RFDETR_REFERENCE_ROOT)
     add_test(NAME lua-roboflow-inference COMMAND "${AILO_LUA_LOADER}" --library-path "${runtime}" $<TARGET_FILE:ailo_lua_runner>

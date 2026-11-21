@@ -5,6 +5,7 @@
 #include "ailo/roboflow.h"
 #include "ailo/version.h"
 #include "ailo/vision_rfdetr.h"
+#include "ailo/vision_yolo26.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -33,6 +34,10 @@ static void http_abort(void *data) { ++((int *)data)[3]; }
 static int roboflow_contract(ailo_vision_rfdetr *context) {
   ailo_roboflow_config config;
   ailo_roboflow_model binding;
+  ailo_roboflow_yolo26_model yolo_binding;
+  ailo_vision_yolo26_config yolo_config;
+  ailo_vision_yolo26_info yolo_info;
+  ailo_vision_yolo26 *yolo = NULL;
   ailo_roboflow_handler *handler = NULL;
   ailo_roboflow_info info;
   ailo_http_request request;
@@ -45,8 +50,20 @@ static int roboflow_contract(ailo_vision_rfdetr *context) {
   binding.context = context;
   config.models = &binding;
   config.model_count = 1;
-  if (ailo_roboflow_handler_create(&config, &handler, &error) != AILO_OK)
+  ailo_vision_yolo26_config_init(&yolo_config);
+  yolo_config.local_path = "external-yolo26n.mnn";
+  yolo_config.lazy = 1;
+  if (ailo_vision_yolo26_create(&yolo_config, &yolo, &error) != AILO_OK)
     return 1;
+  yolo_binding.model_id = "yolo/1";
+  yolo_binding.context = yolo;
+  if (ailo_vision_yolo26_get_info(yolo, &yolo_info, &error) != AILO_OK ||
+      yolo_info.loaded ||
+      ailo_roboflow_handler_create_with_yolo26(&config, &yolo_binding, 1,
+                                               &handler, &error) != AILO_OK) {
+    ailo_vision_yolo26_destroy(yolo);
+    return 1;
+  }
   memset(&request, 0, sizeof(request));
   request.method = "GET";
   request.target = "/model/registry";
@@ -61,6 +78,7 @@ static int roboflow_contract(ailo_vision_rfdetr *context) {
            !info.completed || info.aborted;
   ailo_roboflow_handler_cancel(handler);
   ailo_roboflow_handler_destroy(handler);
+  ailo_vision_yolo26_destroy(yolo);
   return failed;
 }
 

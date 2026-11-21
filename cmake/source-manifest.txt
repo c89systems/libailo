@@ -136,6 +136,7 @@ cmake/ailo.exports
 cmake/ailo.pc.in
 cmake/ailoConfig.cmake.in
 cmake/dependencies.json
+vendor/mnn/CMakeLists.txt
 cmake/source-manifest.txt
 cmake/AiloHostSdk.cmake
 cmake/version.h.in
@@ -163,6 +164,7 @@ tests/roboflow_masks_fixture.py
 tests/roboflow-reference-requirements.txt
 lua/tests/roboflow.lua
 lua/tests/roboflow_inference.lua
+lua/tests/vision_yolo26.lua
 docs/upstream-api.json
 examples/model_cache.c
 examples/infer.c
@@ -381,6 +383,12 @@ tests/rfdetr_conversion_data.py
 tests/test_rfdetr_conversion.cmake
 vendor/licenses/rfdetr.txt
 vendor/licenses/rfdetr-stb.txt
+vendor/licenses/mnn.txt
+vendor/licenses/mnn-flatbuffers.txt
+vendor/licenses/mnn-half.txt
+vendor/licenses/mnn-skia.txt
+vendor/licenses/mnn-tensorflow.txt
+docs/vision-yolo26.md
 vendor/rfdetr/CMakeLists.txt
 vendor/rfdetr/IMPORT.md
 vendor/rfdetr/LICENSE
@@ -419,6 +427,11 @@ vendor/rfdetr/src/two_stage.hpp
 vendor/rfdetr/third_party/stb/LICENSE
 vendor/rfdetr/third_party/stb/stb_image_resize.h
 include/ailo/vision_rfdetr.h
+include/ailo/vision.h
+include/ailo/vision_yolo26.h
+src/ailo_vision_yolo26.cpp
+src/ailo_vision_yolo26_internal.hpp
+src/ailo_vision_internal.hpp
 src/ailo_image_decode_internal.hpp
 src/ailo_vision_rfdetr.cpp
 src/ailo_vision_rfdetr_internal.hpp
@@ -429,6 +442,9 @@ lua/tests/vision_rfdetr.lua
 tests/vision_rfdetr_reference.py
 tests/vision_rfdetr_inference.cpp
 tests/fixtures/rfdetr.json
+tests/fixtures/yolo26.json
+tests/yolo26_reference.py
+tests/vision_yolo26.cpp
 tests/rfdetr_vulkan.cpp
 lua/tests/vision_rfdetr_inference.lua
 tests/vision_rfdetr_lifecycle.cpp

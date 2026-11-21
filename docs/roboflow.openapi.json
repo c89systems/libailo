@@ -1,9 +1,9 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "libailo Roboflow RF-DETR inference profile",
+    "title": "libailo Roboflow vision inference profile",
     "version": "1.0.0",
-    "description": "Local RF-DETR detection and instance segmentation, compatible with the relevant Roboflow Inference v1.8.5 routes. The embedding application owns authentication, sockets and TLS. Model IDs are configured local aliases. Python pickle/NumPy images, visualization, training preprocessing overrides and Roboflow platform workflows are outside this profile.",
+    "description": "Local RF-DETR detection and instance segmentation, and MNN YOLO26 one-to-one detection. Compatible with the relevant Roboflow Inference v1.8.5 routes. The embedding application owns authentication, sockets and TLS. Model IDs are configured local aliases. Python pickle/NumPy images, visualization, training preprocessing overrides and Roboflow platform workflows are outside this profile.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -109,6 +109,7 @@
     "/infer/object_detection": {
       "post": {
         "operationId": "object_detection",
+        "description": "Detect objects with a configured RF-DETR or YOLO26 model. One-to-one YOLO26 output uses confidence and class filtering without a second NMS pass.",
         "requestBody": {
           "required": true,
           "content": {
@@ -135,6 +136,7 @@
     "/infer/instance_segmentation": {
       "post": {
         "operationId": "instance_segmentation",
+        "description": "Run a configured instance-segmentation model. YOLO26 detection bindings return HTTP 400 on this route.",
         "requestBody": {
           "required": true,
           "content": {

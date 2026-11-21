@@ -1,6 +1,7 @@
 #ifndef AILO_VISION_RFDETR_H
 #define AILO_VISION_RFDETR_H
 #include "ailo/model.h"
+#include "ailo/vision.h"
 #include <stddef.h>
 #ifdef __cplusplus
 extern "C" {
@@ -28,19 +29,6 @@ typedef struct ailo_vision_rfdetr_config {
   size_t max_result_bytes; /** 0 selects 128 MiB per complete owned result. */
 } ailo_vision_rfdetr_config;
 
-typedef enum ailo_vision_image_format {
-  AILO_VISION_IMAGE_ENCODED = 0,
-  AILO_VISION_IMAGE_RGB8
-} ailo_vision_image_format;
-/** Borrowed until detect returns. Encoded JPEG/PNG has zero dimensions/stride.
- * RGB8 uses byte strides; bytes must include the last row's complete pixels. */
-typedef struct ailo_vision_image {
-  const void *data;
-  size_t bytes;
-  ailo_vision_image_format format;
-  size_t width, height, stride;
-} ailo_vision_image;
-
 typedef struct ailo_vision_rfdetr_options {
   float score_threshold;
   float mask_threshold;
@@ -50,14 +38,6 @@ typedef struct ailo_vision_rfdetr_options {
   ailo_bool masks; /** Request binary instance masks explicitly. */
 } ailo_vision_rfdetr_options;
 
-typedef struct ailo_vision_detection {
-  ailo_u32 class_id;
-  const char *class_name;
-  float confidence;
-  float x1, y1, x2, y2;      /** Original-image pixel coordinates. */
-  const unsigned char *mask; /** NULL unless requested; values are 0 or 255. */
-  size_t mask_width, mask_height, mask_stride;
-} ailo_vision_detection;
 /** Immutable owned result. Detections/names/masks remain valid until free,
  * independently of subsequent inference and context destruction. */
 typedef struct ailo_vision_rfdetr_result {

@@ -481,6 +481,8 @@ for _,name in ipairs{"model_card","capabilities","devices","cache_stats","cache_
 end
 local vision_methods={}
 local vision_mt={__index=vision_methods,__close=function(self)self:close()end}
+local yolo26_methods={}
+local yolo26_mt={__index=yolo26_methods,__close=function(self)self:close()end}
 function M.new_vision_rfdetr(config)
   return guarded(function()
     object(config,keys("source backend device threads lazy logger max_encoded_bytes max_image_pixels max_decoded_bytes max_working_bytes max_result_bytes"),"RF-DETR")
@@ -498,18 +500,35 @@ function M.new_vision_rfdetr(config)
     return setmetatable({_native=native},vision_mt)
   end)
 end
-function vision_methods:detect(input,options)
+function M.new_vision_yolo26(config)
+  return guarded(function()
+    object(config,keys("local_path backend threads lazy max_model_bytes max_encoded_bytes max_image_pixels max_decoded_bytes"),"YOLO26")
+    local out={local_path=str(config.local_path,"local_path",false),
+      backend=enumeration(config.backend,backends,0,"YOLO26 backend"),
+      threads=number(config.threads,"threads",0,true,0,256),lazy=boolean(config.lazy,"lazy")}
+    for _,k in ipairs{"max_model_bytes","max_encoded_bytes"}do
+      out[k]=number(config[k],k,0,true,0,0x7fffffff)
+    end
+    out.max_image_pixels=number(config.max_image_pixels,"max_image_pixels",0,true,0,64000000)
+    out.max_decoded_bytes=number(config.max_decoded_bytes,"max_decoded_bytes",0,true,0,math.maxinteger)
+    local native,err=core.new_vision_yolo26(out)
+    if not native then return nil,err end
+    return setmetatable({_native=native},yolo26_mt)
+  end)
+end
+local function detect_vision(self,input,options,yolo26)
   return guarded(function()
     if type(input)=="string" then input={data=input} end
-    object(input,keys("data format width height stride"),"RF-DETR image")
+    object(input,keys("data format width height stride"),"vision image")
     local image={data=str(input.data,"image bytes",false,true)}
     image.format=enumeration(input.format,{encoded=0,rgb8=1},0,"image format")
     image.width=number(input.width,"width",0,true,0,0x7fffffff)
     image.height=number(input.height,"height",0,true,0,0x7fffffff)
     image.stride=number(input.stride,"stride",image.format==1 and image.width*3 or 0,true,0,0x7fffffff)
     options=options or {}
-    object(options,keys("score_threshold mask_threshold max_results masks class_ids"),"RF-DETR options")
-    local out={score_threshold=number(options.score_threshold,"score_threshold",0.5,false,0,1),
+    local allowed=yolo26 and "score_threshold max_results class_ids" or "score_threshold mask_threshold max_results masks class_ids"
+    object(options,keys(allowed),"vision options")
+    local out={score_threshold=number(options.score_threshold,"score_threshold",yolo26 and 0.25 or 0.5,false,0,1),
       mask_threshold=number(options.mask_threshold,"mask_threshold",0.5,false,0,1),
       max_results=number(options.max_results,"max_results",300,true,0,0xffffffff),
       masks=boolean(options.masks,"masks"),class_ids={}}
@@ -521,8 +540,13 @@ function vision_methods:detect(input,options)
     return self._native:detect(image,out)
   end)
 end
+function vision_methods:detect(input,options)return detect_vision(self,input,options,false)end
+function yolo26_methods:detect(input,options)return detect_vision(self,input,options,true)end
 for _,name in ipairs{"load","unload","capabilities","devices","cancel","close"}do
   vision_methods[name]=function(self)return self._native[name](self._native)end
+end
+for _,name in ipairs{"load","unload","info","cancel","close"}do
+  yolo26_methods[name]=function(self)return self._native[name](self._native)end
 end
 
 local roboflow_methods={handle=handler_methods.handle}
@@ -539,7 +563,8 @@ function M.new_roboflow_handler(config)
     for i=1,count do
       local m=models[i]
       object(m,keys("model_id context"),"Roboflow model binding")
-      if type(m.context)~="table" or getmetatable(m.context)~=vision_mt then invalid("context must be an RF-DETR context")end
+      local mt=getmetatable(m.context)
+      if mt~=vision_mt and mt~=yolo26_mt then invalid("context must be an RF-DETR or YOLO26 context")end
       out.models[i]={model_id=str(m.model_id,"model_id",false),context=m.context._native}
     end
     for _,name in ipairs{"max_body_bytes","max_decoded_bytes","max_response_bytes","resolver_timeout_ms"}do

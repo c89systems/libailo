@@ -19,6 +19,26 @@
     "url": "https://github.com/ggml-org/llama.cpp/blob/b11430/vendor/stb/stb_image.h",
     "sha256": "36df9677aa6a2ae37a01c7aaa39c3206fa02a4e06bb5037ebe89e5828b931f31"
   },
+  "mnn.txt": {
+    "url": "https://github.com/alibaba/MNN/blob/3.6.2/LICENSE.txt",
+    "sha256": "a830d59c4f98d110e0540d0581efada06192ba6e798434307d1794b07a290302"
+  },
+  "mnn-flatbuffers.txt": {
+    "url": "https://github.com/alibaba/MNN/blob/3.6.2/3rd_party/flatbuffers/LICENSE.txt",
+    "sha256": "7ec9661a8afafab1eee3523d6f1a193eff76314a5ab10b4ce96aefd87621b0c3"
+  },
+  "mnn-half.txt": {
+    "url": "https://github.com/alibaba/MNN/blob/3.6.2/3rd_party/half/LICENSE.txt",
+    "sha256": "1269110471a5506d5cc9c115c57b855206f69a90cc57bbbf27860907067ed946"
+  },
+  "mnn-skia.txt": {
+    "url": "https://github.com/alibaba/MNN/blob/3.6.2/3rd_party/lic/skia_license",
+    "sha256": "d27678cba0d529e77201e2d2a053628143e986aad8f1e77f7039ad4366c8f978"
+  },
+  "mnn-tensorflow.txt": {
+    "url": "https://github.com/alibaba/MNN/blob/3.6.2/3rd_party/lic/tensorflow_license",
+    "sha256": "9dc6ae3884ee868d517aa040c43b68cf08a9481cb8540a672b4703dccd592747"
+  },
   "rfdetr.txt": {
     "url": "https://github.com/localai-org/rf-detr.cpp/blob/98d0f381b832ef08a608b65c7dd78db066ed8b9a/LICENSE",
     "sha256": "c5cb7d6c35a9a9a07563274ca608a012ca740770331e4f49cb17b00e6520bffa"

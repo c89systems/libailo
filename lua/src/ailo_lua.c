@@ -7,6 +7,7 @@
 #include <ailo/roboflow.h>
 #include <ailo/version.h>
 #include <ailo/vision_rfdetr.h>
+#include <ailo/vision_yolo26.h>
 #include <lauxlib.h>
 #include <limits.h>
 #include <lualib.h>
@@ -2665,6 +2666,7 @@ static int close_client(lua_State *L) {
 #define VISION_WORK "ailo.vision_rfdetr_work"
 typedef struct vision {
   ailo_vision_rfdetr *native;
+  ailo_vision_yolo26 *yolo26;
   pslog_lua_logger_ref logger;
   unref_logger_fn unref;
   lua_State *active;
@@ -2674,12 +2676,14 @@ typedef struct vision {
 } vision;
 typedef struct vision_work {
   ailo_vision_rfdetr_result *result;
+  ailo_vision_yolo26_result *yolo26;
   ailo_u32 *ids;
   const char **hashes;
   char *json;
 } vision_work;
 static void vision_release(vision_work *value) {
   ailo_vision_rfdetr_result_free(value->result);
+  ailo_vision_yolo26_result_free(value->yolo26);
   free(value->ids);
   free(value->hashes);
   ailo_string_free(value->json);
@@ -2697,7 +2701,9 @@ static vision_work *vision_new_work(lua_State *L) {
 }
 static void vision_dispose(vision *value) {
   ailo_vision_rfdetr_destroy(value->native);
+  ailo_vision_yolo26_destroy(value->yolo26);
   value->native = NULL;
+  value->yolo26 = NULL;
   if (value->unref) {
     value->unref(&value->logger);
     value->unref = NULL;
@@ -2712,9 +2718,9 @@ static int vision_gc(lua_State *L) {
 }
 static int vision_ready(lua_State *L, vision *value) {
   if (value->busy)
-    return failure(L, AILO_BUSY, "RF-DETR context is active");
-  if (!value->native)
-    return failure(L, AILO_INVALID_ARGUMENT, "RF-DETR context is closed");
+    return failure(L, AILO_BUSY, "Vision context is active");
+  if (!value->native && !value->yolo26)
+    return failure(L, AILO_INVALID_ARGUMENT, "Vision context is closed");
   return 0;
 }
 static void vision_begin(lua_State *L, vision *value, int index) {
@@ -2772,7 +2778,7 @@ static size_t vision_size(lua_State *L, int index, const char *key,
                           lua_Integer maximum) {
   lua_Integer value = integer(L, index, key);
   if (value < 0 || value > maximum)
-    luaL_error(L, "RF-DETR %s is out of range", key);
+    luaL_error(L, "%s is out of range", key);
   return (size_t)value;
 }
 static int vision_new(lua_State *L) {
@@ -2856,9 +2862,31 @@ static int vision_new(lua_State *L) {
   lua_pushvalue(L, index);
   return 1;
 }
-static int vision_model_operation(lua_State *L,
-                                  ailo_status (*operation)(ailo_vision_rfdetr *,
-                                                           ailo_error *)) {
+static int vision_yolo26_new(lua_State *L) {
+  ailo_vision_yolo26_config config;
+  ailo_error error = {0};
+  ailo_status status;
+  vision *value;
+  luaL_checktype(L, 1, LUA_TTABLE);
+  ailo_vision_yolo26_config_init(&config);
+  config.local_path = string(L, 1, "local_path");
+  config.backend = (ailo_backend_policy)vision_size(L, 1, "backend", 2);
+  config.threads = (int)vision_size(L, 1, "threads", 256);
+  config.lazy = boolean(L, 1, "lazy");
+  config.max_model_bytes = vision_size(L, 1, "max_model_bytes", INT_MAX);
+  config.max_encoded_bytes = vision_size(L, 1, "max_encoded_bytes", INT_MAX);
+  config.max_image_pixels = vision_size(L, 1, "max_image_pixels", 64000000);
+  config.max_decoded_bytes =
+      vision_size(L, 1, "max_decoded_bytes", LUA_MAXINTEGER);
+  value = lua_newuserdatauv(L, sizeof(*value), 3);
+  memset(value, 0, sizeof(*value));
+  luaL_setmetatable(L, VISION);
+  status = ailo_vision_yolo26_create(&config, &value->yolo26, &error);
+  if (status != AILO_OK)
+    return failure(L, status, error.message);
+  return 1;
+}
+static int vision_model_operation(lua_State *L, int unload) {
   vision *value = luaL_checkudata(L, 1, VISION);
   ailo_error error = {0};
   ailo_status status;
@@ -2866,18 +2894,44 @@ static int vision_model_operation(lua_State *L,
   if (failed)
     return failed;
   vision_begin(L, value, 1);
-  status = operation(value->native, &error);
+  if (value->yolo26)
+    status = unload ? ailo_vision_yolo26_unload(value->yolo26, &error)
+                    : ailo_vision_yolo26_load(value->yolo26, &error);
+  else
+    status = unload ? ailo_vision_rfdetr_unload(value->native, &error)
+                    : ailo_vision_rfdetr_load(value->native, &error);
   vision_end(value);
   if (status != AILO_OK)
     return vision_error(L, value, 1, status, &error);
   lua_pushboolean(L, 1);
   return 1;
 }
-static int vision_load(lua_State *L) {
-  return vision_model_operation(L, ailo_vision_rfdetr_load);
-}
-static int vision_unload(lua_State *L) {
-  return vision_model_operation(L, ailo_vision_rfdetr_unload);
+static int vision_load(lua_State *L) { return vision_model_operation(L, 0); }
+static int vision_unload(lua_State *L) { return vision_model_operation(L, 1); }
+static int vision_yolo26_info(lua_State *L) {
+  vision *value = luaL_checkudata(L, 1, VISION);
+  ailo_vision_yolo26_info info;
+  ailo_error error = {0};
+  ailo_status status;
+  int failed = vision_ready(L, value);
+  if (failed)
+    return failed;
+  status = ailo_vision_yolo26_get_info(value->yolo26, &info, &error);
+  if (status != AILO_OK)
+    return failure(L, status, error.message);
+  lua_createtable(L, 0, 6);
+  lua_pushboolean(L, info.loaded);
+  lua_setfield(L, -2, "loaded");
+  if (info.loaded) {
+    set_string(L, "actual_backend",
+               info.actual_backend == AILO_BACKEND_VULKAN ? "vulkan" : "cpu");
+    set_integer(L, "input_width", (lua_Integer)info.input_width);
+    set_integer(L, "input_height", (lua_Integer)info.input_height);
+    set_integer(L, "class_count", (lua_Integer)info.class_count);
+    lua_pushnumber(L, info.runtime_memory_mib);
+    lua_setfield(L, -2, "runtime_memory_mib");
+  }
+  return 1;
 }
 static int vision_detect(lua_State *L) {
   vision *value = luaL_checkudata(L, 1, VISION);
@@ -2886,7 +2940,8 @@ static int vision_detect(lua_State *L) {
   ailo_vision_rfdetr_options options;
   ailo_error error = {0};
   ailo_status status;
-  size_t i, n;
+  const ailo_vision_detection *items;
+  size_t i, n, count, width, height;
   double score, mask;
   int failed = vision_ready(L, value);
   if (failed)
@@ -2905,7 +2960,7 @@ static int vision_detect(lua_State *L) {
   mask = number(L, 3, "mask_threshold");
   if (!(score >= 0 && score <= 1 && mask >= 0 && mask <= 1))
     return failure(L, AILO_INVALID_ARGUMENT,
-                   "RF-DETR thresholds must be in [0,1]");
+                   "Vision thresholds must be in [0,1]");
   options.score_threshold = (float)score;
   options.mask_threshold = (float)mask;
   options.max_results = vision_size(L, 3, "max_results", 4294967295UL);
@@ -2914,7 +2969,7 @@ static int vision_detect(lua_State *L) {
   n = lua_rawlen(L, -1);
   if (n > 65536)
     return failure(L, AILO_OUT_OF_RANGE,
-                   "RF-DETR class allowlist exceeds 65536 IDs");
+                   "Vision class allowlist exceeds 65536 IDs");
   if (n) {
     storage->ids = allocate(L, n, sizeof(ailo_u32));
     for (i = 0; i < n; ++i) {
@@ -2924,15 +2979,26 @@ static int vision_detect(lua_State *L) {
       lua_pop(L, 1);
       if (id < 0 || (unsigned long)id > 4294967295UL)
         return failure(L, AILO_INVALID_ARGUMENT,
-                       "RF-DETR class ID is out of range");
+                       "Vision class ID is out of range");
       storage->ids[i] = (ailo_u32)id;
     }
   }
   options.class_ids = storage->ids;
   options.class_count = n;
+  if (value->yolo26 && options.masks)
+    return failure(L, AILO_UNSUPPORTED, "YOLO26 binding is for detection");
   vision_begin(L, value, 1);
-  status = ailo_vision_rfdetr_detect(value->native, &image, &options,
-                                     &storage->result, &error);
+  if (value->yolo26) {
+    ailo_vision_yolo26_options yolo_options;
+    yolo_options.score_threshold = options.score_threshold;
+    yolo_options.max_results = options.max_results;
+    yolo_options.class_ids = options.class_ids;
+    yolo_options.class_count = options.class_count;
+    status = ailo_vision_yolo26_detect(value->yolo26, &image, &yolo_options,
+                                       &storage->yolo26, &error);
+  } else
+    status = ailo_vision_rfdetr_detect(value->native, &image, &options,
+                                       &storage->result, &error);
   vision_end(value);
   if (status != AILO_OK) {
     vision_release(storage);
@@ -2940,12 +3006,23 @@ static int vision_detect(lua_State *L) {
   }
   /* The GC-owned work object holds the native result until all Lua allocations
    * finish. A Lua OOM during copying therefore cannot leak arrays or masks. */
+  if (value->yolo26) {
+    width = storage->yolo26->width;
+    height = storage->yolo26->height;
+    count = storage->yolo26->count;
+    items = storage->yolo26->detections;
+  } else {
+    width = storage->result->width;
+    height = storage->result->height;
+    count = storage->result->count;
+    items = storage->result->detections;
+  }
   lua_createtable(L, 0, 3);
-  set_integer(L, "width", (lua_Integer)storage->result->width);
-  set_integer(L, "height", (lua_Integer)storage->result->height);
-  lua_createtable(L, (int)storage->result->count, 0);
-  for (i = 0; i < storage->result->count; ++i) {
-    const ailo_vision_detection *d = &storage->result->detections[i];
+  set_integer(L, "width", (lua_Integer)width);
+  set_integer(L, "height", (lua_Integer)height);
+  lua_createtable(L, (int)count, 0);
+  for (i = 0; i < count; ++i) {
+    const ailo_vision_detection *d = &items[i];
     lua_createtable(L, 0, 10);
     set_integer(L, "class_id", d->class_id);
     set_string(L, "class_name", d->class_name);
@@ -3000,6 +3077,7 @@ static int vision_devices(lua_State *L) { return vision_json(L, 1); }
 static int vision_cancel(lua_State *L) {
   vision *value = luaL_checkudata(L, 1, VISION);
   ailo_vision_rfdetr_cancel(value->native);
+  ailo_vision_yolo26_cancel(value->yolo26);
   lua_pushboolean(L, 1);
   return 1;
 }
@@ -3008,7 +3086,7 @@ static int vision_close(lua_State *L) {
   int i;
   if (value->busy || value->handlers)
     return failure(L, AILO_BUSY,
-                   "RF-DETR context is active or bound to a handler");
+                   "Vision context is active or bound to a handler");
   vision_gc(L);
   for (i = 1; i <= 3; ++i) {
     lua_pushnil(L);
@@ -3022,6 +3100,7 @@ static int vision_close(lua_State *L) {
 typedef struct roboflow {
   ailo_roboflow_handler *native;
   ailo_roboflow_model *bindings;
+  ailo_roboflow_yolo26_model *yolo26_bindings;
   vision **owners;
   size_t count, pinned;
   lua_State *active;
@@ -3131,8 +3210,10 @@ static int roboflow_gc(lua_State *L) {
       vision_dispose(owner);
   }
   free(value->bindings);
+  free(value->yolo26_bindings);
   free(value->owners);
   value->bindings = NULL;
+  value->yolo26_bindings = NULL;
   value->owners = NULL;
   value->pinned = value->count = 0;
   return 0;
@@ -3155,7 +3236,7 @@ static int roboflow_new(lua_State *L) {
   ailo_roboflow_config config;
   ailo_error error = {0};
   ailo_status status;
-  size_t i, count;
+  size_t i, count, rf_count = 0, yolo_count = 0;
   int index, models, pins;
   luaL_checktype(L, 1, LUA_TTABLE);
   lua_getfield(L, 1, "models");
@@ -3172,8 +3253,9 @@ static int roboflow_new(lua_State *L) {
   value->count = count;
   if (count) {
     value->bindings = calloc(count, sizeof(*value->bindings));
+    value->yolo26_bindings = calloc(count, sizeof(*value->yolo26_bindings));
     value->owners = calloc(count, sizeof(*value->owners));
-    if (!value->bindings || !value->owners)
+    if (!value->bindings || !value->yolo26_bindings || !value->owners)
       return failure(L, AILO_NO_MEMORY,
                      "Cannot allocate Roboflow model bindings");
   }
@@ -3181,22 +3263,29 @@ static int roboflow_new(lua_State *L) {
   pins = lua_gettop(L);
   for (i = 0; i < count; ++i) {
     vision *owner;
+    const char *id;
     lua_rawgeti(L, models, (lua_Integer)i + 1);
     luaL_checktype(L, -1, LUA_TTABLE);
-    value->bindings[i].model_id = string(L, lua_gettop(L), "model_id");
+    id = string(L, lua_gettop(L), "model_id");
     lua_getfield(L, -1, "context");
     owner = luaL_checkudata(L, -1, VISION);
-    if (!owner->native || owner->busy)
+    if ((!owner->native && !owner->yolo26) || owner->busy)
       return failure(L, owner->busy ? AILO_BUSY : AILO_INVALID_ARGUMENT,
                      "Roboflow model context is active or closed");
     value->owners[i] = owner;
-    value->bindings[i].context = owner->native;
+    if (owner->yolo26) {
+      value->yolo26_bindings[yolo_count].model_id = id;
+      value->yolo26_bindings[yolo_count++].context = owner->yolo26;
+    } else {
+      value->bindings[rf_count].model_id = id;
+      value->bindings[rf_count++].context = owner->native;
+    }
     lua_rawseti(L, pins, (lua_Integer)i + 1);
     lua_pop(L, 1);
   }
   lua_setiuservalue(L, index, 1);
   config.models = value->bindings;
-  config.model_count = count;
+  config.model_count = rf_count;
   config.max_body_bytes = vision_size(L, 1, "max_body_bytes", LUA_MAXINTEGER);
   config.max_target_bytes = vision_size(L, 1, "max_target_bytes", 16384);
   config.max_images = vision_size(L, 1, "max_images", 4096);
@@ -3213,7 +3302,12 @@ static int roboflow_new(lua_State *L) {
     config.resolver_user_data = value;
   }
   lua_setiuservalue(L, index, 2);
-  status = ailo_roboflow_handler_create(&config, &value->native, &error);
+  status = ailo_roboflow_handler_create_with_yolo26(
+      &config, value->yolo26_bindings, yolo_count, &value->native, &error);
+  free(value->bindings);
+  free(value->yolo26_bindings);
+  value->bindings = NULL;
+  value->yolo26_bindings = NULL;
   if (status != AILO_OK)
     return failure(L, status, error.message);
   for (i = 0; i < count; ++i)
@@ -3388,6 +3482,7 @@ EXPORT int luaopen_ailo_core(lua_State *L) {
   static const luaL_Reg module[] = {{"new_roboflow_handler", roboflow_new},
                                     {"new", new_client},
                                     {"new_vision_rfdetr", vision_new},
+                                    {"new_vision_yolo26", vision_yolo26_new},
                                     {"new_cache", new_cache},
                                     {"new_compactor", new_compactor},
                                     {"version", version},
@@ -3417,10 +3512,15 @@ EXPORT int luaopen_ailo_core(lua_State *L) {
   luaL_newmetatable(L, VISION);
   {
     static const luaL_Reg vision_methods[] = {
-        {"load", vision_load},       {"unload", vision_unload},
-        {"detect", vision_detect},   {"capabilities", vision_capabilities},
-        {"devices", vision_devices}, {"cancel", vision_cancel},
-        {"close", vision_close},     {NULL, NULL}};
+        {"load", vision_load},
+        {"unload", vision_unload},
+        {"detect", vision_detect},
+        {"capabilities", vision_capabilities},
+        {"devices", vision_devices},
+        {"cancel", vision_cancel},
+        {"info", vision_yolo26_info},
+        {"close", vision_close},
+        {NULL, NULL}};
     luaL_setfuncs(L, vision_methods, 0);
   }
   lua_pushvalue(L, -1);

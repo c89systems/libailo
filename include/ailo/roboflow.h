@@ -4,6 +4,7 @@
 #include "ailo/http.h"
 #include "ailo/media.h"
 #include "ailo/vision_rfdetr.h"
+#include "ailo/vision_yolo26.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -12,6 +13,10 @@ typedef struct ailo_roboflow_model {
   const char *model_id;
   ailo_vision_rfdetr *context;
 } ailo_roboflow_model;
+typedef struct ailo_roboflow_yolo26_model {
+  const char *model_id;
+  ailo_vision_yolo26 *context;
+} ailo_roboflow_yolo26_model;
 /** Copies IDs, borrows contexts and resolver user state until destroy. Contexts
  * must outlive the handler. Model IDs are explicit local aliases, never URLs or
  * download instructions. API keys do not change local authentication policy. */
@@ -39,6 +44,11 @@ void ailo_roboflow_config_init(ailo_roboflow_config *);
 ailo_status ailo_roboflow_handler_create(const ailo_roboflow_config *,
                                          ailo_roboflow_handler **,
                                          ailo_error *);
+/** Bind YOLO26 models alongside config.models. IDs are unique across both
+ * lists. Copies the IDs and borrows both kinds of contexts until destroy. */
+ailo_status ailo_roboflow_handler_create_with_yolo26(
+    const ailo_roboflow_config *, const ailo_roboflow_yolo26_model *,
+    size_t yolo26_count, ailo_roboflow_handler **, ailo_error *);
 /** Synchronous transport-neutral dispatch. Request bytes are borrowed and
  * bounded; images and native results are materialized. Response JSON flows
  * directly to write, with no complete response buffer. Overlap/reentry is BUSY.

@@ -2,14 +2,12 @@
 #ifndef AILO_VISION_RFDETR_INTERNAL_HPP
 #define AILO_VISION_RFDETR_INTERNAL_HPP
 #include "ailo/vision_rfdetr.h"
+#include "ailo_vision_internal.hpp"
 #include <functional>
 #include <string>
 #include <vector>
 namespace ailo {
 namespace vision {
-struct image_limits {
-  size_t encoded, pixels, decoded;
-};
 ailo_status limits(ailo_vision_rfdetr *, image_limits &, ailo_error *);
 ailo_status roboflow_load(ailo_vision_rfdetr *, ailo_error *,
                           const std::function<bool()> &);

@@ -1,5 +1,6 @@
-# Preserve this checksum-verified upstream license verbatim.
+# Preserve checksum-verified upstream licenses verbatim.
 vendor/licenses/gcc-COPYING.RUNTIME whitespace=-blank-at-eof
+vendor/licenses/mnn-half.txt -text whitespace=cr-at-eol
 # Unified patches preserve the space prefix on otherwise empty context lines.
 vendor/llama/patches/*.patch whitespace=-blank-at-eol
 # Upstream tab indentation follows the unified patch's context-space prefix.

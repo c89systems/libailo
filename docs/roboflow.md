@@ -1,4 +1,4 @@
-# Roboflow RF-DETR handler
+# Roboflow vision handler
 
 Roboflow Inference v1 detection/instance-segmentation HTTP profile,
 referencing release [v1.8.5](https://github.com/roboflow/inference/tree/b044636e3b64c63c807a34727ec37f96db523e41)
@@ -8,7 +8,7 @@ referencing release [v1.8.5](https://github.com/roboflow/inference/tree/b044636e
 - Expose an independent C89 `ailo_roboflow_handler_*` receiver and Lua binding,
   using the existing HTTP request/transport callbacks. The application owns
   sockets, TLS, authentication and scheduling. Constructor configuration copies
-  model IDs and borrows explicit RF-DETR contexts; those contexts outlive the
+  model IDs and borrows explicit RF-DETR or YOLO26 contexts; those contexts outlive the
   handler. Lua pins them. No second model implementation or arbitrary model-ID
   download path. API keys in Roboflow requests do not authorize local access or
   change the configured artifact sources.
@@ -19,6 +19,10 @@ referencing release [v1.8.5](https://github.com/roboflow/inference/tree/b044636e
   releases model memory while retaining the context's copied configuration.
   Lua uses `ailo.new_roboflow_handler{models={{model_id="project/1",context=model}}}`
   and the same `handle(request, transport)` callbacks as the OpenAI receiver.
+  C89 can add MNN YOLO26 bindings with
+  `ailo_roboflow_handler_create_with_yolo26`. The same model registry, detection
+  and legacy inference routes serve both engines. YOLO26 bindings are
+  detection-only.
 - Follow upstream defaults and field names: confidence 0.4, maximum 300
   detections, pixel-space center `x/y/width/height`, `confidence`, `class`,
   `class_id`, detection/inference IDs, elapsed seconds and image dimensions.

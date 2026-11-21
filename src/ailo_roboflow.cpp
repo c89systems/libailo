@@ -4,6 +4,7 @@
 #include "ailo_roboflow_internal.hpp"
 #include "ailo_roboflow_routes.hpp"
 #include "ailo_vision_rfdetr_internal.hpp"
+#include "ailo_vision_yolo26_internal.hpp"
 #include <algorithm>
 #include <cstring>
 
@@ -14,7 +15,8 @@ namespace {
 constexpr size_t mib = 1024 * 1024;
 struct model_entry {
   std::string id;
-  ailo_vision_rfdetr *context;
+  ailo_vision_rfdetr *rfdetr{};
+  ailo_vision_yolo26 *yolo26{};
 };
 void check(ailo_status s, const ailo_error &error) {
   if (s != AILO_OK)
@@ -59,9 +61,11 @@ struct ailo_roboflow_handler {
   std::string identity;
   std::mutex mutex;
   std::atomic<uint64_t> epoch{0};
-  explicit ailo_roboflow_handler(const ailo_roboflow_config &c)
+  ailo_roboflow_handler(const ailo_roboflow_config &c,
+                        const ailo_roboflow_yolo26_model *yolo26, size_t count)
       : config(c), identity(rf::uuid()) {
     if ((!c.models && c.model_count) || c.model_count > 4096 ||
+        (!yolo26 && count) || count > 4096 - c.model_count ||
         c.resolver_timeout_ms < 0)
       throw failure(AILO_INVALID_ARGUMENT,
                     "Invalid Roboflow model registry or resolver timeout");
@@ -80,22 +84,27 @@ struct ailo_roboflow_handler {
     if (config.max_target_bytes > 16 * 1024 || config.max_images > 4096)
       throw failure(AILO_INVALID_ARGUMENT,
                     "Excessive Roboflow target or batch limit");
-    for (size_t i = 0; i < c.model_count; ++i) {
-      const auto &m = c.models[i];
-      if (!m.context || !m.model_id || !*m.model_id ||
-          strnlen(m.model_id, 4097) > 4096)
+    const auto bind = [&](const char *model_id, ailo_vision_rfdetr *rfdetr,
+                          ailo_vision_yolo26 *detector) {
+      if ((!rfdetr && !detector) || !model_id || !*model_id ||
+          strnlen(model_id, 4097) > 4096)
         throw failure(AILO_INVALID_ARGUMENT, "Invalid Roboflow model binding");
-      std::string id(m.model_id);
+      std::string id(model_id);
       ailo::client::require_utf8(id.data(), id.size());
       for (const unsigned char ch : id)
         if (ch < 32 || ch == 127 || ch == '?' || ch == '#')
           throw failure(AILO_INVALID_ARGUMENT, "Invalid Roboflow model ID");
       for (const auto &other : models)
-        if (other.id == id || other.context == m.context)
+        if (other.id == id || (rfdetr && other.rfdetr == rfdetr) ||
+            (detector && other.yolo26 == detector))
           throw failure(AILO_INVALID_ARGUMENT,
                         "Duplicate Roboflow model binding");
-      models.push_back({std::move(id), m.context});
-    }
+      models.push_back({std::move(id), rfdetr, detector});
+    };
+    for (size_t i = 0; i < c.model_count; ++i)
+      bind(c.models[i].model_id, c.models[i].context, nullptr);
+    for (size_t i = 0; i < count; ++i)
+      bind(yolo26[i].model_id, nullptr, yolo26[i].context);
     config.models = nullptr; // No borrowed view of the constructor's array.
   }
   model_entry &find(const std::string &id) {
@@ -187,18 +196,35 @@ struct call {
                          owner.config.max_response_bytes);
   }
 };
-rf::value capabilities(model_entry &m) {
-  char *raw = nullptr;
+struct model_state {
+  bool loaded, masks;
+};
+model_state capabilities(model_entry &m) {
   ailo_error error{};
-  check(ailo_vision_rfdetr_capabilities(m.context, &raw, &error), error);
+  if (m.yolo26) {
+    ailo_vision_yolo26_info state{};
+    check(ailo_vision_yolo26_get_info(m.yolo26, &state, &error), error);
+    return {state.loaded != 0, false};
+  }
+  char *raw = nullptr;
+  check(ailo_vision_rfdetr_capabilities(m.rfdetr, &raw, &error), error);
   std::unique_ptr<char, decltype(&ailo_string_free)> json(raw,
                                                           ailo_string_free);
-  return rf::parse(raw, std::strlen(raw), 4 * mib);
+  const auto v = rf::parse(raw, std::strlen(raw), 4 * mib);
+  const auto masks = rf::field(v, "instance_segmentation");
+  return {rf::boolean(*rf::field(v, "loaded")), masks && rf::boolean(*masks)};
 }
-bool loaded(const rf::value &v) { return rf::boolean(*rf::field(v, "loaded")); }
-bool segmentation(const rf::value &v) {
-  const auto p = rf::field(v, "instance_segmentation");
-  return p && rf::boolean(*p);
+void load(model_entry &m, const std::function<bool()> &cancelled) {
+  ailo_error error{};
+  check(m.yolo26 ? ailo::vision::yolo26_load(m.yolo26, &error, &cancelled)
+                 : ailo::vision::roboflow_load(m.rfdetr, &error, cancelled),
+        error);
+}
+void unload(model_entry &m) {
+  ailo_error error{};
+  check(m.yolo26 ? ailo_vision_yolo26_unload(m.yolo26, &error)
+                 : ailo_vision_rfdetr_unload(m.rfdetr, &error),
+        error);
 }
 void registry(call &c) {
   // Snapshot before headers: BUSY or metadata failure must still produce a
@@ -207,8 +233,8 @@ void registry(call &c) {
   for (auto &m : c.owner.models) {
     c.checkpoint();
     const auto v = capabilities(m);
-    if (loaded(v))
-      entries.emplace_back(m.id, segmentation(v));
+    if (v.loaded)
+      entries.emplace_back(m.id, v.masks);
   }
   c.begin(200);
   auto out = c.writer();
@@ -372,9 +398,12 @@ void infer(call &c, rf::inference_request request, bool masks, bool legacy) {
     return c.owner.epoch.load() != c.epoch;
   };
   c.checkpoint();
-  check(ailo::vision::roboflow_load(model.context, &error, cancelled), error);
+  if (masks && model.yolo26)
+    throw rf::rejection(400, AILO_UNSUPPORTED,
+                        "YOLO26 model is configured for object detection");
+  load(model, cancelled);
   c.checkpoint();
-  const bool has_masks = segmentation(capabilities(model));
+  const bool has_masks = capabilities(model).masks;
   if (legacy)
     masks = has_masks;
   if (masks && !has_masks)
@@ -382,7 +411,9 @@ void infer(call &c, rf::inference_request request, bool masks, bool legacy) {
                         "Model has no instance segmentation head");
   request.options.masks = masks;
   ailo::vision::image_limits limits{};
-  check(ailo::vision::limits(model.context, limits, &error), error);
+  check(model.yolo26 ? ailo::vision::limits(model.yolo26, limits, &error)
+                     : ailo::vision::limits(model.rfdetr, limits, &error),
+        error);
   std::vector<decoded_image> images;
   size_t retained = 0;
   for (auto &i : request.images)
@@ -395,15 +426,38 @@ void infer(call &c, rf::inference_request request, bool masks, bool legacy) {
     ailo_vision_image input{image.pixels.data(),    image.pixels.size(),
                             AILO_VISION_IMAGE_RGB8, image.width,
                             image.height,           image.width * 3};
-    ailo_vision_rfdetr_result *raw = nullptr;
     const auto start = rf::clock::now();
-    const auto status = ailo::vision::roboflow_detect(
-        model.context, &input, &request.options, &raw, &error, &request.classes,
-        &cancelled);
+    std::unique_ptr<ailo_vision_yolo26_result,
+                    decltype(&ailo_vision_yolo26_result_free)>
+        yolo(nullptr, ailo_vision_yolo26_result_free);
     std::unique_ptr<ailo_vision_rfdetr_result,
                     decltype(&ailo_vision_rfdetr_result_free)>
-        result(raw, ailo_vision_rfdetr_result_free);
-    check(status, error);
+        rfdetr(nullptr, ailo_vision_rfdetr_result_free);
+    const ailo_vision_detection *detections;
+    size_t count;
+    if (model.yolo26) {
+      // The RF-DETR wire contract applies its class-name filter after top-k.
+      // Preserve that order here. Roboflow's zero cap emits zero predictions.
+      const ailo_vision_yolo26_options options{
+          request.options.max_results ? request.options.score_threshold : 1.f,
+          request.options.max_results, nullptr, 0};
+      ailo_vision_yolo26_result *raw = nullptr;
+      check(ailo::vision::yolo26_detect(model.yolo26, &input, &options, &raw,
+                                        &error, &cancelled),
+            error);
+      yolo.reset(raw);
+      detections = raw->detections;
+      count = raw->count;
+    } else {
+      ailo_vision_rfdetr_result *raw = nullptr;
+      check(ailo::vision::roboflow_detect(model.rfdetr, &input,
+                                          &request.options, &raw, &error,
+                                          &request.classes, &cancelled),
+            error);
+      rfdetr.reset(raw);
+      detections = raw->detections;
+      count = raw->count;
+    }
     c.checkpoint();
     const double seconds =
         image.preprocessing +
@@ -422,14 +476,18 @@ void infer(call &c, rf::inference_request request, bool masks, bool legacy) {
     out.key("image");
     out.object();
     out.key("width");
-    out.number(raw->width);
+    out.number(image.width);
     out.key("height");
-    out.number(raw->height);
+    out.number(image.height);
     out.end_object();
     out.key("predictions");
     out.array();
-    for (size_t j = 0; j < raw->count; ++j) {
-      const auto &d = raw->detections[j];
+    for (size_t j = 0; j < count; ++j) {
+      const auto &d = detections[j];
+      if (model.yolo26 && !request.classes.empty() &&
+          std::find(request.classes.begin(), request.classes.end(),
+                    d.class_name) == request.classes.end())
+        continue;
       prediction(out, d, c, masks, request.rle);
     }
     out.end_array();
@@ -524,7 +582,6 @@ ailo_status dispatch(call &c, const ailo_http_request &request) {
                           "application/json is required");
     return rf::parse(request.body, request.body_size, config.max_body_bytes);
   };
-  ailo_error error{};
   using op = rf::operation;
   switch (route->id) {
   case op::info: {
@@ -555,10 +612,10 @@ ailo_status dispatch(call &c, const ailo_http_request &request) {
     const std::function<bool()> cancelled = [&] {
       return c.owner.epoch.load() != c.epoch;
     };
-    check(route->id == op::add
-              ? ailo::vision::roboflow_load(m.context, &error, cancelled)
-              : ailo_vision_rfdetr_unload(m.context, &error),
-          error);
+    if (route->id == op::add)
+      load(m, cancelled);
+    else
+      unload(m);
     c.checkpoint();
     registry(c);
     break;
@@ -568,7 +625,7 @@ ailo_status dispatch(call &c, const ailo_http_request &request) {
       (void)json_body();
     for (auto &m : c.owner.models) {
       c.checkpoint();
-      check(ailo_vision_rfdetr_unload(m.context, &error), error);
+      unload(m);
     }
     c.checkpoint();
     registry(c);
@@ -643,13 +700,21 @@ AILO_PUBLIC void ailo_roboflow_config_init(ailo_roboflow_config *c) {
 AILO_PUBLIC ailo_status
 ailo_roboflow_handler_create(const ailo_roboflow_config *config,
                              ailo_roboflow_handler **out, ailo_error *error) {
+  return ailo_roboflow_handler_create_with_yolo26(config, nullptr, 0, out,
+                                                  error);
+}
+AILO_PUBLIC ailo_status ailo_roboflow_handler_create_with_yolo26(
+    const ailo_roboflow_config *config,
+    const ailo_roboflow_yolo26_model *models, size_t count,
+    ailo_roboflow_handler **out, ailo_error *error) {
   if (out)
     *out = nullptr;
   return ailo::client::boundary(error, [&] {
     if (!config || !out)
       throw failure(AILO_INVALID_ARGUMENT,
                     "Roboflow configuration/output are required");
-    auto value = std::make_unique<ailo_roboflow_handler>(*config);
+    auto value =
+        std::make_unique<ailo_roboflow_handler>(*config, models, count);
     *out = value.release();
   });
 }
