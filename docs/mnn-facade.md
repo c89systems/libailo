@@ -13,9 +13,8 @@ owner's lifetime. Shared-handle adoption transfers ownership on success and
 clears the source pointer. Unregister callbacks before freeing the closure
 or its user state. Raw native APIs preserve upstream preconditions.
 
-MNN 3.6.2 declares six Matrix methods without delivering definitions in the
-core archive. `I`, `InvalidMatrix`, `dump`, `getMaxScale`, `getMinScale` and
-`getMinMaxScales` return `AILO_UNSUPPORTED`. Vulkan shared-context operations
-return the same status when the Vulkan backend is absent. The compiler
-[inventory](mnn-upstream-api.json), generator and shared export allowlist
-are verified by CTest.
+Six Matrix declarations are inventory-only because MNN 3.6.2 omits their
+definitions. They are `I`, `InvalidMatrix`, `dump`, `getMaxScale`,
+`getMinScale` and `getMinMaxScales`. Vulkan shared-context operations return
+`AILO_UNSUPPORTED` in CPU-only builds. CTest verifies the compiler
+[inventory](mnn-upstream-api.json), generator and shared export allowlist.

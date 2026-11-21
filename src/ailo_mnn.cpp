@@ -334,32 +334,6 @@ AILO_MNN_PUBLIC ailo_status ailo_mnn_cv_matrix_concat(
   });
 }
 
-AILO_MNN_PUBLIC ailo_status ailo_mnn_cv_matrix_i(const ailo_mnn_cv_matrix **out,
-                                                 ailo_error *error) {
-  if (out)
-    *out = {};
-  return ailo::client::boundary(error, [&] {
-    require(out, "An output is required");
-    require(
-        false,
-        "MNN 3.6.2 declares this Matrix operation without an implementation",
-        AILO_UNSUPPORTED);
-  });
-}
-
-AILO_MNN_PUBLIC ailo_status ailo_mnn_cv_matrix_invalid_matrix(
-    const ailo_mnn_cv_matrix **out, ailo_error *error) {
-  if (out)
-    *out = {};
-  return ailo::client::boundary(error, [&] {
-    require(out, "An output is required");
-    require(
-        false,
-        "MNN 3.6.2 declares this Matrix operation without an implementation",
-        AILO_UNSUPPORTED);
-  });
-}
-
 AILO_MNN_PUBLIC ailo_status ailo_mnn_cv_matrix_make_all(
     float scale_x, float skew_x, float trans_x, float skew_y, float scale_y,
     float trans_y, float pers0, float pers1, float pers2,
@@ -485,17 +459,6 @@ AILO_MNN_PUBLIC ailo_status ailo_mnn_cv_matrix_dirty_matrix_type_cache(
   });
 }
 
-AILO_MNN_PUBLIC ailo_status
-ailo_mnn_cv_matrix_dump(const ailo_mnn_cv_matrix *self, ailo_error *error) {
-  return ailo::client::boundary(error, [&] {
-    (void)self;
-    require(
-        false,
-        "MNN 3.6.2 declares this Matrix operation without an implementation",
-        AILO_UNSUPPORTED);
-  });
-}
-
 AILO_MNN_PUBLIC ailo_status ailo_mnn_cv_matrix_get(
     const ailo_mnn_cv_matrix *self, int index, float *out, ailo_error *error) {
   if (out)
@@ -515,50 +478,6 @@ AILO_MNN_PUBLIC ailo_status ailo_mnn_cv_matrix_get9(
     require(self, "self is required");
     reinterpret_cast<const MNN::CV::Matrix *>(self)->get9(
         reinterpret_cast<float *>(buffer));
-  });
-}
-
-AILO_MNN_PUBLIC ailo_status ailo_mnn_cv_matrix_get_max_scale(
-    const ailo_mnn_cv_matrix *self, float *out, ailo_error *error) {
-  if (out)
-    *out = {};
-  return ailo::client::boundary(error, [&] {
-    require(out, "An output is required");
-    (void)self;
-    require(
-        false,
-        "MNN 3.6.2 declares this Matrix operation without an implementation",
-        AILO_UNSUPPORTED);
-  });
-}
-
-AILO_MNN_PUBLIC ailo_status ailo_mnn_cv_matrix_get_min_max_scales(
-    const ailo_mnn_cv_matrix *self, float *scale_factors, ailo_bool *out,
-    ailo_error *error) {
-  if (out)
-    *out = {};
-  return ailo::client::boundary(error, [&] {
-    require(out, "An output is required");
-    (void)self;
-    (void)scale_factors;
-    require(
-        false,
-        "MNN 3.6.2 declares this Matrix operation without an implementation",
-        AILO_UNSUPPORTED);
-  });
-}
-
-AILO_MNN_PUBLIC ailo_status ailo_mnn_cv_matrix_get_min_scale(
-    const ailo_mnn_cv_matrix *self, float *out, ailo_error *error) {
-  if (out)
-    *out = {};
-  return ailo::client::boundary(error, [&] {
-    require(out, "An output is required");
-    (void)self;
-    require(
-        false,
-        "MNN 3.6.2 declares this Matrix operation without an implementation",
-        AILO_UNSUPPORTED);
   });
 }
 

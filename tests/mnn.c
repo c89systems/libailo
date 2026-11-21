@@ -261,9 +261,6 @@ static int records(void) {
   OK(ailo_mnn_cv_point_f_x_get(second, &measure, NULL));
   EXPECT(measure == 12.f);
   OK(ailo_mnn_cv_point_array_free(points, NULL));
-  EXPECT(ailo_mnn_cv_matrix_get_max_scale(matrix, &measure, NULL) ==
-         AILO_UNSUPPORTED);
-  EXPECT(measure == 0.f);
   OK(ailo_mnn_cv_matrix_free(matrix, NULL));
   OK(ailo_mnn_express_scope_new(&scope, NULL));
   EXPECT(ailo_mnn_express_scope_exit_scope(scope, NULL) == AILO_OUT_OF_RANGE);

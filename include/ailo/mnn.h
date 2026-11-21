@@ -593,10 +593,6 @@ ailo_status ailo_mnn_cv_matrix_concat(const ailo_mnn_cv_matrix *a,
                                       const ailo_mnn_cv_matrix *b,
                                       ailo_mnn_cv_matrix **out,
                                       ailo_error *error);
-ailo_status ailo_mnn_cv_matrix_i(const ailo_mnn_cv_matrix **out,
-                                 ailo_error *error);
-ailo_status ailo_mnn_cv_matrix_invalid_matrix(const ailo_mnn_cv_matrix **out,
-                                              ailo_error *error);
 ailo_status ailo_mnn_cv_matrix_make_all(float scale_x, float skew_x,
                                         float trans_x, float skew_y,
                                         float scale_y, float trans_y,
@@ -628,20 +624,10 @@ ailo_status ailo_mnn_cv_matrix_cheap_equal_to(const ailo_mnn_cv_matrix *self,
                                               ailo_error *error);
 ailo_status ailo_mnn_cv_matrix_dirty_matrix_type_cache(ailo_mnn_cv_matrix *self,
                                                        ailo_error *error);
-ailo_status ailo_mnn_cv_matrix_dump(const ailo_mnn_cv_matrix *self,
-                                    ailo_error *error);
 ailo_status ailo_mnn_cv_matrix_get(const ailo_mnn_cv_matrix *self, int index,
                                    float *out, ailo_error *error);
 ailo_status ailo_mnn_cv_matrix_get9(const ailo_mnn_cv_matrix *self,
                                     float *buffer, ailo_error *error);
-ailo_status ailo_mnn_cv_matrix_get_max_scale(const ailo_mnn_cv_matrix *self,
-                                             float *out, ailo_error *error);
-ailo_status
-ailo_mnn_cv_matrix_get_min_max_scales(const ailo_mnn_cv_matrix *self,
-                                      float *scale_factors, ailo_bool *out,
-                                      ailo_error *error);
-ailo_status ailo_mnn_cv_matrix_get_min_scale(const ailo_mnn_cv_matrix *self,
-                                             float *out, ailo_error *error);
 ailo_status ailo_mnn_cv_matrix_get_persp_x(const ailo_mnn_cv_matrix *self,
                                            float *out, ailo_error *error);
 ailo_status ailo_mnn_cv_matrix_get_persp_y(const ailo_mnn_cv_matrix *self,

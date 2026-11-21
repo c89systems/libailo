@@ -29,9 +29,18 @@ SCALARS = {
 }
 C_RESERVED = set('auto break case char const continue default do double else enum extern float for goto int long register return short signed sizeof static struct switch typedef union unsigned void volatile while'.split())
 PREAMBLE = '/* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */\n'
-# Declared in the installed header but absent from the pinned MNN archive.
-MISSING_MATRIX = {'3.6.2': {'I', 'InvalidMatrix', 'dump', 'getMaxScale',
-                           'getMinScale', 'getMinMaxScales'}}
+# Keep declarations without native definitions in the inventory. Recheck
+# availability when changing the MNN pin.
+UNIMPLEMENTED = {
+    '3.6.2': {
+        'MNN::CV::Matrix::I',
+        'MNN::CV::Matrix::InvalidMatrix',
+        'MNN::CV::Matrix::dump',
+        'MNN::CV::Matrix::getMaxScale',
+        'MNN::CV::Matrix::getMinScale',
+        'MNN::CV::Matrix::getMinMaxScales',
+    },
+}
 
 
 def words(name):
@@ -315,9 +324,6 @@ class Generator:
                 value = returns.publish(value)
         result = returns.ctype(False) if returns else None
         statement = ('*out = ' if returns else '') + value + ';'
-        if scope == 'MNN::CV::Matrix' and member in MISSING_MATRIX.get(self.version, ()):
-            checks = [f'(void){parameter};\n' for _, parameter in params]
-            statement = 'require(false, "MNN 3.6.2 declares this Matrix operation without an implementation", AILO_UNSUPPORTED);'
         self.emit(name, params, result, ''.join(checks) + statement)
 
     def public_name(self, entry):
@@ -338,6 +344,12 @@ class Generator:
         entries = [e for e in self.entries if e['kind'] in callables and
                    not e.get('explicitlyDeleted') and
                    (not e.get('access') or e.get('virtual'))]
+        unimplemented = UNIMPLEMENTED.get(self.version, set())
+        missing = unimplemented - {e['name'] for e in entries}
+        if missing:
+            raise ValueError('Unimplemented MNN declarations missing from inventory: ' +
+                             ', '.join(sorted(missing)))
+        entries = [e for e in entries if e['name'] not in unimplemented]
         names = Counter(self.public_name(e) for e in entries)
         equivalent = []
         extensions = {
@@ -828,6 +840,9 @@ def main():
     if options.report or generator.gaps:
         for gap in generator.gaps:
             print(f'{gap["native"]} {gap["type"]}: {gap["reason"]}')
+    if options.report:
+        for native in sorted(UNIMPLEMENTED.get(generator.version, ())):
+            print(f'{native}: upstream declaration without an implementation')
     print(f'{len(generator.coverage)} bindings, {len(generator.gaps)} callable gaps')
     if generator.gaps and (options.write or options.check):
         raise SystemExit('MNN callable coverage is incomplete')
