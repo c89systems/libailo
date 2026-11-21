@@ -84,7 +84,8 @@ install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/ailo" DESTINATION include
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/include/ailo/version.h" DESTINATION include/ailo COMPONENT ailo)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${CMAKE_CURRENT_SOURCE_DIR}/README.md" "${CMAKE_CURRENT_SOURCE_DIR}/TODO.md" DESTINATION share/doc/ailo COMPONENT ailo)
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/docs/" DESTINATION share/doc/ailo/docs COMPONENT ailo FILES_MATCHING PATTERN "*.md")
-install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/docs/roboflow.openapi.json" DESTINATION share/doc/ailo/docs COMPONENT ailo)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/docs/roboflow.openapi.json"
+  "${CMAKE_CURRENT_SOURCE_DIR}/docs/mnn-upstream-api.json" DESTINATION share/doc/ailo/docs COMPONENT ailo)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/examples/scalars.c" "${CMAKE_CURRENT_SOURCE_DIR}/examples/model_cache.c" "${CMAKE_CURRENT_SOURCE_DIR}/examples/infer.c" DESTINATION share/doc/ailo/examples COMPONENT ailo)
 install(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/llama/source/LICENSE" DESTINATION share/ailo/licenses RENAME llama.txt COMPONENT ailo)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/NOTICES" DESTINATION share/ailo/licenses COMPONENT ailo)

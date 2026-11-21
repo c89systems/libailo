@@ -445,6 +445,17 @@ tests/fixtures/rfdetr.json
 tests/fixtures/yolo26.json
 tests/yolo26_reference.py
 tests/vision_yolo26.cpp
+cmake/ailo-mnn.exports
+docs/mnn-upstream-api.json
+include/ailo/mnn.h
+include/ailo/mnn_extension.h
+scripts/generate_mnn.py
+scripts/mnn_inventory.py
+src/ailo_mnn.cpp
+src/ailo_mnn_extension.cpp
+tests/mnn.c
+tests/mnn_worker.cpp
+docs/mnn-facade.md
 tests/rfdetr_vulkan.cpp
 lua/tests/vision_rfdetr_inference.lua
 tests/vision_rfdetr_lifecycle.cpp

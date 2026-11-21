@@ -18,6 +18,7 @@ if "$development"; then
 else
   version=$("$root/scripts/release_version.sh" --require-release)
   python3 "$root/scripts/generate_native.py" --check --require-complete
+  python3 "$root/scripts/generate_mnn.py" --check
   output=${output:-"$root/dist/libailo-$version.tar.gz"}
 fi
 output=$(realpath -m -- "$output")

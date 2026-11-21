@@ -1,5 +1,6 @@
 #include "ailo/base.h"
 #include "ailo/client.h"
+#include "ailo/mnn.h"
 #include "ailo/model.h"
 #include "ailo/native.h"
 #include "ailo/roboflow.h"
@@ -141,6 +142,9 @@ int main(int argc, char **argv) {
   if (argc != 2)
     return 2;
   if (vision_contract(argv[1]))
+    return 1;
+  if (ailo_mnn_get_version(&native_version, &error) != AILO_OK ||
+      !native_version || strcmp(native_version, AILO_MNN_VERSION) != 0)
     return 1;
   if (strcmp(AILO_VERSION, EXPECTED_VERSION) != 0 || AILO_ABI_VERSION != 0)
     return 1;
