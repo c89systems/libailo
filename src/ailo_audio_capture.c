@@ -5,6 +5,7 @@
 #include "ailo_error_internal.h"
 
 #include <errno.h>
+#include <math.h>
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
 #include <stdlib.h>
@@ -204,7 +205,21 @@ ailo_status ailo_audio_capture_read(ailo_audio_capture *capture, float *out,
     *frames = count;
   }
   pw_thread_loop_unlock(capture->loop);
-  return failure ? ailo_error_set(error, AILO_IO_FAILED, failure) : AILO_OK;
+  if (failure)
+    return ailo_error_set(error, AILO_IO_FAILED, failure);
+
+  /* Graph gain and resampling can overshoot full scale in PipeWire's F32
+   * stream. Condition the copy outside the capture loop lock. */
+  for (size_t i = 0; i < *frames; ++i) {
+    const float sample = out[i];
+    if (!isfinite(sample))
+      out[i] = 0.0f;
+    else if (sample > 1.0f)
+      out[i] = 1.0f;
+    else if (sample < -1.0f)
+      out[i] = -1.0f;
+  }
+  return AILO_OK;
 }
 
 void ailo_audio_capture_close(ailo_audio_capture *capture) {

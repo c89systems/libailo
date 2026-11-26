@@ -13,9 +13,11 @@ typedef struct ailo_audio_capture ailo_audio_capture;
 /** Connects to the current PipeWire session's default input. The session
  * must allow microphone access. Capture runs until close. */
 ailo_status ailo_audio_capture_open(ailo_audio_capture **, ailo_error *);
-/** Reads mono normalized float PCM at AILO_SPEECH_SAMPLE_RATE. Timeout is in
- * milliseconds. Zero polls. A timeout returns OK with zero frames. An
- * overrun or disconnect returns IO_FAILED. One caller may read at a time. */
+/** Reads mono float PCM at AILO_SPEECH_SAMPLE_RATE. Captured peaks are
+ * clamped to [-1, 1] and non-finite samples are replaced with silence.
+ * Timeout is in milliseconds. Zero polls. A timeout returns OK with zero
+ * frames. An overrun or disconnect returns IO_FAILED. One caller may read
+ * at a time. */
 ailo_status ailo_audio_capture_read(ailo_audio_capture *, float *,
                                     size_t capacity, size_t *frames,
                                     unsigned int timeout_ms, ailo_error *);

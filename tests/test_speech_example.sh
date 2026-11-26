@@ -58,16 +58,17 @@ if ! "$ready"; then
   cat "$work/listener.log" "$work/manager.log" "$work/loopback.log" >&2
   exit 1
 fi
-timeout 20 pw-play --target ailo-fixture-sink "$wav"
+# Overdrive the float stream so capture must handle peaks above full scale.
+timeout 20 pw-play --volume=4.0 --target ailo-fixture-sink "$wav"
 for ((i=0; i<40; ++i)); do
-  if grep -qi 'your country' "$work/transcript"; then
+  if grep -qi 'what you can do for your country' "$work/transcript"; then
     break
   fi
   kill -0 "$listener" || { cat "$work/listener.log" >&2; exit 1; }
   sleep 0.1
 done
-grep -qi 'your country' "$work/transcript"
 kill -INT "$listener"
 wait "$listener" || { cat "$work/listener.log" >&2; exit 1; }
 listener=
 cat "$work/transcript"
+grep -qi 'what you can do for your country' "$work/transcript"

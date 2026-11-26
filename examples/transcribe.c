@@ -56,7 +56,8 @@ int main(int argc, char **argv) {
   while (status == AILO_OK && !stopping) {
     status = ailo_audio_capture_read(capture, pcm, sizeof(pcm) / sizeof(pcm[0]),
                                      &frames, 50, &error);
-    if (status == AILO_OK && !stopping && frames)
+    /* Flush audio already read if SIGINT arrived during the read. */
+    if (status == AILO_OK && frames)
       status = ailo_speech_stream_push(stream, pcm, frames, &error);
   }
   ailo_audio_capture_close(capture);

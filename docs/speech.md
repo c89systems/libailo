@@ -16,9 +16,12 @@ and its capture modules are bundled, and the desktop session supplies the
 socket and routing policy.
 
 With examples enabled, run `ailo_transcribe_example MODEL.gguf [--vulkan]`
-from the build directory. It prints English transcript text to stdout and
-releases the capture stream and recognizer on Ctrl+C. The SDK includes the
-example source.
+from the build directory. It prints English transcript text to stdout.
+Ctrl+C stops capture and flushes pending speech before exiting. The SDK
+includes the example source.
+
+Parakeet Realtime 120M provides lower-latency English text without punctuation
+or capitalization. [Download the GGUF](https://huggingface.co/mudler/parakeet-cpp-gguf#realtime_eou_120m-v1).
 
 For trained CTest runs, set `AILO_SPEECH_TEST_MODEL` and
 `AILO_SPEECH_TEST_PCM` (the JFK clip as raw float PCM). Setting
