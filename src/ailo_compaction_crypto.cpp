@@ -200,7 +200,7 @@ compaction_payload::~compaction_payload() {
 compaction_state::compaction_state(const ailo_compactor_config &config)
     : ephemeral(!config.current_key.bytes),
       max_item_bytes(config.max_item_bytes), ttl_seconds(config.ttl_seconds) {
-  if (max_item_bytes < 256 || max_item_bytes > 4 * 1024 * 1024 ||
+  if (max_item_bytes < 256 || max_item_bytes > compaction_item_max_bytes ||
       config.old_key_count > 8 || (!config.old_keys && config.old_key_count))
     invalid("Invalid compaction envelope or key-ring bounds");
   namespace_id = cache_partition(config.namespace_id);

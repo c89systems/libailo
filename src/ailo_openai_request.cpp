@@ -1,4 +1,5 @@
 #include "ailo_bounded_json_internal.hpp"
+#include "ailo_compaction_internal.hpp"
 #include "ailo_media_internal.hpp"
 #include "ailo_openai_request_internal.hpp"
 #include "ailo_sampling_internal.hpp"
@@ -1140,7 +1141,7 @@ class decoder {
       text_limit(m.call_id, 256);
       text_limit(m.name, 64);
       text_limit(m.arguments, 4 * 1024 * 1024);
-      text_limit(m.encrypted, 4 * 1024 * 1024);
+      text_limit(m.encrypted, compaction_item_max_encoded_bytes);
       ailo_item value{};
       if (!m.id.empty())
         value.id = m.id.c_str();

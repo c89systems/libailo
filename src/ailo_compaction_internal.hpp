@@ -9,6 +9,11 @@
 
 namespace ailo {
 namespace client {
+constexpr size_t compaction_item_max_bytes = 4 * 1024 * 1024;
+// Unpadded base64url encodes the configured binary envelope, including its
+// header, into a larger JSON string.
+constexpr size_t compaction_item_max_encoded_bytes =
+    (compaction_item_max_bytes * 4 + 2) / 3;
 using compaction_digest = std::array<unsigned char, 32>;
 struct compaction_secret {
   std::string id;

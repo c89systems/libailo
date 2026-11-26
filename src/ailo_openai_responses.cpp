@@ -887,7 +887,6 @@ public:
     compaction_task task{};
     task.instructions =
         request.instructions.empty() ? nullptr : request.instructions.c_str();
-    task.usage = &info.run.usage;
     task.begin = [&] { compact_begin(); };
     task.progress = [&] { compact_progress(); };
     std::unique_ptr<ailo_continuation, decltype(&ailo_continuation_destroy)>
@@ -902,8 +901,6 @@ public:
     items[active_control].window = std::move(snapshot);
     info.run.actual_backend = self.actual;
     info.run.finish_reason = AILO_FINISH_STOP;
-    info.run.usage.prompt_tokens = compact.summary_prompt_tokens;
-    info.run.usage.completion_tokens = compact.summary_completion_tokens;
     info.run.usage.compaction_prompt_tokens = compact.summary_prompt_tokens;
     info.run.usage.compaction_completion_tokens =
         compact.summary_completion_tokens;

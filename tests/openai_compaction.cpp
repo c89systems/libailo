@@ -476,6 +476,22 @@ void triggered_cases(const std::string &path, ailo_openai_config profile,
   CHECK(info.run.usage.compaction_passes == 1 && seen.control_at == 0 &&
         seen.first_delta == SIZE_MAX && !info.stored);
   const auto result = terminal(seen.bytes);
+  const auto &usage = info.run.usage;
+  unsigned long input_tokens = 0, output_tokens = 0;
+  CHECK(ailo_u64_to_ulong(usage.compaction_prompt_tokens, &input_tokens,
+                          &error) == AILO_OK &&
+        input_tokens > 0);
+  CHECK(ailo_u64_to_ulong(usage.compaction_completion_tokens, &output_tokens,
+                          &error) == AILO_OK &&
+        output_tokens > 0);
+  CHECK(usage.prompt_tokens.hi == 0 && usage.prompt_tokens.lo == 0 &&
+        usage.completion_tokens.hi == 0 && usage.completion_tokens.lo == 0);
+  CHECK(
+      result.find(
+          "\"usage\":{\"input_tokens\":" + std::to_string(input_tokens) +
+          ",\"output_tokens\":" + std::to_string(output_tokens) +
+          ",\"total_tokens\":" + std::to_string(input_tokens + output_tokens) +
+          ",") != std::string::npos);
   openai_request compacted(openai_protocol::responses, result.data(),
                            result.size(), "local-model", "output");
   CHECK(compacted.items.size() == 1 &&
@@ -541,6 +557,31 @@ void triggered_cases(const std::string &path, ailo_openai_config profile,
         seen.bytes.find("event: response.failed") != std::string::npos &&
         seen.bytes.find("event: response.completed") == std::string::npos);
 }
+void large_reasoning_replay(const std::string &path,
+                            const ailo_openai_config &profile,
+                            const std::string &key) {
+  auto owner = keys(key, 0, 4 * 1024 * 1024);
+  auto receiver = create(path, profile, owner.get());
+  auto &state = *static_cast<ailo::client::state *>(receiver->state);
+  const std::string history(3200000, 'x');
+  const auto encrypted = api_seal_reasoning(state, "rs_large", history);
+  CHECK(encrypted.size() > 4 * 1024 * 1024);
+  ailo_item item{};
+  item.kind = AILO_ITEM_REASONING;
+  item.role = AILO_ROLE_ASSISTANT;
+  item.id = "rs_large";
+  item.encrypted_content = encrypted.c_str();
+  const auto body = request({item}, nullptr);
+  openai_request replay(openai_protocol::responses, body.data(), body.size(),
+                        "local-model");
+  api_expand_reasoning(state, replay);
+  CHECK(replay.items.size() == 2 &&
+        replay.items[0].kind == AILO_ITEM_REASONING &&
+        replay.items[0].content_count == 1 &&
+        replay.items[0].content[0].size == history.size() &&
+        std::memcmp(replay.items[0].content[0].data, history.data(),
+                    history.size()) == 0);
+}
 int main(int argc, char **argv) {
   try {
     CHECK(argc == 2);
@@ -554,6 +595,7 @@ int main(int argc, char **argv) {
     const std::string key(32, 'k');
     auto owner = keys(key);
     triggered_cases(path, profile, owner.get());
+    large_reasoning_replay(path, profile, key);
     auto client = create(path, profile, owner.get());
     owner.reset();
     history input;
