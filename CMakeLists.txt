@@ -257,6 +257,8 @@ endif()
 include(cmake/AiloInstall.cmake)
 if(AILO_BUILD_TESTS)
   set(AILO_SPEECH_TEST_MODEL "" CACHE FILEPATH "Optional streaming Nemotron GGUF for speech qualification")
+  set(AILO_SPEECH_TEST_EOU_MODEL "" CACHE FILEPATH "Optional Parakeet Realtime 120M GGUF for endpoint tests")
+  set(AILO_SPEECH_TEST_PUNCTUATION "" CACHE PATH "Optional directory containing punctuation.mnn and vocab.gguf")
   set(AILO_SPEECH_TEST_PCM "" CACHE FILEPATH "Optional JFK clip as 16 kHz mono native-endian float PCM")
   set(AILO_SPEECH_TEST_WAV "" CACHE FILEPATH "Optional JFK WAV for isolated PipeWire example test")
   set(speech_backends cpu)
@@ -270,6 +272,17 @@ if(AILO_BUILD_TESTS)
           $<TARGET_FILE:ailo_transcribe_example> "${AILO_SPEECH_TEST_MODEL}"
           "${AILO_SPEECH_TEST_WAV}" "${CMAKE_CURRENT_BINARY_DIR}" "${backend}")
       set_tests_properties(speech-live-example-${backend}
+        PROPERTIES TIMEOUT 65 LABELS "speech;trained" RUN_SERIAL true)
+    endforeach()
+  endif()
+  if(AILO_BUILD_EXAMPLES AND NOT CMAKE_CROSSCOMPILING AND AILO_SPEECH_TEST_EOU_MODEL AND AILO_SPEECH_TEST_WAV AND AILO_SPEECH_TEST_PUNCTUATION)
+    foreach(backend IN LISTS speech_backends)
+      add_test(NAME speech-live-punctuation-${backend}
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_speech_example.sh"
+          $<TARGET_FILE:ailo_transcribe_example> "${AILO_SPEECH_TEST_EOU_MODEL}"
+          "${AILO_SPEECH_TEST_WAV}" "${CMAKE_CURRENT_BINARY_DIR}" "${backend}"
+          "${AILO_SPEECH_TEST_PUNCTUATION}")
+      set_tests_properties(speech-live-punctuation-${backend}
         PROPERTIES TIMEOUT 65 LABELS "speech;trained" RUN_SERIAL true)
     endforeach()
   endif()
@@ -292,6 +305,21 @@ if(AILO_BUILD_TESTS)
           set_tests_properties(speech-trained-${linkage}-${backend}
             PROPERTIES TIMEOUT 120 LABELS "speech;trained" RUN_SERIAL true)
         endforeach()
+      endif()
+      if(AILO_SPEECH_TEST_EOU_MODEL AND AILO_SPEECH_TEST_PCM)
+        foreach(backend IN LISTS speech_backends)
+          add_test(NAME speech-events-${linkage}-${backend} COMMAND ailo_speech_${linkage}_test
+            "${AILO_SPEECH_TEST_EOU_MODEL}" "${AILO_SPEECH_TEST_PCM}" "${backend}" events)
+          set_tests_properties(speech-events-${linkage}-${backend}
+            PROPERTIES TIMEOUT 120 LABELS "speech;trained" RUN_SERIAL true)
+        endforeach()
+      endif()
+      if(AILO_SPEECH_TEST_PUNCTUATION)
+        add_test(NAME speech-punctuation-${linkage} COMMAND ailo_speech_${linkage}_test
+          "${AILO_SPEECH_TEST_PUNCTUATION}/punctuation.mnn"
+          "${AILO_SPEECH_TEST_PUNCTUATION}/vocab.gguf" cpu punctuation)
+        set_tests_properties(speech-punctuation-${linkage}
+          PROPERTIES TIMEOUT 60 LABELS "speech;trained" RUN_SERIAL true)
       endif()
       add_executable(ailo_mnn_${linkage}_test tests/mnn.c tests/mnn_worker.cpp)
       target_link_libraries(ailo_mnn_${linkage}_test PRIVATE ailo_${linkage} Threads::Threads)

@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "ailo/speech.h"
 #include "ailo/audio_capture.h"
+#include <ctype.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,11 +32,35 @@ static int collect(void *user, const void *text, size_t count) {
   return output->accept;
 }
 
+struct speech_events {
+  size_t interims, finals;
+  char final_text[2048];
+};
+
+static int collect_event(void *user, ailo_speech_event event, const char *text,
+                         size_t count) {
+  struct speech_events *output = user;
+  CHECK(count > 0 && count < sizeof(output->final_text));
+  CHECK(text[0] != ' ');
+  if (event == AILO_SPEECH_INTERIM)
+    ++output->interims;
+  else {
+    CHECK(event == AILO_SPEECH_FINAL);
+    CHECK(output->interims > 0);
+    ++output->finals;
+    memcpy(output->final_text, text, count);
+    output->final_text[count] = '\0';
+    CHECK(strstr(output->final_text, "<EOU>") == NULL);
+  }
+  return 1;
+}
+
 static void arguments(void) {
   ailo_speech_model_config config = {0};
   ailo_speech_model *model = NULL;
   ailo_speech_stream *stream = NULL;
   ailo_audio_capture *capture = NULL;
+  ailo_speech_punctuation *punctuation = NULL;
   ailo_error error;
   float sample = 0;
   size_t frames = 99;
@@ -47,6 +72,16 @@ static void arguments(void) {
   CHECK(ailo_speech_model_backend(NULL) == AILO_BACKEND_AUTO);
   CHECK(ailo_speech_stream_open(NULL, "en-US", collect, NULL, &stream,
                                 &error) == AILO_INVALID_ARGUMENT);
+  CHECK(stream == NULL);
+  CHECK(ailo_speech_punctuation_open(NULL, NULL, &punctuation, &error) ==
+        AILO_INVALID_ARGUMENT);
+  CHECK(punctuation == NULL);
+  CHECK(ailo_speech_punctuation_apply(NULL, "test", 4, collect, NULL, &error) ==
+        AILO_INVALID_ARGUMENT);
+  ailo_speech_punctuation_close(NULL);
+  CHECK(ailo_speech_stream_open_events(NULL, "en-US", collect_event, NULL,
+                                       &stream,
+                                       &error) == AILO_INVALID_ARGUMENT);
   CHECK(stream == NULL);
   CHECK(ailo_speech_stream_push(NULL, NULL, 0, &error) ==
         AILO_INVALID_ARGUMENT);
@@ -110,6 +145,9 @@ static void trained(const char *path, const char *pcm,
   CHECK(ailo_speech_stream_open(model, "bad-locale", collect, &first, &a,
                                 &error) == AILO_INVALID_ARGUMENT);
   CHECK(a == NULL);
+  CHECK(ailo_speech_stream_open_events(model, "en-US", collect_event, NULL, &a,
+                                       &error) == AILO_UNSUPPORTED);
+  CHECK(a == NULL);
   CHECK(ailo_speech_stream_open(model, "en-US", collect, &first, &a, &error) ==
         AILO_OK);
   CHECK(ailo_speech_stream_open(model, "en-US", collect, &second, &b, &error) ==
@@ -131,27 +169,139 @@ static void trained(const char *path, const char *pcm,
   puts(first.text);
 }
 
+static void trained_events(const char *path, const char *pcm_path,
+                           ailo_backend_policy backend) {
+  ailo_speech_model_config config = {0};
+  struct speech_events events = {0};
+  ailo_speech_model *model;
+  ailo_speech_stream *stream;
+  ailo_error error;
+  float pcm[320];
+  const float silence[320] = {0};
+  FILE *source = fopen(pcm_path, "rb");
+  size_t count, utterance, quiet;
+  CHECK(source != NULL);
+  config.local_path = path;
+  config.backend = backend;
+  CHECK(ailo_speech_model_open(&config, &model, &error) == AILO_OK);
+  CHECK(ailo_speech_stream_open_events(model, "en-US", collect_event, &events,
+                                       &stream, &error) == AILO_OK);
+  for (utterance = 1; utterance <= 2; ++utterance) {
+    rewind(source);
+    while ((count = fread(pcm, sizeof(float), 320, source)) > 0)
+      CHECK(ailo_speech_stream_push(stream, pcm, count, &error) == AILO_OK);
+    CHECK(!ferror(source));
+    for (quiet = 0; quiet < 100; ++quiet)
+      CHECK(ailo_speech_stream_push(stream, silence, 320, &error) == AILO_OK);
+    CHECK(events.finals == utterance);
+    CHECK(strstr(events.final_text, "what you can do for your country") !=
+          NULL);
+  }
+  CHECK(ailo_speech_stream_finish(stream, &error) == AILO_OK);
+  CHECK(events.finals == 2);
+  ailo_speech_stream_close(stream);
+
+  CHECK(ailo_speech_stream_open_events(model, "en-US", collect_event, &events,
+                                       &stream, &error) == AILO_OK);
+  ailo_speech_model_close(model);
+  rewind(source);
+  for (quiet = 0; quiet < 140; ++quiet) {
+    count = fread(pcm, sizeof(float), 320, source);
+    CHECK(count == 320);
+    CHECK(ailo_speech_stream_push(stream, pcm, count, &error) == AILO_OK);
+  }
+  CHECK(events.finals == 2);
+  CHECK(ailo_speech_stream_finish(stream, &error) == AILO_OK);
+  CHECK(events.finals == 3 && strstr(events.final_text, "americans"));
+  ailo_speech_stream_close(stream);
+  fclose(source);
+}
+
+static void trained_punctuation(const char *path, const char *vocab) {
+  static const char speech[] =
+      "and so my fellow americans ask not what your country can do for you "
+      "ask what you can do for your country";
+  static const char expected[] =
+      "And so, my fellow Americans, ask not what your country can do for you. "
+      "Ask what you can do for your country.";
+  static const char question[] = "yes i checked the logs did you restart the "
+                                 "service if not we can do it now";
+  ailo_speech_punctuation *model;
+  ailo_error error;
+  struct transcript out = {{0}, 0, 1};
+  char long_text[1680];
+  size_t next, at;
+  int i;
+  ailo_status status =
+      ailo_speech_punctuation_open(path, vocab, &model, &error);
+  if (status != AILO_OK)
+    fprintf(stderr, "punctuation: %s\n", error.message);
+  CHECK(status == AILO_OK);
+  for (i = 0; i < 2; ++i) {
+    out.used = 0;
+    status = ailo_speech_punctuation_apply(model, speech, sizeof(speech) - 1,
+                                           collect, &out, &error);
+    if (status != AILO_OK || strcmp(out.text, expected) != 0)
+      fprintf(stderr, "punctuation: %s [%s]\n", error.message, out.text);
+    CHECK(status == AILO_OK && strcmp(out.text, expected) == 0);
+  }
+  out.used = 0;
+  CHECK(ailo_speech_punctuation_apply(model, question, sizeof(question) - 1,
+                                      collect, &out, &error) == AILO_OK);
+  CHECK(strcmp(out.text,
+               "Yes, I checked the logs. Did you restart the service? If not, "
+               "we can do it now.") == 0);
+  for (at = 0; at < sizeof(long_text); at += 12)
+    memcpy(long_text + at, "hello world ", 12);
+  out.used = 0;
+  CHECK(ailo_speech_punctuation_apply(model, long_text, sizeof(long_text),
+                                      collect, &out, &error) == AILO_OK);
+  for (at = 0, next = 0; at < out.used; ++at)
+    if (strchr(".,?-:", out.text[at]) == NULL) {
+      CHECK(next < sizeof(long_text));
+      CHECK(tolower((unsigned char)out.text[at]) == long_text[next++]);
+    }
+  CHECK(next == sizeof(long_text));
+  out.used = 0;
+  out.accept = 0;
+  CHECK(ailo_speech_punctuation_apply(model, speech, sizeof(speech) - 1,
+                                      collect, &out, &error) == AILO_CANCELLED);
+  CHECK(strcmp(out.text, expected) == 0);
+  CHECK(ailo_speech_punctuation_apply(
+            model, speech, AILO_SPEECH_UTTERANCE_MAX_BYTES + 1, collect, &out,
+            &error) == AILO_INVALID_ARGUMENT);
+  ailo_speech_punctuation_close(model);
+}
+
 struct trained_input {
   const char *path;
   const char *pcm;
   ailo_backend_policy backend;
+  const char *mode;
 };
 
 static void *train_worker(void *data) {
   const struct trained_input *input = data;
-  trained(input->path, input->pcm, input->backend);
+  if (strcmp(input->mode, "events") == 0)
+    trained_events(input->path, input->pcm, input->backend);
+  else if (strcmp(input->mode, "punctuation") == 0)
+    trained_punctuation(input->path, input->pcm);
+  else
+    trained(input->path, input->pcm, input->backend);
   return NULL;
 }
 
 int main(int argc, char **argv) {
   if (argc == 1)
     arguments();
-  else if (argc == 4) {
+  else if (argc == 4 || (argc == 5 && (strcmp(argv[4], "events") == 0 ||
+                                       strcmp(argv[4], "punctuation") == 0))) {
     struct trained_input input;
     pthread_t worker;
     pthread_attr_t attributes;
     input.path = argv[1];
     input.pcm = argv[2];
+    input.mode = argc == 5 ? argv[4] : "";
     input.backend = strcmp(argv[3], "vulkan") == 0 ? AILO_BACKEND_VULKAN
                                                    : AILO_BACKEND_AUTO;
     CHECK(pthread_attr_init(&attributes) == 0);

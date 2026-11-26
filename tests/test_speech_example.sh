@@ -38,6 +38,9 @@ pw-loopback --name ailo-fixture --channels 1 --channel-map '[ MONO ]' \
   >"$work/loopback.log" 2>&1 &
 loopback=$!
 arguments=("$model")
+if [[ -n ${6:-} ]]; then
+  arguments+=(--punctuation "$6/punctuation.mnn" "$6/vocab.gguf")
+fi
 if [[ ${5:-cpu} == vulkan ]]; then
   arguments+=(--vulkan)
 fi
@@ -67,8 +70,16 @@ for ((i=0; i<40; ++i)); do
   kill -0 "$listener" || { cat "$work/listener.log" >&2; exit 1; }
   sleep 0.1
 done
+if [[ -n ${6:-} ]]; then
+  # A finalized, punctuated utterance must arrive while capture is open.
+  grep -qF 'And so, my fellow Americans,' "$work/transcript"
+  grep -qF 'Ask what you can do for your country.' "$work/transcript"
+fi
 kill -INT "$listener"
 wait "$listener" || { cat "$work/listener.log" >&2; exit 1; }
 listener=
 cat "$work/transcript"
 grep -qi 'what you can do for your country' "$work/transcript"
+if [[ -n ${6:-} ]]; then
+  cmp <(printf '%s\n' 'And so, my fellow Americans, ask not what your country can do for you. Ask what you can do for your country.') "$work/transcript"
+fi

@@ -47,12 +47,13 @@ set_target_properties(ailo-pipewire PROPERTIES
   IMPORTED_LOCATION "${ailo_pipewire}/build/src/pipewire/libailo-pipewire.a")
 target_link_libraries(ailo-pipewire INTERFACE Threads::Threads m)
 
-add_library(ailo-speech OBJECT src/ailo_speech.cpp)
+add_library(ailo-speech OBJECT src/ailo_speech.cpp src/ailo_speech_punctuation.cpp)
 target_include_directories(ailo-speech PRIVATE include)
 target_include_directories(ailo-speech SYSTEM PRIVATE "${ailo_parakeet}/src")
+target_include_directories(ailo-speech SYSTEM PRIVATE "${ailo_llama_source}/src")
 target_compile_features(ailo-speech PRIVATE cxx_std_17)
 target_compile_options(ailo-speech PRIVATE -Wall -Wextra -Wpedantic -Werror)
-target_link_libraries(ailo-speech PRIVATE ggml)
+target_link_libraries(ailo-speech PRIVATE ggml llama MNN)
 
 add_library(ailo-audio-capture OBJECT src/ailo_audio_capture.c)
 target_include_directories(ailo-audio-capture PRIVATE include)

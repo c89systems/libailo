@@ -49,13 +49,17 @@ struct ailo_speech_model {
 
 struct ailo_speech_stream {
   ailo_speech_stream(std::shared_ptr<Model> source, const char *language,
-                     ailo_output_sink output, void *user)
+                     ailo_output_sink output, ailo_speech_event_sink events,
+                     void *user)
       : model(std::move(source)),
         recognizer(model->loader, language ? language : "", false),
-        frontend(model->loader), sink(output), sink_user(user),
-        channels(frontend.n_mels()) {}
+        frontend(model->loader), sink(output), event_sink(events),
+        sink_user(user), channels(frontend.n_mels()) {}
 
   void append(const std::vector<float> &frames, int columns);
+  ailo_status append_utterance(const std::vector<int32_t> &, ailo_error *);
+  ailo_status emit_tokens(const std::vector<int32_t> &, ailo_error *);
+  ailo_status publish(ailo_speech_event, size_t, ailo_error *);
   ailo_status decode(bool finishing, ailo_error *);
   ailo_status process(const float *, size_t, bool finishing, ailo_error *);
 
@@ -63,17 +67,105 @@ struct ailo_speech_stream {
   pk::StreamingSession recognizer;
   pk::StreamingMel frontend;
   ailo_output_sink sink;
+  ailo_speech_event_sink event_sink;
   void *sink_user;
   const int channels;
   // Feature-major window. Only the overlap and pending encoder chunk survive
-  // an operation. Neither the utterance nor its transcript is accumulated.
+  // an operation. Event mode also keeps the bounded current text preview.
   std::vector<float> mel;
+  std::string utterance;
   int width = 0;
   int overlap = 0;
   bool first_chunk = true;
   bool first_text = true;
   bool ended = false;
 };
+
+static ailo_status sink_status(int accepted, ailo_error *error) {
+  if (accepted == 0)
+    return ailo_error_set(error, AILO_CANCELLED, "Speech sink cancelled");
+  if (accepted < 0)
+    return ailo_error_set(error, AILO_SINK_FAILED, "Speech sink failed");
+  return AILO_OK;
+}
+
+ailo_status ailo_speech_stream::publish(ailo_speech_event event, size_t length,
+                                        ailo_error *error) {
+  if (length == 0)
+    return AILO_OK;
+  const auto status = sink_status(
+      event_sink(sink_user, event, utterance.data(), length), error);
+  if (event == AILO_SPEECH_FINAL) {
+    size_t next = length;
+    while (next < utterance.size() && utterance[next] == ' ')
+      ++next;
+    utterance.erase(0, next);
+  }
+  return status;
+}
+
+ailo_status
+ailo_speech_stream::append_utterance(const std::vector<int32_t> &ids,
+                                     ailo_error *error) {
+  const auto &pieces = model->loader.config().tokenizer_pieces;
+  utterance += pk::detokenize(pieces, pk::strip_special_tokens(pieces, ids),
+                              utterance.empty());
+  // Long stretches without a model endpoint still consume bounded memory.
+  // Prefer a word boundary. For a single long word also preserve UTF-8.
+  while (utterance.size() > AILO_SPEECH_UTTERANCE_MAX_BYTES) {
+    size_t cut = utterance.rfind(' ', AILO_SPEECH_UTTERANCE_MAX_BYTES);
+    if (cut == std::string::npos || cut == 0) {
+      cut = AILO_SPEECH_UTTERANCE_MAX_BYTES;
+      while ((static_cast<unsigned char>(utterance[cut]) & 0xc0) == 0x80)
+        --cut;
+      if (cut == 0)
+        return ailo_error_set(error, AILO_MODEL_FAILED,
+                              "Speech model produced invalid UTF-8");
+    }
+    const auto status = publish(AILO_SPEECH_FINAL, cut, error);
+    if (status != AILO_OK)
+      return status;
+  }
+  return AILO_OK;
+}
+
+ailo_status ailo_speech_stream::emit_tokens(const std::vector<int32_t> &ids,
+                                            ailo_error *error) {
+  const auto &pieces = model->loader.config().tokenizer_pieces;
+  if (!event_sink) {
+    const auto text = pk::detokenize(
+        pieces, pk::strip_special_tokens(pieces, ids), first_text);
+    if (text.empty())
+      return AILO_OK;
+    first_text = false;
+    return sink_status(sink(sink_user, text.data(), text.size()), error);
+  }
+  std::vector<int32_t> pending;
+  pending.reserve(ids.size());
+  for (auto id : ids) {
+    // The upstream session resets decoder state for both EOU and backchannel
+    // tokens. Consume these in order so text in the same chunk keeps its
+    // original utterance instead of following the boundary.
+    if (id < 0 || static_cast<size_t>(id) >= pieces.size())
+      continue;
+    if (pieces[id] != "<EOU>" && pieces[id] != "<EOB>") {
+      pending.push_back(id);
+      continue;
+    }
+    auto status = append_utterance(pending, error);
+    if (status == AILO_OK)
+      status = publish(AILO_SPEECH_FINAL, utterance.size(), error);
+    if (status != AILO_OK)
+      return status;
+    pending.clear();
+  }
+  if (pending.empty())
+    return AILO_OK;
+  const auto status = append_utterance(pending, error);
+  return status == AILO_OK
+             ? publish(AILO_SPEECH_INTERIM, utterance.size(), error)
+             : status;
+}
 
 void ailo_speech_stream::append(const std::vector<float> &frames, int columns) {
   if (columns == 0)
@@ -91,7 +183,6 @@ void ailo_speech_stream::append(const std::vector<float> &frames, int columns) {
 }
 
 ailo_status ailo_speech_stream::decode(bool finishing, ailo_error *error) {
-  const auto &pieces = model->loader.config().tokenizer_pieces;
   while (width > overlap) {
     const int chunk =
         first_chunk ? recognizer.chunk_size_first() : recognizer.chunk_size();
@@ -124,17 +215,12 @@ ailo_status ailo_speech_stream::decode(bool finishing, ailo_error *error) {
     width = remaining;
     first_chunk = false;
 
-    const auto text = pk::detokenize(
-        pieces, pk::strip_special_tokens(pieces, ids), first_text);
-    if (!text.empty()) {
-      first_text = false;
-      const int taken = sink(sink_user, text.data(), text.size());
-      if (taken == 0)
-        return ailo_error_set(error, AILO_CANCELLED, "Speech sink cancelled");
-      if (taken < 0)
-        return ailo_error_set(error, AILO_SINK_FAILED, "Speech sink failed");
-    }
+    const auto status = emit_tokens(ids, error);
+    if (status != AILO_OK)
+      return status;
   }
+  if (finishing && event_sink)
+    return publish(AILO_SPEECH_FINAL, utterance.size(), error);
   return AILO_OK;
 }
 
@@ -242,27 +328,34 @@ ailo_backend_policy ailo_speech_model_backend(const ailo_speech_model *model) {
 
 void ailo_speech_model_close(ailo_speech_model *model) { delete model; }
 
-ailo_status ailo_speech_stream_open(ailo_speech_model *model,
-                                    const char *language, ailo_output_sink sink,
-                                    void *user, ailo_speech_stream **out,
-                                    ailo_error *error) {
+static ailo_status open_stream(ailo_speech_model *model, const char *language,
+                               ailo_output_sink sink,
+                               ailo_speech_event_sink event_sink, void *user,
+                               ailo_speech_stream **out, ailo_error *error) {
   ailo_error_clear(error);
   if (out)
     *out = nullptr;
-  if (!model || !sink || !out)
+  if (!model || (!sink && !event_sink) || !out)
     return ailo_error_set(error, AILO_INVALID_ARGUMENT,
                           "Speech stream requires a model and a sink");
   try {
     auto &state = *model->model;
-    const auto &prompt = state.loader.config().prompt;
+    const auto &metadata = state.loader.config();
+    const auto &prompt = metadata.prompt;
     if (language && *language && prompt.present &&
         prompt.lang_to_index(language) < 0)
       return ailo_error_set(
           error, AILO_INVALID_ARGUMENT,
           "Speech model does not support the requested locale");
+    if (event_sink && std::find(metadata.tokenizer_pieces.begin(),
+                                metadata.tokenizer_pieces.end(),
+                                "<EOU>") == metadata.tokenizer_pieces.end())
+      return ailo_error_set(error, AILO_UNSUPPORTED,
+                            "Speech events require an end-of-utterance model");
     std::lock_guard<std::mutex> lock(state.compute);
     const pk::BackendScope route(state.backend);
-    *out = new ailo_speech_stream(model->model, language, sink, user);
+    *out =
+        new ailo_speech_stream(model->model, language, sink, event_sink, user);
     return AILO_OK;
   } catch (const std::bad_alloc &) {
     return ailo_error_set(error, AILO_NO_MEMORY,
@@ -270,6 +363,21 @@ ailo_status ailo_speech_stream_open(ailo_speech_model *model,
   } catch (const std::exception &exception) {
     return ailo_error_set(error, AILO_MODEL_FAILED, exception.what());
   }
+}
+
+ailo_status ailo_speech_stream_open(ailo_speech_model *model,
+                                    const char *language, ailo_output_sink sink,
+                                    void *user, ailo_speech_stream **out,
+                                    ailo_error *error) {
+  return open_stream(model, language, sink, nullptr, user, out, error);
+}
+
+ailo_status ailo_speech_stream_open_events(ailo_speech_model *model,
+                                           const char *language,
+                                           ailo_speech_event_sink sink,
+                                           void *user, ailo_speech_stream **out,
+                                           ailo_error *error) {
+  return open_stream(model, language, nullptr, sink, user, out, error);
 }
 
 ailo_status ailo_speech_stream_push(ailo_speech_stream *stream,

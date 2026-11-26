@@ -9,9 +9,22 @@ extern "C" {
 #endif
 
 #define AILO_SPEECH_SAMPLE_RATE 16000U
+#define AILO_SPEECH_UTTERANCE_MAX_BYTES 4096U
 
 typedef struct ailo_speech_model ailo_speech_model;
 typedef struct ailo_speech_stream ailo_speech_stream;
+typedef struct ailo_speech_punctuation ailo_speech_punctuation;
+
+typedef enum ailo_speech_event {
+  AILO_SPEECH_INTERIM,
+  AILO_SPEECH_FINAL
+} ailo_speech_event;
+
+/** An interim replaces the previous preview of the current utterance. A
+ * final commits it and starts a new utterance. Borrowed UTF-8 text is valid
+ * during the call. Positive accepts, zero cancels, negative fails. */
+typedef int (*ailo_speech_event_sink)(void *, ailo_speech_event, const char *,
+                                      size_t);
 
 typedef struct ailo_speech_model_config {
   /** Local, trusted GGUF for a cache-aware Parakeet or Nemotron RNN-T model. */
@@ -35,6 +48,13 @@ void ailo_speech_model_close(ailo_speech_model *);
 ailo_status ailo_speech_stream_open(ailo_speech_model *, const char *language,
                                     ailo_output_sink, void *user,
                                     ailo_speech_stream **, ailo_error *);
+/** Opens a stream for a checkpoint with end-of-utterance tokens. Finals
+ * occur at model endpoints, at finish, or once the preview reaches its
+ * bounded size. Sink calls run synchronously on the push/finish thread. */
+ailo_status ailo_speech_stream_open_events(ailo_speech_model *,
+                                           const char *language,
+                                           ailo_speech_event_sink, void *user,
+                                           ailo_speech_stream **, ailo_error *);
 /** Mono normalized float PCM at 16 kHz. Input is borrowed for this call.
  * Call operations on one stream serially. Streams sharing a model serialize
  * compute. A sink must not call back into the same stream. */
@@ -44,6 +64,21 @@ ailo_status ailo_speech_stream_push(ailo_speech_stream *, const float *,
  * the sink, only close is valid. Closing alone discards pending audio. */
 ailo_status ailo_speech_stream_finish(ailo_speech_stream *, ailo_error *);
 void ailo_speech_stream_close(ailo_speech_stream *);
+
+/** Opens locally prepared Horizon Labs punctuation MNN and vocabulary GGUF
+ * files. The caller supplies trusted files built from the same weights. */
+ailo_status ailo_speech_punctuation_open(const char *model_path,
+                                         const char *vocab_path,
+                                         ailo_speech_punctuation **,
+                                         ailo_error *);
+/** Adds punctuation and casing to one unpunctuated UTF-8 utterance of up
+ * to AILO_SPEECH_UTTERANCE_MAX_BYTES bytes. Output is borrowed during the
+ * sink call. One caller may operate on a handle at a time. */
+ailo_status ailo_speech_punctuation_apply(ailo_speech_punctuation *,
+                                          const char *, size_t,
+                                          ailo_output_sink, void *,
+                                          ailo_error *);
+void ailo_speech_punctuation_close(ailo_speech_punctuation *);
 
 #ifdef __cplusplus
 }
