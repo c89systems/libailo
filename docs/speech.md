@@ -15,19 +15,22 @@ format. The bounded capture queue reports overruns to its reader. The client
 and its capture modules are bundled, and the desktop session supplies the
 socket and routing policy.
 
-With examples enabled, run `ailo_transcribe_example` from the build directory.
-For English dictation, use Parakeet Realtime 120M with the Horizon Labs
-punctuation model. The terminal previews current words on stderr and writes
-punctuated utterances to stdout as they finish. Ctrl+C flushes the last
-utterance. [Parakeet GGUF](https://huggingface.co/mudler/parakeet-cpp-gguf#realtime_eou_120m-v1)
+From the repository root, run `make dictation`. The terminal previews current
+words on stderr and writes punctuated English utterances to stdout as they
+finish. Ctrl+C flushes the last utterance.
 
 ```sh
-ailo_transcribe_example realtime_eou_120m-v1-q8_0.gguf \
-  --punctuation punctuation.mnn vocab.gguf
+make dictation
+make dictation DICTATION_BACKEND=vulkan
 ```
 
-Add `--vulkan` to select Vulkan for recognition. Punctuation runs on CPU.
-Passing only a speech model uses the append-only text stream.
+The target uses the `x86_64-linux-gnu-release` example and prepared local
+models. Set `PRESET` to select another build. Put the Parakeet Realtime 120M
+Q8 GGUF at `build/realtime_eou_120m-v1-q8_0.gguf` and the punctuation assets
+in `build/punctuation`, or set `DICTATION_MODEL` and
+`DICTATION_PUNCTUATION` to their locations. The target also finds the
+prepared assets under `build/asr-investigation`. Punctuation runs on CPU.
+[Parakeet GGUF](https://huggingface.co/mudler/parakeet-cpp-gguf#realtime_eou_120m-v1)
 
 Prepare the punctuation assets once with `scripts/convert_speech_punctuation.py`.
 It uses NumPy, ONNX, and the pinned llama.cpp `gguf-py` module. Its inputs are

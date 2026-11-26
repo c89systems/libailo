@@ -103,6 +103,34 @@ test-scalar-matrix:
 	scripts/test_scalar_matrix.sh
 example-smoke-local: build
 	ctest --preset "$(PRESET)" --output-on-failure -j1 -L example-smoke
+.PHONY: dictation
+dictation: export PRESET = x86_64-linux-gnu-release
+dictation: export DICTATION_BACKEND ?= cpu
+dictation: export DICTATION_MODEL ?= $(firstword $(wildcard \
+  build/realtime_eou_120m-v1-q8_0.gguf \
+  build/asr-investigation/realtime_eou_120m-v1-q8_0.gguf) build/realtime_eou_120m-v1-q8_0.gguf)
+dictation: export DICTATION_PUNCTUATION ?= $(firstword $(foreach dir, \
+  build/punctuation build/asr-investigation/pnc-qualified, \
+  $(if $(and $(wildcard $(dir)/punctuation.mnn),$(wildcard $(dir)/vocab.gguf)),$(dir))) build/punctuation)
+dictation:
+	@case "$$DICTATION_BACKEND" in \
+	  cpu) set -- ;; \
+	  vulkan) set -- --vulkan ;; \
+	  *) printf 'dictation: DICTATION_BACKEND must be cpu or vulkan\n' >&2; exit 2 ;; \
+	esac; \
+	example="build/$$PRESET/ailo_transcribe_example"; \
+	if [ ! -f "$$example" ] || [ ! -x "$$example" ]; then \
+	  printf 'dictation: missing %s. Build the examples with make build PRESET=%s.\n' "$$example" "$$PRESET" >&2; \
+	  exit 1; \
+	fi; \
+	for file in "$$DICTATION_MODEL" "$$DICTATION_PUNCTUATION/punctuation.mnn" "$$DICTATION_PUNCTUATION/vocab.gguf"; do \
+	  if [ ! -f "$$file" ] || [ ! -r "$$file" ]; then \
+	    printf 'dictation: cannot read %s. See docs/speech.md for model setup.\n' "$$file" >&2; \
+	    exit 1; \
+	  fi; \
+	done; \
+	exec "$$example" "$$DICTATION_MODEL" --punctuation \
+	  "$$DICTATION_PUNCTUATION/punctuation.mnn" "$$DICTATION_PUNCTUATION/vocab.gguf" "$$@"
 generate-native:
 	python3 scripts/generate_native.py
 facade-coverage:

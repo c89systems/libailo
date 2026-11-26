@@ -46,6 +46,8 @@ test-openai-inference [PRESET=x86_64-linux-gnu-release] [INFERENCE_ACQUIRE=offli
 test-scalar-matrix                 Run scalar/bridge checks on four Linux targets.
                                   Cross execution requires qemu-arm/aarch64.
 example-smoke-local                Build and exercise local C89 examples.
+dictation [DICTATION_BACKEND=cpu|vulkan]
+                                  Start live English dictation with prepared local models.
 upstream-inventory                Compare pinned public compiler AST declarations.
 generate-native                   Regenerate tracked bindings from the AST inventory.
 facade-coverage                   Require complete coverage of the pinned public C API.
