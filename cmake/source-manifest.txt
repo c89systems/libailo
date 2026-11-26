@@ -13,6 +13,7 @@ scripts/convert_speech_punctuation.py
 tests/speech.c
 tests/test_speech_example.sh
 vendor/parakeet/patches/0001-embed-streaming-backend.patch
+vendor/parakeet/patches/0002-widen-streaming-counters.patch
 vendor/parakeet/patches/series
 vendor/pipewire/patches/0001-builtin-capture-client.patch
 vendor/pipewire/patches/series

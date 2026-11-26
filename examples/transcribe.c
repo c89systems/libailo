@@ -7,18 +7,25 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
+
+#define PREVIEW_CONTEXT_BYTES 256U
+#define PREVIEW_INTERVAL_FRAMES (AILO_SPEECH_SAMPLE_RATE / 4)
 
 static volatile sig_atomic_t stopping;
 static const char usage[] = "Usage: ailo_transcribe_example MODEL.gguf "
-                            "[--punctuation MODEL.mnn VOCAB.gguf] [--vulkan]\n";
+                            "[--punctuation MODEL.mnn VOCAB.gguf "
+                            "[--vad MODEL.gguf]] [--vulkan]\n";
 
 struct display {
   ailo_speech_punctuation *formatter;
   FILE *output;
   ailo_error error;
+  size_t preview_frames;
   int terminal;
   int preview;
+  int context_clipped;
 };
 
 static void stop(int signal_number) {
@@ -37,6 +44,45 @@ static int clear_preview(struct display *display) {
     return 1;
   display->preview = 0;
   return fputs("\r\033[K", stderr) >= 0 && fflush(stderr) == 0;
+}
+
+static const char *text_tail(const char *text, size_t *count, size_t limit) {
+  const char *end, *start, *space;
+  if (*count <= limit)
+    return text;
+  end = text + *count;
+  start = end - limit;
+  if (start[-1] != ' ') {
+    space = memchr(start, ' ', limit);
+    if (space && space + 1 < end)
+      start = space + 1;
+  }
+  while (start < end && ((unsigned char)*start & 0xc0U) == 0x80U)
+    ++start;
+  *count = (size_t)(end - start);
+  return start;
+}
+
+static int print_preview(void *user, const void *bytes, size_t count) {
+  struct display *display = user;
+  struct winsize size;
+  const char *text = bytes;
+  size_t columns = 80;
+  int clipped;
+  if (ioctl(STDERR_FILENO, TIOCGWINSZ, &size) == 0 && size.ws_col)
+    columns = size.ws_col;
+  /* A preview must fit on one row. The UTF-8 byte limit is conservative
+   * for wide characters and leaves the terminal's last column unused. */
+  clipped = display->context_clipped || count >= columns;
+  if (clipped && columns > 5)
+    columns -= 4;
+  else
+    clipped = 0;
+  text = text_tail(text, &count, columns - 1);
+  if (fputs("\r\033[K", stderr) < 0 || (clipped && fputs("... ", stderr) < 0))
+    return -1;
+  display->preview = 1;
+  return print_text(stderr, text, count);
 }
 
 static FILE *transcript_output(void) {
@@ -67,12 +113,20 @@ static int print_event(void *user, ailo_speech_event event, const char *text,
                        size_t count) {
   struct display *display = user;
   if (event == AILO_SPEECH_INTERIM) {
-    if (!display->terminal)
+    const char *context;
+    if (!display->terminal ||
+        (display->preview && display->preview_frames < PREVIEW_INTERVAL_FRAMES))
       return 1;
-    if (!clear_preview(display))
-      return -1;
-    display->preview = 1;
-    return print_text(stderr, text, count);
+    /* Bound the formatting work per update even during uninterrupted
+     * speech. The final still uses the full utterance. */
+    context = text_tail(text, &count, PREVIEW_CONTEXT_BYTES);
+    display->context_clipped = context != text;
+    display->preview_frames = 0;
+    return ailo_speech_punctuation_apply(display->formatter, context, count,
+                                         print_preview, display,
+                                         &display->error) == AILO_OK
+               ? 1
+               : -1;
   }
   if (!clear_preview(display) ||
       ailo_speech_punctuation_apply(display->formatter, text, count, print_text,
@@ -91,7 +145,7 @@ int main(int argc, char **argv) {
   struct display display = {0};
   ailo_status status;
   ailo_error error;
-  const char *punctuation = NULL, *vocab = NULL;
+  const char *punctuation = NULL, *vocab = NULL, *vad = NULL;
   float pcm[320];
   size_t frames;
   int i;
@@ -112,10 +166,16 @@ int main(int argc, char **argv) {
              argc - i > 2) {
       punctuation = argv[++i];
       vocab = argv[++i];
+    } else if (strcmp(argv[i], "--vad") == 0 && !vad && argc - i > 1) {
+      vad = argv[++i];
     } else {
       fputs(usage, stderr);
       return 2;
     }
+  }
+  if (vad && !punctuation) {
+    fputs("ailo_transcribe_example: --vad requires --punctuation\n", stderr);
+    return 2;
   }
   memset(&action, 0, sizeof(action));
   action.sa_handler = stop;
@@ -137,20 +197,30 @@ int main(int argc, char **argv) {
                                           &display.formatter, &error);
   if (punctuation)
     fflush(stdout);
-  if (status == AILO_OK && !stopping)
-    status = display.formatter
-                 ? ailo_speech_stream_open_events(model, "en-US", print_event,
-                                                  &display, &stream, &error)
-                 : ailo_speech_stream_open(model, "en-US", print_text, stdout,
-                                           &stream, &error);
+  if (status == AILO_OK && !stopping) {
+    if (vad)
+      status = ailo_speech_stream_open_events_with_vad(
+          model, "en-US", vad, print_event, &display, &stream, &error);
+    else if (display.formatter)
+      status = ailo_speech_stream_open_events(model, "en-US", print_event,
+                                              &display, &stream, &error);
+    else
+      status = ailo_speech_stream_open(model, "en-US", print_text, stdout,
+                                       &stream, &error);
+  }
   if (status == AILO_OK && !stopping)
     status = ailo_audio_capture_open(&capture, &error);
   while (status == AILO_OK && !stopping) {
     status = ailo_audio_capture_read(capture, pcm, sizeof(pcm) / sizeof(pcm[0]),
                                      &frames, 50, &error);
     /* Flush audio already read if SIGINT arrived during the read. */
-    if (status == AILO_OK && frames)
+    if (status == AILO_OK && frames) {
+      /* Rate-limit by audio time so catching up after a stall does not
+       * spend every recognizer update on terminal formatting. */
+      if (display.preview_frames < PREVIEW_INTERVAL_FRAMES)
+        display.preview_frames += frames;
       status = ailo_speech_stream_push(stream, pcm, frames, &error);
+    }
   }
   ailo_audio_capture_close(capture);
   if (stream && status == AILO_OK) {

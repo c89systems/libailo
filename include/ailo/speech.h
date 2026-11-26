@@ -55,6 +55,13 @@ ailo_status ailo_speech_stream_open_events(ailo_speech_model *,
                                            const char *language,
                                            ailo_speech_event_sink, void *user,
                                            ailo_speech_stream **, ailo_error *);
+/** Adds silence endpoints from a trusted 16 kHz Silero GGUF. At a sustained
+ * pause the stream flushes pending text and resets the recognizer's utterance
+ * state. Continue pushing PCM on the same stream. The recognizer may also
+ * supply its own utterance boundaries. */
+ailo_status ailo_speech_stream_open_events_with_vad(
+    ailo_speech_model *, const char *language, const char *vad_path,
+    ailo_speech_event_sink, void *user, ailo_speech_stream **, ailo_error *);
 /** Mono normalized float PCM at 16 kHz. Input is borrowed for this call.
  * Call operations on one stream serially. Streams sharing a model serialize
  * compute. A sink must not call back into the same stream. */

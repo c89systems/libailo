@@ -8,8 +8,10 @@
 #include "ggml_graph.hpp"
 #include "mel.hpp"
 #include "model_loader.hpp"
+#include "silero_vad.hpp"
 #include "streaming.hpp"
 #include "tokenizer.hpp"
+#include "vad_segmenter.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -28,6 +30,52 @@ struct Model {
   pk::Backend backend;
   // Its device buffers must be released before the backend.
   pk::ModelLoader loader;
+};
+
+pk::SegmenterOpts endpoint_options() {
+  auto options = pk::default_segmenter_opts(pk::VadKind::kSilero);
+  // Give the decoder and its semantic endpoint time to settle. Silero
+  // supplies a fallback boundary after a sustained pause.
+  options.min_pause_sec = 1.25;
+  options.pad_sec = 0;
+  return options;
+}
+
+class VoiceEndpoint {
+public:
+  explicit VoiceEndpoint(const char *path) {
+    if (!backend.handle())
+      throw std::runtime_error("Could not initialize the Silero CPU backend");
+    const pk::BackendScope route(backend);
+    std::string error;
+    model = pk::SileroVad::load(path, &error);
+    if (!model)
+      throw std::runtime_error(error.empty() ? "Could not load Silero VAD"
+                                             : error);
+    stream = model->new_stream(AILO_SPEECH_SAMPLE_RATE);
+    if (!stream.valid())
+      throw std::runtime_error("Silero VAD must support 16 kHz");
+  }
+
+  bool observe(const float *pcm, size_t frames) {
+    const pk::BackendScope route(backend);
+    probabilities.clear();
+    if (!stream.process_chunk(pcm, frames, &probabilities))
+      throw std::runtime_error("Silero voice activity detection failed");
+    events.clear();
+    for (const auto probability : probabilities)
+      tracker.push(probability, &events);
+    return std::any_of(events.begin(), events.end(),
+                       [](const auto &event) { return !event.start; });
+  }
+
+private:
+  pk::Backend backend{1, nullptr};
+  std::unique_ptr<pk::SileroVad> model;
+  pk::SileroVad::Stream stream;
+  pk::VadEventTracker tracker{endpoint_options()};
+  std::vector<float> probabilities;
+  std::vector<pk::VadEvent> events;
 };
 
 bool has_chunk_schedule(const pk::ParakeetConfig &config) {
@@ -66,6 +114,7 @@ struct ailo_speech_stream {
   std::shared_ptr<Model> model;
   pk::StreamingSession recognizer;
   pk::StreamingMel frontend;
+  std::unique_ptr<VoiceEndpoint> endpoint;
   ailo_output_sink sink;
   ailo_speech_event_sink event_sink;
   void *sink_user;
@@ -243,7 +292,18 @@ ailo_status ailo_speech_stream::process(const float *pcm, size_t frames,
       const auto features =
           frontend.feed(pcm, static_cast<int>(count), columns);
       append(features, columns);
-      const auto status = decode(false, error);
+      auto status = decode(false, error);
+      if (status == AILO_OK && endpoint && endpoint->observe(pcm, count)) {
+        // Flush the last encoder window and start the next utterance with
+        // fresh acoustic and predictor caches. The PCM frontend stays open.
+        status = decode(true, error);
+        if (status == AILO_OK) {
+          recognizer.reset();
+          mel.clear();
+          width = overlap = 0;
+          first_chunk = true;
+        }
+      }
       if (status != AILO_OK) {
         ended = true;
         return status;
@@ -331,7 +391,8 @@ void ailo_speech_model_close(ailo_speech_model *model) { delete model; }
 static ailo_status open_stream(ailo_speech_model *model, const char *language,
                                ailo_output_sink sink,
                                ailo_speech_event_sink event_sink, void *user,
-                               ailo_speech_stream **out, ailo_error *error) {
+                               const char *vad_path, ailo_speech_stream **out,
+                               ailo_error *error) {
   ailo_error_clear(error);
   if (out)
     *out = nullptr;
@@ -347,15 +408,19 @@ static ailo_status open_stream(ailo_speech_model *model, const char *language,
       return ailo_error_set(
           error, AILO_INVALID_ARGUMENT,
           "Speech model does not support the requested locale");
-    if (event_sink && std::find(metadata.tokenizer_pieces.begin(),
-                                metadata.tokenizer_pieces.end(),
-                                "<EOU>") == metadata.tokenizer_pieces.end())
+    if (event_sink && !vad_path &&
+        std::find(metadata.tokenizer_pieces.begin(),
+                  metadata.tokenizer_pieces.end(),
+                  "<EOU>") == metadata.tokenizer_pieces.end())
       return ailo_error_set(error, AILO_UNSUPPORTED,
                             "Speech events require an end-of-utterance model");
     std::lock_guard<std::mutex> lock(state.compute);
     const pk::BackendScope route(state.backend);
-    *out =
-        new ailo_speech_stream(model->model, language, sink, event_sink, user);
+    auto stream = std::make_unique<ailo_speech_stream>(model->model, language,
+                                                       sink, event_sink, user);
+    if (vad_path)
+      stream->endpoint = std::make_unique<VoiceEndpoint>(vad_path);
+    *out = stream.release();
     return AILO_OK;
   } catch (const std::bad_alloc &) {
     return ailo_error_set(error, AILO_NO_MEMORY,
@@ -369,7 +434,7 @@ ailo_status ailo_speech_stream_open(ailo_speech_model *model,
                                     const char *language, ailo_output_sink sink,
                                     void *user, ailo_speech_stream **out,
                                     ailo_error *error) {
-  return open_stream(model, language, sink, nullptr, user, out, error);
+  return open_stream(model, language, sink, nullptr, user, nullptr, out, error);
 }
 
 ailo_status ailo_speech_stream_open_events(ailo_speech_model *model,
@@ -377,7 +442,21 @@ ailo_status ailo_speech_stream_open_events(ailo_speech_model *model,
                                            ailo_speech_event_sink sink,
                                            void *user, ailo_speech_stream **out,
                                            ailo_error *error) {
-  return open_stream(model, language, nullptr, sink, user, out, error);
+  return open_stream(model, language, nullptr, sink, user, nullptr, out, error);
+}
+
+ailo_status ailo_speech_stream_open_events_with_vad(
+    ailo_speech_model *model, const char *language, const char *vad_path,
+    ailo_speech_event_sink sink, void *user, ailo_speech_stream **out,
+    ailo_error *error) {
+  if (!vad_path || !*vad_path) {
+    if (out)
+      *out = nullptr;
+    return ailo_error_set(error, AILO_INVALID_ARGUMENT,
+                          "Speech events require a Silero VAD model path");
+  }
+  return open_stream(model, language, nullptr, sink, user, vad_path, out,
+                     error);
 }
 
 ailo_status ailo_speech_stream_push(ailo_speech_stream *stream,

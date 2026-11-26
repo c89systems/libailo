@@ -11,9 +11,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* One second of headroom covers cold Vulkan dispatch and scheduler jitter.
- * Reads can return as soon as the first input buffer is available. */
-#define CAPTURE_FRAMES AILO_SPEECH_SAMPLE_RATE
+/* Absorb transient inference stalls without delaying available input.
+ * A sustained overload still reports an overrun to the reader. */
+#define CAPTURE_FRAMES (2 * AILO_SPEECH_SAMPLE_RATE)
 
 struct ailo_audio_capture {
   struct pw_thread_loop *loop;

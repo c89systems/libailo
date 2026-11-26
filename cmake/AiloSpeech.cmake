@@ -10,9 +10,9 @@ endif()
 set(parakeet_sources
   backend backend_pool bundle bundle_map common conformer ctc_decoder
   encoder exact_matvec fft ggml_graph joint mel mel_gpu model_loader
-  pos_enc prediction prompt_kernel relpos_attention rnnt streaming
+  pos_enc prediction prompt_kernel relpos_attention rnnt silero_vad streaming
   streaming_encoder subsampling ternary ternary_kernels_neon
-  ternary_kernels_x86 tokenizer transcription)
+  ternary_kernels_x86 tokenizer transcription vad_segmenter)
 list(TRANSFORM parakeet_sources PREPEND "${ailo_parakeet}/src/")
 list(TRANSFORM parakeet_sources APPEND ".cpp")
 add_library(ailo-parakeet-objects OBJECT ${parakeet_sources})

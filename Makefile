@@ -112,6 +112,8 @@ dictation: export DICTATION_MODEL ?= $(firstword $(wildcard \
 dictation: export DICTATION_PUNCTUATION ?= $(firstword $(foreach dir, \
   build/punctuation build/asr-investigation/pnc-qualified, \
   $(if $(and $(wildcard $(dir)/punctuation.mnn),$(wildcard $(dir)/vocab.gguf)),$(dir))) build/punctuation)
+dictation: export DICTATION_VAD ?= $(firstword $(wildcard \
+  build/silero-vad-f32.gguf build/asr-investigation/silero-vad-f32.gguf) build/silero-vad-f32.gguf)
 dictation:
 	@case "$$DICTATION_BACKEND" in \
 	  cpu) set -- ;; \
@@ -123,14 +125,15 @@ dictation:
 	  printf 'dictation: missing %s. Build the examples with make build PRESET=%s.\n' "$$example" "$$PRESET" >&2; \
 	  exit 1; \
 	fi; \
-	for file in "$$DICTATION_MODEL" "$$DICTATION_PUNCTUATION/punctuation.mnn" "$$DICTATION_PUNCTUATION/vocab.gguf"; do \
+	for file in "$$DICTATION_MODEL" "$$DICTATION_PUNCTUATION/punctuation.mnn" "$$DICTATION_PUNCTUATION/vocab.gguf" "$$DICTATION_VAD"; do \
 	  if [ ! -f "$$file" ] || [ ! -r "$$file" ]; then \
 	    printf 'dictation: cannot read %s. See docs/speech.md for model setup.\n' "$$file" >&2; \
 	    exit 1; \
 	  fi; \
 	done; \
 	exec "$$example" "$$DICTATION_MODEL" --punctuation \
-	  "$$DICTATION_PUNCTUATION/punctuation.mnn" "$$DICTATION_PUNCTUATION/vocab.gguf" "$$@"
+	  "$$DICTATION_PUNCTUATION/punctuation.mnn" "$$DICTATION_PUNCTUATION/vocab.gguf" \
+	  --vad "$$DICTATION_VAD" "$$@"
 generate-native:
 	python3 scripts/generate_native.py
 facade-coverage:

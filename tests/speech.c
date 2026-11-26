@@ -82,6 +82,9 @@ static void arguments(void) {
   CHECK(ailo_speech_stream_open_events(NULL, "en-US", collect_event, NULL,
                                        &stream,
                                        &error) == AILO_INVALID_ARGUMENT);
+  CHECK(ailo_speech_stream_open_events_with_vad(
+            NULL, "en-US", NULL, collect_event, NULL, &stream, &error) ==
+        AILO_INVALID_ARGUMENT);
   CHECK(stream == NULL);
   CHECK(ailo_speech_stream_push(NULL, NULL, 0, &error) ==
         AILO_INVALID_ARGUMENT);
@@ -217,6 +220,53 @@ static void trained_events(const char *path, const char *pcm_path,
   fclose(source);
 }
 
+static void trained_vad(const char *path, const char *pcm_path,
+                        const char *vad_path) {
+  ailo_speech_model_config config = {0};
+  struct speech_events events = {0};
+  ailo_speech_model *model;
+  ailo_speech_stream *stream;
+  ailo_error error;
+  ailo_status native_events;
+  float pcm[320];
+  const float silence[320] = {0};
+  size_t utterance, frame;
+  FILE *source = fopen(pcm_path, "rb");
+  CHECK(source != NULL);
+  config.local_path = path;
+  CHECK(ailo_speech_model_open(&config, &model, &error) == AILO_OK);
+  native_events = ailo_speech_stream_open_events(model, "en-US", collect_event,
+                                                 &events, &stream, &error);
+  CHECK(native_events == AILO_OK || native_events == AILO_UNSUPPORTED);
+  ailo_speech_stream_close(stream);
+  CHECK(ailo_speech_stream_open_events_with_vad(
+            model, "en-US", "/dev/null/ailo-invalid-vad", collect_event,
+            &events, &stream, &error) == AILO_MODEL_FAILED);
+  CHECK(stream == NULL);
+  CHECK(ailo_speech_stream_open_events_with_vad(model, "en-US", vad_path,
+                                                collect_event, &events, &stream,
+                                                &error) == AILO_OK);
+  ailo_speech_model_close(model);
+  for (utterance = 0; utterance < 3; ++utterance) {
+    rewind(source);
+    for (frame = 0; frame < 140; ++frame) {
+      CHECK(fread(pcm, sizeof(float), 320, source) == 320);
+      CHECK(ailo_speech_stream_push(stream, pcm, 320, &error) == AILO_OK);
+    }
+    /* With no native EOU event, only the detector can commit this text. */
+    if (native_events == AILO_UNSUPPORTED)
+      CHECK(events.finals == utterance);
+    for (frame = 0; frame < 150; ++frame)
+      CHECK(ailo_speech_stream_push(stream, silence, 320, &error) == AILO_OK);
+    CHECK(events.finals == utterance + 1);
+    CHECK(strstr(events.final_text, "my fellow American") != NULL);
+  }
+  CHECK(ailo_speech_stream_finish(stream, &error) == AILO_OK);
+  CHECK(events.finals == 3);
+  ailo_speech_stream_close(stream);
+  fclose(source);
+}
+
 static void trained_punctuation(const char *path, const char *vocab) {
   static const char speech[] =
       "and so my fellow americans ask not what your country can do for you "
@@ -278,12 +328,15 @@ struct trained_input {
   const char *pcm;
   ailo_backend_policy backend;
   const char *mode;
+  const char *vad;
 };
 
 static void *train_worker(void *data) {
   const struct trained_input *input = data;
   if (strcmp(input->mode, "events") == 0)
     trained_events(input->path, input->pcm, input->backend);
+  else if (input->vad)
+    trained_vad(input->path, input->pcm, input->vad);
   else if (strcmp(input->mode, "punctuation") == 0)
     trained_punctuation(input->path, input->pcm);
   else
@@ -294,14 +347,17 @@ static void *train_worker(void *data) {
 int main(int argc, char **argv) {
   if (argc == 1)
     arguments();
-  else if (argc == 4 || (argc == 5 && (strcmp(argv[4], "events") == 0 ||
-                                       strcmp(argv[4], "punctuation") == 0))) {
+  else if (argc == 4 ||
+           (argc == 5 && (strcmp(argv[4], "events") == 0 ||
+                          strcmp(argv[4], "punctuation") == 0)) ||
+           (argc == 6 && strcmp(argv[4], "vad") == 0)) {
     struct trained_input input;
     pthread_t worker;
     pthread_attr_t attributes;
     input.path = argv[1];
     input.pcm = argv[2];
-    input.mode = argc == 5 ? argv[4] : "";
+    input.mode = argc >= 5 ? argv[4] : "";
+    input.vad = argc == 6 ? argv[5] : NULL;
     input.backend = strcmp(argv[3], "vulkan") == 0 ? AILO_BACKEND_VULKAN
                                                    : AILO_BACKEND_AUTO;
     CHECK(pthread_attr_init(&attributes) == 0);

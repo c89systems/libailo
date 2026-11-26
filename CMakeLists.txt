@@ -258,6 +258,7 @@ include(cmake/AiloInstall.cmake)
 if(AILO_BUILD_TESTS)
   set(AILO_SPEECH_TEST_MODEL "" CACHE FILEPATH "Optional streaming Nemotron GGUF for speech qualification")
   set(AILO_SPEECH_TEST_EOU_MODEL "" CACHE FILEPATH "Optional Parakeet Realtime 120M GGUF for endpoint tests")
+  set(AILO_SPEECH_TEST_VAD "" CACHE FILEPATH "Optional Silero VAD GGUF for speech endpoint tests")
   set(AILO_SPEECH_TEST_PUNCTUATION "" CACHE PATH "Optional directory containing punctuation.mnn and vocab.gguf")
   set(AILO_SPEECH_TEST_PCM "" CACHE FILEPATH "Optional JFK clip as 16 kHz mono native-endian float PCM")
   set(AILO_SPEECH_TEST_WAV "" CACHE FILEPATH "Optional JFK WAV for isolated PipeWire example test")
@@ -281,7 +282,7 @@ if(AILO_BUILD_TESTS)
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_speech_example.sh"
           $<TARGET_FILE:ailo_transcribe_example> "${AILO_SPEECH_TEST_EOU_MODEL}"
           "${AILO_SPEECH_TEST_WAV}" "${CMAKE_CURRENT_BINARY_DIR}" "${backend}"
-          "${AILO_SPEECH_TEST_PUNCTUATION}")
+          "${AILO_SPEECH_TEST_PUNCTUATION}" "${AILO_SPEECH_TEST_VAD}")
       set_tests_properties(speech-live-punctuation-${backend}
         PROPERTIES TIMEOUT 65 LABELS "speech;trained" RUN_SERIAL true)
     endforeach()
@@ -319,6 +320,12 @@ if(AILO_BUILD_TESTS)
           "${AILO_SPEECH_TEST_PUNCTUATION}/punctuation.mnn"
           "${AILO_SPEECH_TEST_PUNCTUATION}/vocab.gguf" cpu punctuation)
         set_tests_properties(speech-punctuation-${linkage}
+          PROPERTIES TIMEOUT 60 LABELS "speech;trained" RUN_SERIAL true)
+      endif()
+      if(AILO_SPEECH_TEST_MODEL AND AILO_SPEECH_TEST_PCM AND AILO_SPEECH_TEST_VAD)
+        add_test(NAME speech-vad-${linkage} COMMAND ailo_speech_${linkage}_test
+          "${AILO_SPEECH_TEST_MODEL}" "${AILO_SPEECH_TEST_PCM}" cpu vad "${AILO_SPEECH_TEST_VAD}")
+        set_tests_properties(speech-vad-${linkage}
           PROPERTIES TIMEOUT 60 LABELS "speech;trained" RUN_SERIAL true)
       endif()
       add_executable(ailo_mnn_${linkage}_test tests/mnn.c tests/mnn_worker.cpp)

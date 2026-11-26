@@ -15,9 +15,13 @@ format. The bounded capture queue reports overruns to its reader. The client
 and its capture modules are bundled, and the desktop session supplies the
 socket and routing policy.
 
-From the repository root, run `make dictation`. The terminal previews current
-words on stderr and writes punctuated English utterances to stdout as they
-finish. Ctrl+C flushes the last utterance.
+From the repository root, run `make dictation`. The terminal updates the
+punctuated preview on stderr as you speak. Marks in the preview can change as
+more words arrive. Finalized utterances go to stdout while capture continues
+on the same stream. Ctrl+C flushes the last utterance.
+Parakeet supplies the normal utterance boundaries. After 1.25 seconds of
+detected silence, Silero closes any pending utterance and the recognizer starts
+with fresh caches on the same audio stream.
 
 ```sh
 make dictation
@@ -31,6 +35,10 @@ in `build/punctuation`, or set `DICTATION_MODEL` and
 `DICTATION_PUNCTUATION` to their locations. The target also finds the
 prepared assets under `build/asr-investigation`. Punctuation runs on CPU.
 [Parakeet GGUF](https://huggingface.co/mudler/parakeet-cpp-gguf#realtime_eou_120m-v1)
+
+Place the MIT-licensed Silero VAD GGUF at `build/silero-vad-f32.gguf`,
+or set `DICTATION_VAD` to its path. The target also checks the prepared copy
+under `build/asr-investigation`. [Silero VAD GGUF](https://huggingface.co/mudler/parakeet-cpp-gguf/blob/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/silero-vad-f32.gguf)
 
 Prepare the punctuation assets once with `scripts/convert_speech_punctuation.py`.
 It uses NumPy, ONNX, and the pinned llama.cpp `gguf-py` module. Its inputs are
@@ -49,3 +57,4 @@ For trained CTest runs, set `AILO_SPEECH_TEST_MODEL` and
 session and virtual input.
 Set `AILO_SPEECH_TEST_EOU_MODEL` to the Realtime 120M GGUF and
 `AILO_SPEECH_TEST_PUNCTUATION` to the prepared directory to test dictation.
+Set `AILO_SPEECH_TEST_VAD` to exercise silence endpoints.

@@ -100,6 +100,7 @@ ailo_speech_model_backend
 ailo_speech_model_close
 ailo_speech_stream_open
 ailo_speech_stream_open_events
+ailo_speech_stream_open_events_with_vad
 ailo_speech_stream_push
 ailo_speech_stream_finish
 ailo_speech_stream_close

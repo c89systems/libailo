@@ -1,0 +1,93 @@
+--- a/src/mel.hpp
++++ b/src/mel.hpp
+@@ -103,7 +103,7 @@
+     int pad_;                       // n_fft / 2
+ 
+     long long samples_seen_ = 0;    // total RAW samples fed so far
+-    int emitted_ = 0;               // frames already emitted (start-pad aware)
++    long long emitted_ = 0;         // frames already emitted (start-pad aware)
+     bool have_prev_ = false;        // is prev_raw_ valid (i.e. seen >= 1 sample)?
+     float prev_raw_ = 0.0f;         // last RAW sample, for cross-feed preemph
+ 
+--- a/src/mel.cpp
++++ b/src/mel.cpp
+@@ -221,7 +221,7 @@
+ static inline void build_frames(const MelKernel& k, int pad,
+                                 const std::vector<double>& buf, long long buf_origin,
+                                 long long S /* total real preemph samples */,
+-                                int& emitted, int last_frame_excl,
++                                long long& emitted, long long last_frame_excl,
+                                 std::vector<double>& framebuf,
+                                 std::vector<float>& wframe,
+                                 std::vector<float>& re, std::vector<float>& im,
+@@ -230,9 +230,9 @@
+     const int hop = k.hop_, n_fft = k.n_fft_, n_mels = k.n_mels_;
+     // Highest frame index whose right edge is real audio: t*hop + pad <= S.
+     // (For finalize we pass last_frame_excl = T directly.)
+-    int start_frame = emitted;
+-    for (int t = start_frame; t < last_frame_excl; ++t) {
+-        const long long lo = (long long)t * hop - pad;   // preemph index of frame start
++    const long long start_frame = emitted;
++    for (long long t = start_frame; t < last_frame_excl; ++t) {
++        const long long lo = t * hop - pad;   // preemph index of frame start
+         // Gather n_fft preemph samples [lo, lo+n_fft), zero where out of [0, S).
+         for (int i = 0; i < n_fft; ++i) {
+             const long long idx = lo + i;
+@@ -279,8 +279,8 @@
+     const long long S = samples_seen_;  // real preemph samples available now
+ 
+     // Frames ready mid-stream: t*hop + pad <= S  =>  t <= (S - pad)/hop.
+-    int last_frame_excl = 0;
+-    if (S >= pad_) last_frame_excl = (int)((S - pad_) / k_.hop_) + 1;
++    long long last_frame_excl = 0;
++    if (S >= pad_) last_frame_excl = (S - pad_) / k_.hop_ + 1;
+ 
+     std::vector<float> col_major;  // [n_new frames] x [n_mels], frame-contiguous
+     build_frames(k_, pad_, buf_, buf_origin_, S, emitted_, last_frame_excl,
+@@ -290,7 +290,7 @@
+     // next frame to emit is `emitted_`; its lowest needed preemph index is
+     // emitted_*hop - pad. Keep from there on. This bounds the buffer to
+     // ~n_fft + hop samples (NOT the stream length).
+-    const long long keep_from = std::max<long long>(0, (long long)emitted_ * k_.hop_ - pad_);
++    const long long keep_from = std::max<long long>(0, emitted_ * k_.hop_ - pad_);
+     if (keep_from > buf_origin_) {
+         const long long drop = keep_from - buf_origin_;
+         if (drop >= (long long)buf_.size()) { buf_.clear(); }
+@@ -306,7 +306,7 @@
+     const long long S = samples_seen_;
+     // Total frames for the full padded clip: T = 1 + floor(S / hop) (even n_fft),
+     // 0 if no audio at all.
+-    const int T = (S > 0) ? (int)(S / k_.hop_) + 1 : 0;
++    const long long T = (S > 0) ? S / k_.hop_ + 1 : 0;
+ 
+     std::vector<float> col_major;
+     build_frames(k_, pad_, buf_, buf_origin_, S, emitted_, T,
+@@ -314,7 +314,7 @@
+ 
+     // All frames emitted; the retained buffer is no longer needed.
+     buf_.clear();
+-    buf_origin_ = (long long)emitted_ * k_.hop_;  // (consistent; not reused)
++    buf_origin_ = emitted_ * k_.hop_;  // (consistent; not reused)
+ 
+     return to_feat_major(col_major, n_tail_frames);
+ }
+--- a/src/streaming_encoder.hpp
++++ b/src/streaming_encoder.hpp
+@@ -63,7 +63,7 @@
+     int chunk_size() const { return chunk_main_; }         // mel frames, step>0
+     int pre_encode_cache_size() const { return pre_cache_; }
+     int valid_out_len() const { return valid_out_len_; }
+-    int step_num() const { return step_; }
++    long long step_num() const { return step_; }
+ 
+ private:
+     const ModelLoader& ml_;
+@@ -85,7 +85,7 @@
+     int att_left_;
+     int att_right_;
+     // caches
+-    int step_ = 0;
++    long long step_ = 0;
+     int clc_len_ = 0;         // cache_last_channel_len (valid frames in attn cache)
+     // cache_last_time[layer]: row-major [left_pad, d_model] (time-major; t*d_model+c)
+     std::vector<std::vector<float>> cache_time_;
