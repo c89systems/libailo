@@ -29,6 +29,20 @@ FlatBuffers, half, Skia CV code and TensorFlow Lite CPU code. Their license
 texts and provenance are in vendor/licenses. Any weight or exporter used to
 qualify YOLO26 is a separate local test input.
 
+Live speech uses LocalAI's parakeet.cpp v0.6.1 (Copyright (c) 2026 the
+parakeet.cpp authors, MIT, https://github.com/mudler/parakeet.cpp).
+The local PCM scheduling adapts its cache-aware streaming interface. The
+model weights are supplied by the application and keep their publisher's terms.
+
+Linux audio capture uses PipeWire 1.6.11 (MIT,
+https://gitlab.freedesktop.org/pipewire/pipewire), with native protocol, client
+node, adapter, support and audio converter built in. Stream setup adapts
+PipeWire's audio-capture.c (Copyright (c) 2022 Wim Taymans, MIT). The audio
+converter also contains Chromium OS and Google/WebKit BSD-licensed code
+(Copyright (c) 2013 The Chromium OS Authors and Copyright (c) 2010 Google Inc.).
+Their license texts are distributed as pipewire-chromiumos.txt and
+pipewire-webkit.txt. No PulseAudio, ALSA or JACK client library is included.
+
 Existing llama.cpp/GGML, media codecs, hash libraries, compiler runtime,
 Vulkan/Mesa and SDK dependencies retain their own notices and licenses.
 Installed distributions include these under share/ailo/licenses and identify

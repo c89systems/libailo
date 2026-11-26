@@ -1,0 +1,411 @@
+Bind Parakeet inference to explicit model-owned backends and allow bounded token drains.
+
+--- a/src/backend.hpp
++++ b/src/backend.hpp
+@@ -9,6 +9,8 @@
+ struct ggml_tensor;
+ struct ggml_backend;
+ typedef struct ggml_backend* ggml_backend_t;
++struct ggml_backend_device;
++typedef struct ggml_backend_device* ggml_backend_dev_t;
+ 
+ namespace pk {
+ 
+@@ -39,12 +41,8 @@
+ // `pk::add_graph_input(...)`; Backend defers the copy until after alloc.
+ class Backend {
+ public:
+-    // Construct a CPU backend with `n_threads` worker threads (<=0 -> 1). The
+-    // gallocr is created lazily on the first compute and reused afterwards.
+-    //
+-    // `cpu_only` skips the GPU device search and PARAKEET_DEVICE, so a backend
+-    // pool always gets plain CPU backends.
+-    explicit Backend(int n_threads, bool cpu_only = false);
++    // A null device means CPU. Explicit devices never fall back wholesale.
++    explicit Backend(int n_threads, ggml_backend_dev_t device = nullptr);
+     ~Backend();
+ 
+     Backend(const Backend&) = delete;
+--- a/src/backend.cpp
++++ b/src/backend.cpp
+@@ -13,6 +13,7 @@
+ #include <cctype>
+ #include <cstdlib>
+ #include <cstring>
++#include <memory>
+ #include <mutex>
+ #include <string>
+ #include <vector>
+@@ -74,65 +75,20 @@
+ // a single pointer is sufficient.
+ static thread_local Backend* t_active = nullptr;
+ 
+-Backend::Backend(int n_threads, bool cpu_only) : impl_(new Impl()) {
+-    // Optional override via PARAKEET_DEVICE:
+-    //   - "cpu"            forces the CPU backend (CPU baseline on a GPU box).
+-    //   - a device name    selects that specific registry device by name, e.g.
+-    //                      "CUDA0", "Vulkan1", "Metal" (case-insensitive).
+-    //   - unset            auto-pick the first GPU / integrated-GPU device.
+-    const char* force = std::getenv("PARAKEET_DEVICE");
+-    const std::string want = force ? force : "";
+-    const bool force_cpu = cpu_only || want == "cpu" || want == "CPU";
+-
+-    // Case-insensitive equality, used to match PARAKEET_DEVICE against the
+-    // registry's device names (which are upper-case like "CUDA0"/"Vulkan0").
+-    auto iequals = [](const std::string& a, const std::string& b) {
+-        if (a.size() != b.size()) return false;
+-        for (size_t i = 0; i < a.size(); ++i)
+-            if (std::tolower((unsigned char)a[i]) != std::tolower((unsigned char)b[i]))
+-                return false;
+-        return true;
+-    };
+-
+-    if (!force_cpu) {
+-        // Walk the registry. Whatever backend was compiled in
+-        // (CUDA/Metal/Vulkan/HIP/SYCL) registers itself here, so this single path
+-        // covers them all with no backend-specific includes. Integrated GPUs
+-        // (e.g. Ryzen APUs) report GGML_BACKEND_DEVICE_TYPE_IGPU and are eligible
+-        // too. When PARAKEET_DEVICE names a device, match by name; otherwise pick
+-        // the first GPU/IGPU device.
+-        for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+-            ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+-            const auto type = ggml_backend_dev_type(dev);
+-            const char* name = ggml_backend_dev_name(dev);
+-
+-            bool selected;
+-            if (!want.empty()) {
+-                selected = name && iequals(want, name);  // explicit name match
+-            } else {
+-                selected = type == GGML_BACKEND_DEVICE_TYPE_GPU ||
+-                           type == GGML_BACKEND_DEVICE_TYPE_IGPU;
+-            }
+-            if (!selected) continue;
++class ActiveGraph {
++public:
++    explicit ActiveGraph(Backend* backend) : previous_(t_active) {
++        t_active = backend;
++    }
++    ~ActiveGraph() { t_active = previous_; }
++private:
++    Backend* previous_;
++};
+ 
+-            impl_->backend = ggml_backend_dev_init(dev, nullptr);
+-            if (impl_->backend) {
+-                device_name_ = name ? name : "";
+-                // Route compute through ggml_backend_sched for any non-CPU device
+-                // so unsupported ops can fall back to CPU.
+-                impl_->use_sched = type != GGML_BACKEND_DEVICE_TYPE_CPU;
+-                PK_LOG("pk::Backend using device: %s", device_name_.c_str());
+-                break;
+-            }
+-        }
+-        if (!want.empty() && !impl_->backend)
+-            PK_LOG("pk::Backend: PARAKEET_DEVICE=%s not found; falling back to CPU",
+-                   want.c_str());
+-    }
+-    if (!impl_->backend) {              // CPU fallback (or CPU-only build)
+-        impl_->backend = ggml_backend_cpu_init();
+-        device_name_ = "cpu";
+-    }
++Backend::Backend(int n_threads, ggml_backend_dev_t device) : impl_(new Impl()) {
++    impl_->backend = device ? ggml_backend_dev_init(device, nullptr)
++                            : ggml_backend_cpu_init();
++    impl_->use_sched = device != nullptr;
+     if (!impl_->backend) {
+         PK_LOG("backend init returned null");
+         return;
+@@ -144,8 +100,9 @@
+     if (impl_->use_sched) {
+         impl_->cpu_backend = ggml_backend_cpu_init();
+         if (!impl_->cpu_backend) {
+-            PK_LOG("pk::Backend: CPU fallback init failed; disabling sched");
+-            impl_->use_sched = false;
++            ggml_backend_free(impl_->backend);
++            impl_->backend = nullptr;
++            return;
+         }
+     }
+     set_n_threads(n_threads);
+@@ -212,7 +169,9 @@
+         /* .mem_buffer = */ nullptr,
+         /* .no_alloc   = */ true,
+     };
+-    struct ggml_context* ctx = ggml_init(params);
++    const std::unique_ptr<ggml_context, decltype(&ggml_free)> metadata(
++        ggml_init(params), ggml_free);
++    auto* ctx = metadata.get();
+     if (!ctx) {
+         PK_LOG("Backend::compute: ggml_init failed");
+         return false;
+@@ -222,16 +181,16 @@
+     // build call.
+     impl_->pending.clear();
+     impl_->captures.clear();
+-    Backend* prev_active = t_active;
+-    t_active = this;
+-    struct ggml_tensor* output = build(ctx);
+-    t_active = prev_active;
++    struct ggml_tensor* output;
++    {
++        const ActiveGraph active(this);
++        output = build(ctx);
++    }
+ 
+     if (!output) {
+         PK_LOG("Backend::compute: build() returned null output tensor");
+         impl_->pending.clear();
+         impl_->captures.clear();
+-        ggml_free(ctx);
+         return false;
+     }
+     // Mark the output (and any captured tensors) so the gallocr does not recycle
+@@ -276,7 +235,6 @@
+                 PK_LOG("Backend::compute: ggml_backend_sched_new failed");
+                 impl_->pending.clear();
+                 impl_->captures.clear();
+-                ggml_free(ctx);
+                 return false;
+             }
+         }
+@@ -296,7 +254,6 @@
+                 PK_LOG("Backend::compute: ggml_gallocr_new failed");
+                 impl_->pending.clear();
+                 impl_->captures.clear();
+-                ggml_free(ctx);
+                 return false;
+             }
+         }
+@@ -311,7 +268,6 @@
+     if (!alloc_ok) {
+         impl_->pending.clear();
+         impl_->captures.clear();
+-        ggml_free(ctx);
+         return false;
+     }
+ 
+@@ -328,7 +284,6 @@
+         PK_LOG("Backend::compute: ggml_backend_graph_compute failed (status=%d)",
+                (int)status);
+         impl_->captures.clear();
+-        ggml_free(ctx);
+         return false;
+     }
+ 
+@@ -345,7 +300,6 @@
+     out.resize(n);
+     ggml_backend_tensor_get(output, out.data(), 0, n * sizeof(float));
+ 
+-    ggml_free(ctx);
+     return true;
+ }
+ 
+--- a/src/backend_pool.hpp
++++ b/src/backend_pool.hpp
+@@ -16,7 +16,7 @@
+     Backend backend;
+     std::mutex mu;
+     std::atomic<uint64_t> runs{0};
+-    PoolSlot(int n_threads) : backend(n_threads, /*cpu_only=*/true) {}
++    PoolSlot(int n_threads) : backend(n_threads) {}
+ };
+ 
+ // A fixed set of K CPU backends that concurrent requests borrow one at a time.
+--- a/src/common.hpp
++++ b/src/common.hpp
+@@ -1,7 +1,11 @@
+ #pragma once
+ #include <cstdio>
+ #include <string>
++#if defined(AILO_PARAKEET_EMBEDDED)
++#define PK_LOG(...) ((void)0)
++#else
+ #define PK_LOG(...)  do { std::fprintf(stderr, "[parakeet] " __VA_ARGS__); std::fprintf(stderr, "\n"); } while (0)
++#endif
+ 
+ namespace pk {
+ 
+--- a/src/ggml_graph.hpp
++++ b/src/ggml_graph.hpp
+@@ -53,6 +53,18 @@
+ // on the SAME CPU backend that graphs run on.
+ Backend& global_backend();
+ 
++// C89 facade calls bind their model's backend for the duration of each
++// operation. A thread-local route leaves unrelated inference receivers alone.
++class BackendScope {
++public:
++    explicit BackendScope(Backend& backend);
++    ~BackendScope();
++    BackendScope(const BackendScope&) = delete;
++    BackendScope& operator=(const BackendScope&) = delete;
++private:
++    Backend* previous_;
++};
++
+ // Free the process-global backend. Call once at program exit (after all model
+ // objects are destroyed) so GPU backends release device memory while the driver
+ // is still alive — otherwise static destruction frees it after the CUDA atexit
+--- a/src/ggml_graph.cpp
++++ b/src/ggml_graph.cpp
+@@ -9,6 +9,15 @@
+ 
+ namespace pk {
+ 
++static thread_local Backend* scoped_backend;
++
++BackendScope::BackendScope(Backend& backend) : previous_(scoped_backend) {
++    scoped_backend = &backend;
++}
++BackendScope::~BackendScope() {
++    scoped_backend = previous_;
++}
++
+ // Process-global compute-thread override. 0 == unset (use the default thread
+ // count). Atomic so it is safe to set from one thread and read from the compute
+ // path; the benchmark CLI sets it once before any inference.
+@@ -74,6 +83,7 @@
+ }
+ 
+ Backend& global_backend() {
++    if (scoped_backend) return *scoped_backend;
+     // Taken for the lazy create and the late thread-count sync. Concurrent
+     // requests on pooled backends still ask the global backend for its device
+     // name, so this must be safe to call from several threads.
+@@ -101,6 +111,7 @@
+ bool run_graph(size_t /*mem_bytes*/, int n_threads,
+                const std::function<ggml_tensor*(ggml_context*)>& build,
+                std::vector<float>& out) {
++    if (scoped_backend) return scoped_backend->compute(build, out);
+     // A thread that leased a pool backend computes there: its own gallocr, its
+     // own thread count (set when the pool was built), its own mutex. The global
+     // thread override and the per-call n_threads do not apply.
+--- a/src/streaming.hpp
++++ b/src/streaming.hpp
+@@ -59,7 +59,8 @@
+     // For a prompt model an unknown locale THROWS std::runtime_error (matching the
+     // offline Model::resolve_prompt_index and the C-API stream_begin_lang
+     // contract), so a typo fails loudly rather than silently mis-transcribing.
+-    explicit StreamingSession(const ModelLoader& ml, const std::string& target_lang = "");
++    explicit StreamingSession(const ModelLoader& ml, const std::string& target_lang = "",
++                              bool track_transcript = true);
+ 
+     // Reset the encoder caches AND the decoder state to a fresh stream.
+     void reset();
+@@ -157,6 +158,7 @@
+     size_t text_taken_ = 0;        // byte offset of text_ already returned
+ 
+     bool last_chunk_had_eou_ = false;
++    bool track_transcript_;
+     std::vector<EouEvent> events_;
+ 
+     // Per-word timestamp accumulation. `word_tokens_` holds the per-token
+--- a/src/streaming.cpp
++++ b/src/streaming.cpp
+@@ -6,8 +6,10 @@
+ 
+ namespace pk {
+ 
+-StreamingSession::StreamingSession(const ModelLoader& ml, const std::string& target_lang)
+-    : ml_(ml), enc_(ml), pred_(ml), joint_(ml), prompt_(ml) {
++StreamingSession::StreamingSession(const ModelLoader& ml, const std::string& target_lang,
++                                   bool track_transcript)
++    : ml_(ml), enc_(ml), pred_(ml), joint_(ml), prompt_(ml),
++      track_transcript_(track_transcript) {
+     const ParakeetConfig& cfg = ml.config();
+     d_model_  = (int)cfg.d_model;
+     blank_id_ = (int)cfg.blank_id;
+@@ -132,32 +134,41 @@
+     std::vector<TokenInfo> chunk_tokens;
+     std::vector<int32_t> emitted =
+         rnnt_decode_frames(pred_, joint_, enc_frames, n_valid, d_model_,
+-                           state_, blank_id_, max_symbols_, &local_frames,
+-                           &chunk_tokens);
+-    enc_frame_ += n_valid;
++                           state_, blank_id_, max_symbols_,
++                           track_transcript_ ? &local_frames : nullptr,
++                           track_transcript_ ? &chunk_tokens : nullptr);
++    if (track_transcript_) enc_frame_ += n_valid;
+ 
+     // 3. Update text + EOU events; refine each new event's absolute frame index
+     //    from the per-token local frame the decoder reported.
+-    const size_t prev_events = events_.size();
+-    process_emitted(emitted);
+-    // Re-walk emitted to assign the correct absolute frame to each new event,
+-    // and accumulate NON-special tokens (absolute frame) for word grouping.
+-    size_t evi = prev_events;
+-    for (size_t i = 0; i < emitted.size(); ++i) {
+-        if (emitted[i] == eou_id_ || emitted[i] == eob_id_) {
+-            const int abs_frame = base_frame + (int)local_frames[i];
+-            events_[evi].encoder_frame = abs_frame;
+-            events_[evi].time_sec = abs_frame * frame_sec_;
+-            ++evi;
+-        } else {
+-            TokenInfo ti = chunk_tokens[i];
+-            ti.frame += base_frame;  // local -> absolute encoder frame
+-            word_tokens_.push_back(ti);
++    if (!track_transcript_) {
++        // The feed caller owns the returned tokens. Recurrence only needs the
++        // decoder state and last token, so retain no cumulative hypothesis.
++        state_.hyp.clear();
++        last_chunk_had_eou_ = std::any_of(emitted.begin(), emitted.end(),
++            [&](int32_t id) { return id == eou_id_ || id == eob_id_; });
++    } else {
++        const size_t prev_events = events_.size();
++        process_emitted(emitted);
++        // Re-walk emitted to assign the correct absolute frame to each new event,
++        // and accumulate NON-special tokens (absolute frame) for word grouping.
++        size_t evi = prev_events;
++        for (size_t i = 0; i < emitted.size(); ++i) {
++            if (emitted[i] == eou_id_ || emitted[i] == eob_id_) {
++                const int abs_frame = base_frame + (int)local_frames[i];
++                events_[evi].encoder_frame = abs_frame;
++                events_[evi].time_sec = abs_frame * frame_sec_;
++                ++evi;
++            } else {
++                TokenInfo ti = chunk_tokens[i];
++                ti.frame += base_frame;  // local -> absolute encoder frame
++                word_tokens_.push_back(ti);
++            }
+         }
++        // Regroup the accumulated tokens; words before the last (still-open) one are
++        // final and become available to drain_words().
++        regroup_words(/*flush_all=*/false);
+     }
+-    // Regroup the accumulated tokens; words before the last (still-open) one are
+-    // final and become available to drain_words().
+-    regroup_words(/*flush_all=*/false);
+ 
+     // 4. End-of-utterance reset. The realtime EOU model is trained to emit <EOU>
+     //    (end of utterance) / <EOB> (backchannel) and have the decoder START THE
+--- a/src/tokenizer.hpp
++++ b/src/tokenizer.hpp
+@@ -9,7 +9,7 @@
+ // NeMo SentencePieceTokenizer::ids_to_text (non-legacy path) which calls
+ // sentencepiece::SentencePieceProcessor::decode_ids.
+ std::string detokenize(const std::vector<std::string>& pieces,
+-                       const std::vector<int32_t>& ids);
++                       const std::vector<int32_t>& ids, bool trim_initial_space = true);
+ 
+ // Drop ids whose piece is a bracketed special token (`<...>` or `[...]`, e.g.
+ // language tags like `<en-US>` or `<EOU>`), so they never reach detokenize().
+--- a/src/tokenizer.cpp
++++ b/src/tokenizer.cpp
+@@ -6,7 +6,7 @@
+ static const size_t META_SPACE_LEN = 3;
+ 
+ std::string detokenize(const std::vector<std::string>& pieces,
+-                       const std::vector<int32_t>& ids) {
++                       const std::vector<int32_t>& ids, bool trim_initial_space) {
+     // Step 1: concatenate the piece strings for each id.
+     std::string result;
+     result.reserve(ids.size() * 4);
+@@ -33,7 +33,7 @@
+     }
+ 
+     // Step 3: strip a single leading space (SentencePiece decode_ids behavior).
+-    if (!out.empty() && out[0] == ' ') {
++    if (trim_initial_space && !out.empty() && out[0] == ' ') {
+         out.erase(0, 1);
+     }
+     return out;

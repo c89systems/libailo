@@ -142,6 +142,19 @@
     "url": "https://codeload.github.com/alibaba/MNN/tar.gz/refs/tags/3.6.2",
     "sha256": "3470ee82104c3c2b570ef581030e29956bb38f972c5f6cef51805ba8f41a40e5"
   },
+  "parakeet": {
+    "version": "v0.6.1",
+    "upstream": "https://github.com/mudler/parakeet.cpp",
+    "url": "https://codeload.github.com/mudler/parakeet.cpp/tar.gz/refs/tags/v0.6.1",
+    "sha256": "3d37ec52c7a8d2772221bb8699371a189d1edbfc44723bb55979ba65816032e5"
+  },
+  "pipewire": {
+    "version": "1.6.11",
+    "upstream": "https://gitlab.freedesktop.org/pipewire/pipewire",
+    "url": "https://codeload.github.com/PipeWire/pipewire/tar.gz/refs/tags/1.6.11",
+    "sha256": "f3f70c4af173cc93d05070a9d412efe3ef5889bdf4ac32298e2c0d9ae1350559",
+    "build_system": "meson"
+  },
   "vulkan-headers": {
     "version": "v1.4.367",
     "upstream": "https://github.com/KhronosGroup/Vulkan-Headers",

@@ -1,0 +1,28 @@
+/* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
+#ifndef AILO_AUDIO_CAPTURE_H
+#define AILO_AUDIO_CAPTURE_H
+
+#include "ailo/speech.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct ailo_audio_capture ailo_audio_capture;
+
+/** Connects to the current PipeWire session's default input. The session
+ * must allow microphone access. Capture runs until close. */
+ailo_status ailo_audio_capture_open(ailo_audio_capture **, ailo_error *);
+/** Reads mono normalized float PCM at AILO_SPEECH_SAMPLE_RATE. Timeout is in
+ * milliseconds. Zero polls. A timeout returns OK with zero frames. An
+ * overrun or disconnect returns IO_FAILED. One caller may read at a time. */
+ailo_status ailo_audio_capture_read(ailo_audio_capture *, float *,
+                                    size_t capacity, size_t *frames,
+                                    unsigned int timeout_ms, ailo_error *);
+/** Close after all read calls have returned. NULL is accepted. */
+void ailo_audio_capture_close(ailo_audio_capture *);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

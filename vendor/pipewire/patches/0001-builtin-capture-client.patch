@@ -1,0 +1,557 @@
+Link a closed native PipeWire capture profile without module DSOs.
+
+--- a/spa/plugins/support/meson.build
++++ b/spa/plugins/support/meson.build
+@@ -16,13 +16,12 @@
+ 
+ stdthreads_lib = cc.find_library('stdthreads', required: false)
+ 
+-spa_support_lib = shared_library('spa-support',
++spa_support_lib = static_library('spa-support',
+   spa_support_sources,
+   c_args : [ simd_cargs ],
+   include_directories : [ configinc ],
+   dependencies : [ spa_dep, pthread_lib, epoll_shim_dep, mathlib, stdthreads_lib ],
+-  install : true,
+-  install_dir : spa_plugindir / 'support')
++  install : false)
+ spa_support_dep = declare_dependency(link_with: spa_support_lib)
+ 
+ if get_option('evl').allowed()
+--- a/spa/plugins/audioconvert/meson.build
++++ b/spa/plugins/audioconvert/meson.build
+@@ -155,19 +155,19 @@
+     'wavfile.c',
+     'volume-ops.c' ],
+   c_args : [ simd_cargs, '-O3'],
+-  link_with : simd_dependencies,
++  link_whole : simd_dependencies,
+   include_directories : [configinc],
+   dependencies : [ spa_dep ],
+   install : false
+   )
+ audioconvert_dep = declare_dependency(link_with: audioconvert_lib)
+ 
+-spa_audioconvert_lib = shared_library('spa-audioconvert',
++spa_audioconvert_lib = static_library('spa-audioconvert',
+   audioconvert_sources,
+   c_args : simd_cargs,
+-  dependencies : [ spa_dep, mathlib, audioconvert_dep ],
+-  install : true,
+-  install_dir : spa_plugindir / 'audioconvert')
++  dependencies : [ spa_dep, mathlib ],
++  link_whole : audioconvert_lib,
++  install : false)
+ spa_audioconvert_dep = declare_dependency(link_with: spa_audioconvert_lib)
+ 
+ test_lib = static_library('test_lib',
+--- a/spa/plugins/support/plugin.c
++++ b/spa/plugins/support/plugin.c
+@@ -15,10 +15,7 @@
+ extern const struct spa_handle_factory spa_support_node_driver_factory;
+ extern const struct spa_handle_factory spa_support_null_audio_sink_factory;
+ 
+-SPA_LOG_TOPIC_ENUM_DEFINE_REGISTERED;
+-
+-SPA_EXPORT
+-int spa_handle_factory_enum(const struct spa_handle_factory **factory, uint32_t *index)
++int ailo_pw_support_factory(const struct spa_handle_factory **factory, uint32_t *index)
+ {
+ 	spa_return_val_if_fail(factory != NULL, -EINVAL);
+ 	spa_return_val_if_fail(index != NULL, -EINVAL);
+--- a/spa/plugins/audioconvert/plugin.c
++++ b/spa/plugins/audioconvert/plugin.c
+@@ -10,10 +10,7 @@
+ extern const struct spa_handle_factory spa_audioconvert_factory;
+ extern const struct spa_handle_factory spa_audioadapter_factory;
+ 
+-SPA_LOG_TOPIC_ENUM_DEFINE_REGISTERED;
+-
+-SPA_EXPORT
+-int spa_handle_factory_enum(const struct spa_handle_factory **factory, uint32_t *index)
++int ailo_pw_audioconvert_factory(const struct spa_handle_factory **factory, uint32_t *index)
+ {
+ 	spa_return_val_if_fail(factory != NULL, -EINVAL);
+ 	spa_return_val_if_fail(index != NULL, -EINVAL);
+--- a/src/pipewire/meson.build
++++ b/src/pipewire/meson.build
+@@ -103,14 +103,50 @@
+   ]
+ endif
+ 
+-libpipewire = shared_library(pipewire_name, pipewire_sources,
++# This client build uses only the in-process support, conversion and
++# native-protocol modules. The running desktop server owns device drivers.
++capture_module_sources = {
++  'native': [
++    '../modules/module-protocol-native.c',
++    '../modules/module-protocol-native/local-socket.c',
++    '../modules/module-protocol-native/portal-screencast.c',
++    '../modules/module-protocol-native/protocol-native.c',
++    '../modules/module-protocol-native/protocol-footer.c',
++    '../modules/module-protocol-native/security-context.c',
++    '../modules/module-protocol-native/connection.c',
++  ],
++  'node': [
++    '../modules/module-client-node.c',
++    '../modules/module-client-node/remote-node.c',
++    '../modules/module-client-node/client-node.c',
++    '../modules/module-client-node/protocol-native.c',
++    '../modules/spa/spa-node.c',
++  ],
++  'adapter': [
++    '../modules/module-adapter.c',
++    '../modules/module-adapter/adapter.c',
++  ],
++}
++capture_builtins = [spa_support_lib, spa_audioconvert_lib]
++foreach name, sources : capture_module_sources
++  capture_builtins += static_library('ailo-pw-' + name, sources,
++    c_args : ['-Dpipewire__module_init=ailo_pw_module_' + name,
++              '-Dmod_topic=ailo_pw_module_topic_' + name],
++    include_directories : [pipewire_inc, configinc, includes_inc],
++    dependencies : [spa_dep, pthread_lib],
++    install : false)
++endforeach
++
++pipewire_libraries = both_libraries('ailo-pipewire', pipewire_sources,
+   version : libversion,
+   soversion : soversion,
+   c_args : libpipewire_c_args,
+   include_directories : [pipewire_inc, configinc, includes_inc],
+   install : true,
+-  dependencies : [spa_dep, dl_lib, mathlib, pthread_lib, libintl_dep, atomic_dep, ],
++  link_whole : capture_builtins,
++  dependencies : [spa_dep, mathlib, pthread_lib, libintl_dep, atomic_dep],
+ )
++libpipewire = pipewire_libraries.get_shared_lib()
+ 
+ pipewire_dep = declare_dependency(link_with : libpipewire,
+   include_directories : [pipewire_inc, configinc],
+--- a/src/pipewire/pipewire.c
++++ b/src/pipewire/pipewire.c
+@@ -12,7 +12,6 @@
+ #endif
+ #include <pwd.h>
+ #include <errno.h>
+-#include <dlfcn.h>
+ #include <pthread.h>
+ 
+ #include <locale.h>
+@@ -43,10 +42,8 @@
+ struct plugin {
+ 	struct spa_list link;
+ 	char *filename;
+-	void *hnd;
+ 	spa_handle_factory_enum_func_t enum_func;
+ 	int ref;
+-	const struct spa_log_topic_enum *log_topic_enum;
+ };
+ 
+ struct handle {
+@@ -63,8 +60,6 @@
+ };
+ 
+ struct support {
+-	const char *plugin_dir;
+-	const char *support_lib;
+ 	struct registry registry;
+ 	char *i18n_domain;
+ 	struct spa_interface i18n_iface;
+@@ -92,58 +87,42 @@
+ 	return NULL;
+ }
+ 
++/* The capture client resolves only these linked factories. It must also run
++ * in static musl applications, where a SPA DSO cannot be loaded. */
++extern int ailo_pw_support_factory(const struct spa_handle_factory **, uint32_t *);
++extern int ailo_pw_audioconvert_factory(const struct spa_handle_factory **, uint32_t *);
++
+ static struct plugin *
+-open_plugin(struct registry *registry,
+-	    const char *path, size_t len, const char *lib)
++open_plugin(struct registry *registry, const char *lib)
+ {
+ 	struct plugin *plugin;
+-	char filename[PATH_MAX];
+-	void *hnd;
+-	spa_handle_factory_enum_func_t enum_func;
+-	int res;
+-
+-        if ((res = spa_scnprintf(filename, sizeof(filename), "%.*s/%s.so", (int)len, path, lib)) < 0)
+-		goto error_out;
++	spa_handle_factory_enum_func_t factory;
+ 
+-	if ((plugin = find_plugin(registry, filename)) != NULL) {
++	if ((plugin = find_plugin(registry, lib)) != NULL) {
+ 		plugin->ref++;
+ 		return plugin;
+ 	}
+-
+-        if ((hnd = dlopen(filename, RTLD_NOW)) == NULL) {
+-		res = -ENOENT;
+-		pw_log_debug("can't load %s: %s", filename, dlerror());
+-		goto error_out;
+-        }
+-        if ((enum_func = dlsym(hnd, SPA_HANDLE_FACTORY_ENUM_FUNC_NAME)) == NULL) {
+-		res = -ENOSYS;
+-		pw_log_debug("can't find enum function: %s", dlerror());
+-		goto error_dlclose;
+-        }
+-
+-	if ((plugin = calloc(1, sizeof(struct plugin))) == NULL) {
+-		res = -errno;
+-		goto error_dlclose;
++	if (spa_streq(lib, SUPPORTLIB))
++		factory = ailo_pw_support_factory;
++	else if (spa_streq(lib, "audioconvert/libspa-audioconvert"))
++		factory = ailo_pw_audioconvert_factory;
++	else {
++		errno = ENOENT;
++		return NULL;
+ 	}
+ 
+-	pw_log_debug("loaded plugin:'%s'", filename);
++	plugin = calloc(1, sizeof(*plugin));
++	if (plugin == NULL)
++		return NULL;
++	plugin->filename = strdup(lib);
++	if (plugin->filename == NULL) {
++		free(plugin);
++		return NULL;
++	}
+ 	plugin->ref = 1;
+-	plugin->filename = strdup(filename);
+-	plugin->hnd = hnd;
+-	plugin->enum_func = enum_func;
+-	plugin->log_topic_enum = dlsym(hnd, SPA_LOG_TOPIC_ENUM_NAME);
+-
++	plugin->enum_func = factory;
+ 	spa_list_append(&registry->plugins, &plugin->link);
+-
+-	pw_log_topic_register_enum(plugin->log_topic_enum);
+-
+ 	return plugin;
+-
+-error_dlclose:
+-	dlclose(hnd);
+-error_out:
+-	errno = -res;
+-	return NULL;
+ }
+ 
+ static void
+@@ -151,10 +130,7 @@
+ {
+ 	if (--plugin->ref == 0) {
+ 		spa_list_remove(&plugin->link);
+-		pw_log_topic_unregister_enum(plugin->log_topic_enum);
+ 		pw_log_debug("unloaded plugin:'%s'", plugin->filename);
+-		if (pw_should_dlclose())
+-			dlclose(plugin->hnd);
+ 		free(plugin->filename);
+ 		free(plugin);
+ 	}
+@@ -220,9 +196,8 @@
+ 	struct plugin *plugin;
+ 	struct handle *handle;
+ 	const struct spa_handle_factory *factory;
+-	const char *state = NULL, *p;
++
+ 	int res;
+-	size_t len;
+ 
+ 	if (factory_name == NULL) {
+ 		res = -EINVAL;
+@@ -230,27 +205,15 @@
+ 	}
+ 
+ 	if (lib == NULL)
+-		lib = sup->support_lib;
+-
+-	while ((p = strstr(lib, "../")) != NULL)
+-		lib = p + 3;
++		lib = SUPPORTLIB;
+ 
+ 	pw_log_debug("load lib:'%s' factory-name:'%s'", lib, factory_name);
+ 
+-	plugin = NULL;
+-	res = -ENOENT;
+-
+-	if (sup->plugin_dir == NULL) {
+-		pw_log_error("load lib: plugin directory undefined, set SPA_PLUGIN_DIR");
+-		goto error_out;
+-	}
+-	while ((p = pw_split_walk(sup->plugin_dir, ":", &len, &state))) {
+-		if ((plugin = open_plugin(&sup->registry, p, len, lib)) != NULL)
+-			break;
++	plugin = open_plugin(&sup->registry, lib);
++	if (plugin == NULL) {
+ 		res = -errno;
+-	}
+-	if (plugin == NULL)
+ 		goto error_out;
++	}
+ 
+ 	pthread_mutex_unlock(&support_lock);
+ 
+@@ -352,7 +315,7 @@
+ 	void *iface = NULL;
+ 	int res = -ENOENT;
+ 
+-	handle = load_spa_handle(support->support_lib,
++	handle = load_spa_handle(SUPPORTLIB,
+ 			factory_name, info,
+ 			support->n_support, support->support);
+ 	if (handle == NULL)
+@@ -526,14 +489,6 @@
+ 
+ 	init_i18n(support);
+ 
+-	if ((str = getenv("SPA_PLUGIN_DIR")) == NULL)
+-		str = PLUGINDIR;
+-	support->plugin_dir = str;
+-
+-	if ((str = getenv("SPA_SUPPORT_LIB")) == NULL)
+-		str = SUPPORTLIB;
+-	support->support_lib = str;
+-
+ 	spa_list_init(&support->registry.plugins);
+ 	spa_list_init(&support->registry.handles);
+ 
+--- a/src/pipewire/impl-module.c
++++ b/src/pipewire/impl-module.c
+@@ -7,10 +7,7 @@
+ #include "config.h"
+ 
+ #include <stdio.h>
+-#include <dlfcn.h>
+-#include <dirent.h>
+ #include <limits.h>
+-#include <sys/stat.h>
+ #include <errno.h>
+ 
+ #include <spa/utils/cleanup.h>
+@@ -26,7 +23,6 @@
+ /** \cond */
+ struct impl {
+ 	struct pw_impl_module this;
+-	void *hnd;
+ 	uint32_t destroy_work_id;
+ };
+ 
+@@ -35,53 +31,18 @@
+ 
+ /** \endcond */
+ 
+-static char *find_module(const char *path, const char *name, int level)
+-{
+-	char *filename;
+-	struct dirent *entry;
+-	struct stat s;
+-	int res;
+-
+-	filename = spa_aprintf("%s/%s.so", path, name);
+-	if (filename == NULL)
+-		return NULL;
+-
+-	if (stat(filename, &s) == 0 && S_ISREG(s.st_mode)) {
+-		/* found a regular file with name */
+-		return filename;
+-	}
+-
+-	free(filename);
+-	filename = NULL;
+-
+-	/* now recurse down in subdirectories and look for it there */
+-	if (level <= 0)
+-		return NULL;
+-
+-	spa_autoptr(DIR) dir = opendir(path);
+-	if (dir == NULL) {
+-		res = -errno;
+-		pw_log_warn("could not open %s: %m", path);
+-		errno = -res;
+-		return NULL;
+-	}
+-
+-	while ((entry = readdir(dir))) {
+-		if (spa_streq(entry->d_name, ".") || spa_streq(entry->d_name, ".."))
+-			continue;
+-
+-		spa_autofree char *newpath = spa_aprintf("%s/%s", path, entry->d_name);
+-		if (newpath == NULL)
+-			break;
+-
+-		if (entry->d_type == DT_DIR ||
+-		    (entry->d_type == DT_UNKNOWN && stat(newpath, &s) == 0 && S_ISDIR(s.st_mode))) {
+-			filename = find_module(newpath, name, level - 1);
+-			if (filename)
+-				return filename;
+-		}
+-	}
++extern int ailo_pw_module_native(struct pw_impl_module *, const char *);
++extern int ailo_pw_module_node(struct pw_impl_module *, const char *);
++extern int ailo_pw_module_adapter(struct pw_impl_module *, const char *);
+ 
++static pw_impl_module_init_func_t find_module(const char *name)
++{
++	if (spa_streq(name, "libpipewire-module-protocol-native"))
++		return ailo_pw_module_native;
++	if (spa_streq(name, "libpipewire-module-client-node"))
++		return ailo_pw_module_node;
++	if (spa_streq(name, "libpipewire-module-adapter"))
++		return ailo_pw_module_adapter;
+ 	return NULL;
+ }
+ 
+@@ -141,57 +102,16 @@
+ {
+ 	struct pw_impl_module *this;
+ 	struct impl *impl;
+-	void *hnd;
+-	char *filename = NULL;
+-	const char *module_dir;
+ 	int res;
+ 	pw_impl_module_init_func_t init_func;
+-	const char *state = NULL, *p;
+-	size_t len;
+-	char path_part[PATH_MAX];
+ 	static const char * const keys[] = {
+ 		PW_KEY_MODULE_NAME,
+ 		NULL
+ 	};
+ 
+-	while ((p = strstr(name, "../")) != NULL)
+-		name = p + 3;
+-
+-	pw_log_info("%p: name:%s args:%s", context, name, args);
+-
+-	module_dir = getenv("PIPEWIRE_MODULE_DIR");
+-	if (module_dir == NULL) {
+-		module_dir = MODULEDIR;
+-		pw_log_debug("moduledir set to: %s", module_dir);
+-	}
+-	else {
+-		pw_log_debug("PIPEWIRE_MODULE_DIR set to: %s", module_dir);
+-	}
+-
+-	while ((p = pw_split_walk(module_dir, ":", &len, &state))) {
+-		if ((res = spa_scnprintf(path_part, sizeof(path_part), "%.*s", (int)len, p)) > 0) {
+-			filename = find_module(path_part, name, 8);
+-			if (filename != NULL) {
+-				pw_log_debug("trying to load module: %s (%s) args(%s)", name, filename, args);
+-
+-				hnd = dlopen(filename, RTLD_NOW | RTLD_LOCAL);
+-				if (hnd != NULL)
+-					break;
+-
+-				pw_log_debug("open failed: %s", dlerror());
+-				free(filename);
+-				filename = NULL;
+-			}
+-		}
+-	}
+-
+-	if (filename == NULL)
++	init_func = find_module(name);
++	if (init_func == NULL)
+ 		goto error_not_found;
+-	if (hnd == NULL)
+-		goto error_open_failed;
+-
+-	if ((init_func = dlsym(hnd, PIPEWIRE_SYMBOL_MODULE_INIT)) == NULL)
+-		goto error_no_pw_module;
+ 
+ 	if (properties == NULL)
+ 		properties = pw_properties_new(NULL, NULL);
+@@ -201,10 +121,7 @@
+ 	impl = calloc(1, sizeof(struct impl));
+ 	if (impl == NULL)
+ 		goto error_no_mem;
+-
+-	impl->hnd = hnd;
+ 	impl->destroy_work_id = SPA_ID_INVALID;
+-	hnd = NULL;
+ 
+ 	this = &impl->this;
+ 	this->context = context;
+@@ -217,8 +134,8 @@
+ 	pw_properties_set(this->properties, PW_KEY_MODULE_NAME, name);
+ 
+ 	this->info.name = name ? strdup(name) : NULL;
+-	this->info.filename = filename;
+-	filename = NULL;
++
++	this->info.filename = NULL;
+ 	this->info.args = args ? strdup(args) : NULL;
+ 
+ 	spa_list_prepend(&context->module_list, &this->link);
+@@ -260,18 +177,10 @@
+ 	res = -ENOENT;
+ 	pw_log_info("No module \"%s\" was found", name);
+ 	goto error_cleanup;
+-error_open_failed:
+-	res = -EIO;
+-	pw_log_error("Failed to open module: \"%s\" %s", filename, dlerror());
+-	goto error_free_filename;
+-error_no_pw_module:
+-	res = -ENOSYS;
+-	pw_log_error("\"%s\": is not a pipewire module", filename);
+-	goto error_close;
+ error_no_mem:
+ 	res = -errno;
+ 	pw_log_error("can't allocate module: %m");
+-	goto error_close;
++	goto error_cleanup;
+ error_no_global:
+ 	res = -errno;
+ 	pw_log_error("\"%s\": failed to create global: %m", this->info.filename);
+@@ -282,12 +191,6 @@
+ 
+ error_free_module:
+ 	pw_impl_module_destroy(this);
+-error_close:
+-	if (hnd)
+-		dlclose(hnd);
+-error_free_filename:
+-	if (filename)
+-		free(filename);
+ error_cleanup:
+ 	pw_properties_free(properties);
+ 	errno = -res;
+@@ -325,9 +228,6 @@
+ 	if (impl->destroy_work_id != SPA_ID_INVALID)
+ 		pw_work_queue_cancel(pw_context_get_work_queue(module->context),
+ 				     module, SPA_ID_INVALID);
+-
+-	if (pw_should_dlclose() && dlclose(impl->hnd) != 0)
+-		pw_log_warn("%p: dlclose failed: %s", module, dlerror());
+ 	free(impl);
+ }
+ 
+--- a/src/pipewire/conf.c
++++ b/src/pipewire/conf.c
+@@ -1198,6 +1198,22 @@
+ 	const char *conf_prefix, *conf_name;
+ 	int res;
+ 
++	/* The embedded capture stream has a closed client profile. Do not read
++	 * desktop configuration or execute its context.exec from this process. */
++	if (spa_streq(pw_properties_get(props, PW_KEY_CONFIG_NAME), "ailo-capture.conf")) {
++		if ((res = pw_properties_set(conf, "context.properties",
++				"{ support.dbus = false }")) < 0 ||
++		    (res = pw_properties_set(conf, "context.spa-libs",
++				"{ support.* = support/libspa-support "
++				"audio.convert.* = audioconvert/libspa-audioconvert }")) < 0 ||
++		    (res = pw_properties_set(conf, "context.modules",
++				"[ { name = libpipewire-module-protocol-native } "
++				"{ name = libpipewire-module-client-node } "
++				"{ name = libpipewire-module-adapter } ]")) < 0)
++			return res;
++		return 0;
++	}
++
+ 	conf_prefix = getenv("PIPEWIRE_CONFIG_PREFIX");
+ 	if (conf_prefix == NULL)
+ 		conf_prefix = pw_properties_get(props, PW_KEY_CONFIG_PREFIX);

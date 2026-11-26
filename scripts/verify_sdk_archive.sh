@@ -53,6 +53,27 @@ while IFS= read -r -d '' file; do
   relative=${file#"$sdk/include/"}
   [[ "$relative" == ailo/* && "$relative" != *../* && ( -f "$root/include/$relative" || "$relative" == ailo/version.h ) ]] || { printf 'sdk-verify: unexpected public header\n' >&2; exit 1; }
 done < <(find "$sdk/include" -type f -print0)
+for file in include/ailo/speech.h include/ailo/audio_capture.h \
+    lib/ailo/native/libailo-parakeet.a lib/libailo-parakeet.so.0 \
+    lib/ailo/native/libailo-pipewire.a lib/libailo-pipewire.so.0 \
+    share/ailo/licenses/parakeet.txt share/ailo/licenses/pipewire.txt \
+    share/ailo/licenses/pipewire-chromiumos.txt share/ailo/licenses/pipewire-webkit.txt \
+    share/doc/ailo/examples/transcribe.c; do
+  [[ -f "$sdk/$file" ]] || { printf 'sdk-verify: missing speech payload %s\n' "$file" >&2; exit 1; }
+done
+if [[ -n $(find "$sdk" -name ailo_transcribe_example -print -quit) ]]; then
+  printf 'sdk-verify: transcription example binary is build-only\n' >&2
+  exit 1
+fi
+for library in libailo-parakeet.so.0 libailo-pipewire.so.0; do
+  dynamic=$("$readelf" -d "$sdk/lib/$library")
+  while IFS= read -r needed; do
+    case "$needed" in
+      libc.so|libc.so.6|libm.so.6|ld-linux-*.so.*) ;;
+      *) printf 'sdk-verify: %s requires external %s\n' "$library" "$needed" >&2; exit 1 ;;
+    esac
+  done < <(sed -n '/(NEEDED)/s/.*\[\(.*\)\].*/\1/p' <<< "$dynamic")
+done
 if [[ -e "$sdk/include/llama.h" || -e "$sdk/lib/libcurl.a" || -e "$sdk/lib/libcrypto.a" || -e "$sdk/.git" || -e "$sdk/build" || -e "$sdk/.cache" ]]; then
   printf 'sdk-verify: leaked private source/SDK payload\n' >&2; exit 1
 fi

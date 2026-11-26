@@ -1,5 +1,21 @@
 # Explicit source artifact inputs; generated VERSION and SOURCE-MANIFEST.sha256 are added during staging.
 TODO.md
+cmake/AiloSpeech.cmake
+docs/speech.md
+examples/transcribe.c
+include/ailo/audio_capture.h
+include/ailo/speech.h
+scripts/build-pipewire.sh
+src/ailo_audio_capture.c
+src/ailo_speech.cpp
+tests/speech.c
+tests/test_speech_example.sh
+vendor/parakeet/patches/0001-embed-streaming-backend.patch
+vendor/parakeet/patches/series
+vendor/pipewire/patches/0001-builtin-capture-client.patch
+vendor/pipewire/patches/series
+vendor/licenses/pipewire-chromiumos.txt
+vendor/licenses/pipewire-webkit.txt
 docs/multimodal.md
 include/ailo/media.h
 src/ailo_media.cpp

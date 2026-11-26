@@ -26,15 +26,18 @@ cd -- "$root"
 if [[ "$vulkan" == ON ]]; then
   "$root/scripts/cpkt-toolchains.sh" ensure x86_64-linux-gnu >/dev/null
 fi
-"$root/scripts/deps.sh" --target "$target" --component cpkt --component cpktmisc --component lonejson --component pslog --component liblql --component lockdc --component llama --component mnn
-source_root="$root/.cache/deps-build/$target/llama/source"
-while IFS= read -r name; do
-  [[ -n "$name" && "$name" != \#* ]] || continue
-  patch_file="$root/vendor/llama/patches/$name"
-  if ! patch --directory="$source_root" --dry-run --reverse --silent -p1 -i "$patch_file" >/dev/null 2>&1; then
-    patch --directory="$source_root" --batch --forward --fuzz=0 -p1 -i "$patch_file"
-  fi
-done < "$root/vendor/llama/patches/series"
+"$root/scripts/deps.sh" --target "$target" --component cpkt --component cpktmisc --component lonejson --component pslog --component liblql --component lockdc --component llama --component mnn --component parakeet --component pipewire
+for component in llama parakeet pipewire; do
+  source_root="$root/.cache/deps-build/$target/$component/source"
+  while IFS= read -r name; do
+    [[ -n "$name" && "$name" != \#* ]] || continue
+    patch_file="$root/vendor/$component/patches/$name"
+    if ! patch --directory="$source_root" --dry-run --reverse --silent -p1 -i "$patch_file" >/dev/null 2>&1; then
+      patch --directory="$source_root" --batch --forward --fuzz=0 -p1 -i "$patch_file"
+    fi
+  done < "$root/vendor/$component/patches/series"
+done
+bash "$root/scripts/build-pipewire.sh" "$target" "$jobs"
 helper="$root/.cache/deps-build/$target/llama/build/ggml/src/ggml-vulkan/vulkan-shaders-gen-prefix"
 cache="$helper/src/vulkan-shaders-gen-build/CMakeCache.txt"
 if [[ -f "$cache" ]] && rg -q '^CMAKE_C(X{2})?_COMPILER:(FILEPATH|STRING)=/usr/' "$cache"; then

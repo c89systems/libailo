@@ -63,6 +63,9 @@ The C89/Lua compactor key owner, authenticated envelopes and opaque-item replay
 through generation/continuations, standalone model-driven semantic compaction
 and explicit automatic preflight/in-flight compaction are implemented.
 
+[Live speech](docs/speech.md) covers Parakeet streaming ASR, native PipeWire
+capture, and the build-only English transcription example.
+
 The required receiver includes normal-use Hugging Face acquisition, configurable
 XDG model caching and a structured JSON model card for the loaded model. The
 common in-process llama receiver, tools/schema support, typed events, prompt reuse,
@@ -92,15 +95,15 @@ by default, under `~/.local/state/ailo`, with its generated key under
 see [persistence](docs/persistence.md).
 
 Use `make help` for the current command index. The default native build requires
-CMake 3.24+, Ninja with its `inputs`/`deps` inspection tools, Bash, ripgrep,
-coreutils, clang-format, patch, and glslc.
+CMake 3.24+, Meson 1.4+, Ninja with its `inputs`/`deps` inspection tools,
+Bash, ripgrep, coreutils, clang-format, patch, and pkg-config.
 Vulkan builds use the host `glslc` executable from shaderc (for example, the
 `glslc` package on Debian/Ubuntu). It compiles GLSL into SPIR-V for every target;
 no target-specific shader compiler is needed. Its shaderc/glslang/SPIRV-Tools
 libraries are host build tools and are not linked into libailo. The Vulkan
 headers and loader still come from our pinned sources. Set
 `Vulkan_GLSLC_EXECUTABLE` in CMake to select an explicit host executable.
-The static Mesa profile additionally requires Meson 1.4+, Mako, PyYAML,
+The static Mesa profile additionally requires Mako, PyYAML,
 LLVM 23 development tools, matching Clang development headers and static LLVM/Clang
 libraries in the same SDK prefix. Zlib, Zstandard and libxml2 come from the pinned
 native cpkt/cpktmisc SDKs, including for these host generators; host copies are

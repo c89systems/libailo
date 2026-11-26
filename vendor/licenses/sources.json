@@ -46,5 +46,13 @@
   "rfdetr-stb.txt": {
     "url": "https://github.com/localai-org/rf-detr.cpp/blob/98d0f381b832ef08a608b65c7dd78db066ed8b9a/third_party/stb/stb_image_resize.h",
     "sha256": "c0e9125c1e3cca0e0eb72e7823cece677d7c2611e133e3e410fea9ddd13e0560"
+  },
+  "pipewire-chromiumos.txt": {
+    "url": "https://raw.githubusercontent.com/chromeos/adhd/79cd2c9d37f06b9e64639ec63be91a78ddbfb3ae/LICENSE",
+    "sha256": "4f8b24f946a384cb14130bc513a49065368abb58bd623f03b4823022758b44a6"
+  },
+  "pipewire-webkit.txt": {
+    "url": "https://raw.githubusercontent.com/chromeos/adhd/9ec4821af5dd2853247d33a97ea668f1e2ceda9e/LICENSE.WEBKIT",
+    "sha256": "70f0b37e54712965e64de494fc26003ee6bd978718cdbdfe1c32b0f754a1f0b2"
   }
 }
