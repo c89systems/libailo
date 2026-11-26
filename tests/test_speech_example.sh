@@ -87,9 +87,11 @@ if [[ -n ${6:-} ]]; then
   utterances=2
   volume=1.0
 fi
-expected='^And so[,.]? .*for you[.!?] Ask what you can do for your country\.$'
+sentence='And so[,.]? [^.!?]*for you[.!?] Ask what you can do for your country\.'
+expected=
 punctuated_preview='(And so|my fellow Americans|can do for you)[.,?!]'
 for ((utterance=1; utterance<=utterances; ++utterance)); do
+  expected+="${expected:+ }$sentence"
   # Overdrive the raw capture test. Exercise punctuation on clean speech.
   timeout 20 pw-play --volume="$volume" --target ailo-fixture-sink "$wav" &
   player=$!
@@ -111,7 +113,7 @@ for ((utterance=1; utterance<=utterances; ++utterance)); do
   player=
   for ((i=0; i<40; ++i)); do
     if [[ -n ${6:-} ]]; then
-      [[ $(grep -cE "$expected" "$work/transcript" || :) == "$utterance" ]] && break
+      grep -qxE "$expected" "$work/transcript" && break
     elif grep -qi 'what you can do for your country' "$work/transcript"; then
       break
     fi
@@ -119,19 +121,20 @@ for ((utterance=1; utterance<=utterances; ++utterance)); do
     sleep 0.1
   done
   if [[ -n ${6:-} ]]; then
-    [[ $(grep -cE "$expected" "$work/transcript" || :) == "$utterance" ]] ||
+    grep -qxE "$expected" "$work/transcript" ||
       fail_transcript "Expected $utterance punctuated utterances before shutdown"
   fi
 done
 kill -INT "$signal_target"
 wait "$listener" || { cat "$work/listener.log" >&2; exit 1; }
 listener=
-cat "$work/transcript"
+cmp -s "$work/transcript" <(tr -d '\r\n' <"$work/transcript") ||
+  fail_transcript 'Expected transcript without line breaks'
+printf '%s\n' "$(cat "$work/transcript")"
 grep -qi 'what you can do for your country' "$work/transcript"
 if [[ -n ${6:-} ]]; then
-  [[ $(wc -l <"$work/transcript") == "$utterances" &&
-    $(grep -cE "$expected" "$work/transcript" || :) == "$utterances" ]] ||
-    fail_transcript 'Expected only finalized utterances on stdout'
+  grep -qxE "$expected" "$work/transcript" ||
+    fail_transcript 'Expected space-separated utterances on stdout'
   LC_ALL=C tr '\r' '\n' <"$work/listener.log" |
     LC_ALL=C awk '/^\033\[K/ && length(substr($0, 4)) >= 42 { exit 1 }'
 fi

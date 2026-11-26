@@ -17,8 +17,8 @@ socket and routing policy.
 
 From the repository root, run `make dictation`. The terminal updates the
 punctuated preview on stderr as you speak. Marks in the preview can change as
-more words arrive. Finalized utterances go to stdout while capture continues
-on the same stream. Ctrl+C flushes the last utterance.
+more words arrive. Finalized utterances go to stdout separated by spaces on
+the same stream. Ctrl+C flushes the last utterance.
 Parakeet supplies the normal utterance boundaries. After 1.25 seconds of
 detected silence, Silero closes any pending utterance and the recognizer starts
 with fresh caches on the same audio stream.

@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define PREVIEW_CONTEXT_BYTES 256U
@@ -24,8 +25,10 @@ struct display {
   ailo_error error;
   size_t preview_frames;
   int terminal;
+  int shared_terminal;
   int preview;
   int context_clipped;
+  int committed;
 };
 
 static void stop(int signal_number) {
@@ -43,7 +46,8 @@ static int clear_preview(struct display *display) {
   if (!display->preview)
     return 1;
   display->preview = 0;
-  return fputs("\r\033[K", stderr) >= 0 && fflush(stderr) == 0;
+  return fputs(display->shared_terminal ? "\033[K" : "\r\033[K", stderr) >= 0 &&
+         fflush(stderr) == 0;
 }
 
 static const char *text_tail(const char *text, size_t *count, size_t limit) {
@@ -68,7 +72,7 @@ static int print_preview(void *user, const void *bytes, size_t count) {
   struct winsize size;
   const char *text = bytes;
   size_t columns = 80;
-  int clipped;
+  int clipped, written;
   if (ioctl(STDERR_FILENO, TIOCGWINSZ, &size) == 0 && size.ws_col)
     columns = size.ws_col;
   /* A preview must fit on one row. The UTF-8 byte limit is conservative
@@ -79,10 +83,30 @@ static int print_preview(void *user, const void *bytes, size_t count) {
   else
     clipped = 0;
   text = text_tail(text, &count, columns - 1);
-  if (fputs("\r\033[K", stderr) < 0 || (clipped && fputs("... ", stderr) < 0))
+  if (display->shared_terminal) {
+    /* A space advances a pending wrap before the preview saves the cursor.
+     * Confine the preview to this row so clearing it preserves the transcript.
+     */
+    if (!display->preview && display->committed && fputc(' ', stderr) == EOF)
+      return -1;
+    if (fputs("\0337\033[?7l\033[K", stderr) < 0)
+      return -1;
+  } else if (fputs("\r\033[K", stderr) < 0) {
+    return -1;
+  }
+  written = (!clipped || fputs("... ", stderr) >= 0) &&
+            fwrite(text, 1, count, stderr) == count;
+  if (display->shared_terminal && fputs("\033[?7h\0338", stderr) < 0)
     return -1;
   display->preview = 1;
-  return print_text(stderr, text, count);
+  return written && fflush(stderr) == 0 ? 1 : -1;
+}
+
+static int transcript_shares_terminal(void) {
+  struct stat output, diagnostics;
+  return isatty(STDOUT_FILENO) && fstat(STDOUT_FILENO, &output) == 0 &&
+         fstat(STDERR_FILENO, &diagnostics) == 0 &&
+         output.st_rdev == diagnostics.st_rdev;
 }
 
 static FILE *transcript_output(void) {
@@ -109,6 +133,15 @@ static FILE *transcript_output(void) {
   return output;
 }
 
+static int print_utterance(void *user, const void *bytes, size_t count) {
+  struct display *display = user;
+  if ((display->committed && fputc(' ', display->output) == EOF) ||
+      print_text(display->output, bytes, count) < 0)
+    return -1;
+  display->committed = 1;
+  return 1;
+}
+
 static int print_event(void *user, ailo_speech_event event, const char *text,
                        size_t count) {
   struct display *display = user;
@@ -128,12 +161,12 @@ static int print_event(void *user, ailo_speech_event event, const char *text,
                ? 1
                : -1;
   }
-  if (!clear_preview(display) ||
-      ailo_speech_punctuation_apply(display->formatter, text, count, print_text,
-                                    display->output,
-                                    &display->error) != AILO_OK)
-    return -1;
-  return print_text(display->output, "\n", 1);
+  return clear_preview(display) &&
+                 ailo_speech_punctuation_apply(display->formatter, text, count,
+                                               print_utterance, display,
+                                               &display->error) == AILO_OK
+             ? 1
+             : -1;
 }
 
 int main(int argc, char **argv) {
@@ -185,12 +218,13 @@ int main(int argc, char **argv) {
     return 1;
   }
   config.local_path = argv[1];
+  display.terminal = isatty(STDERR_FILENO);
+  display.shared_terminal = display.terminal && transcript_shares_terminal();
   display.output = punctuation ? transcript_output() : stdout;
   if (!display.output) {
     perror("ailo_transcribe_example: transcript output");
     return 1;
   }
-  display.terminal = isatty(STDERR_FILENO);
   status = ailo_speech_model_open(&config, &model, &error);
   if (status == AILO_OK && !stopping && punctuation)
     status = ailo_speech_punctuation_open(punctuation, vocab,
@@ -223,11 +257,8 @@ int main(int argc, char **argv) {
     }
   }
   ailo_audio_capture_close(capture);
-  if (stream && status == AILO_OK) {
+  if (stream && status == AILO_OK)
     status = ailo_speech_stream_finish(stream, &error);
-    if (status == AILO_OK && !display.formatter)
-      putchar('\n');
-  }
   clear_preview(&display);
   ailo_speech_stream_close(stream);
   ailo_speech_punctuation_close(display.formatter);
