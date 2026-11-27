@@ -93,6 +93,7 @@ ailo_vision_rfdetr_cancel
 ailo_vision_rfdetr_destroy
 ailo_vision_rfdetr_result_free
 ailo_audio_capture_open
+ailo_audio_capture_open_playback
 ailo_audio_capture_read
 ailo_audio_capture_close
 ailo_speech_model_open
@@ -101,6 +102,7 @@ ailo_speech_model_close
 ailo_speech_stream_open
 ailo_speech_stream_open_events
 ailo_speech_stream_open_events_with_vad
+ailo_speech_stream_open_turns
 ailo_speech_stream_push
 ailo_speech_stream_finish
 ailo_speech_stream_close

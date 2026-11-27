@@ -9,6 +9,7 @@ endif()
 # brings in neither upstream file-audio codecs nor CLI/server dependencies.
 set(parakeet_sources
   backend backend_pool bundle bundle_map common conformer ctc_decoder
+  diar_pcm_stream diarization_encoder diarization_head diarization_streaming
   encoder exact_matvec fft ggml_graph joint mel mel_gpu model_loader
   pos_enc prediction prompt_kernel relpos_attention rnnt silero_vad streaming
   streaming_encoder subsampling ternary ternary_kernels_neon
@@ -47,7 +48,8 @@ set_target_properties(ailo-pipewire PROPERTIES
   IMPORTED_LOCATION "${ailo_pipewire}/build/src/pipewire/libailo-pipewire.a")
 target_link_libraries(ailo-pipewire INTERFACE Threads::Threads m)
 
-add_library(ailo-speech OBJECT src/ailo_speech.cpp src/ailo_speech_punctuation.cpp)
+add_library(ailo-speech OBJECT src/ailo_speech.cpp src/ailo_speech_diarization.cpp
+  src/ailo_speech_punctuation.cpp)
 target_include_directories(ailo-speech PRIVATE include)
 target_include_directories(ailo-speech SYSTEM PRIVATE "${ailo_parakeet}/src")
 target_include_directories(ailo-speech SYSTEM PRIVATE "${ailo_llama_source}/src")

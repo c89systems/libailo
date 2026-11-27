@@ -10,10 +10,9 @@ The model is a caller-supplied, trusted cache-aware Parakeet GGUF, such as
 LocalAI's [Nemotron 3.5 Streaming conversion](https://huggingface.co/mudler/parakeet-cpp-gguf#nemotron-35-asr-streaming-06b).
 Nemotron's weights use [OpenMDW-1.1](https://openmdw.ai/license/1-1/).
 
-`ailo/audio_capture.h` reads the PipeWire session's default input in the same
-format. The bounded capture queue reports overruns to its reader. The client
-and its capture modules are bundled, and the desktop session supplies the
-socket and routing policy.
+`ailo/audio_capture.h` reads the default microphone or the monitor of the
+default PipeWire playback sink in the same format. The bounded capture queue
+reports overruns to its reader. The desktop session supplies routing policy.
 
 From the repository root, run `make dictation`. The terminal updates the
 punctuated preview on stderr as you speak. Marks in the preview can change as
@@ -25,8 +24,16 @@ with fresh caches on the same audio stream.
 
 ```sh
 make dictation
+make dictation-mix
 make dictation DICTATION_BACKEND=vulkan
 ```
+
+`dictation-mix` hears apps routed to the default audio output. Set
+`DICTATION_DIARIZATION` to a [Nemotron 3 Diarization GGUF](https://huggingface.co/mudler/parakeet-cpp-gguf/blob/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/nemotron-3-diarization-q8_0.gguf)
+on either target to get `[Person 1]` and `[Person 2]` labels. The CPU diarizer
+tracks speakers across pauses and reports overlap. The weights use
+[OpenMDW-1.1](https://openmdw.ai/license/1-1/). Set `DICTATION_DIARIZATION=`,
+`DICTATION_PUNCTUATION=`, or `DICTATION_VAD=` to disable each feature.
 
 The target uses the `x86_64-linux-gnu-release` example and prepared local
 models. Set `PRESET` to select another build. Put the Parakeet Realtime 120M
@@ -58,3 +65,5 @@ session and virtual input.
 Set `AILO_SPEECH_TEST_EOU_MODEL` to the Realtime 120M GGUF and
 `AILO_SPEECH_TEST_PUNCTUATION` to the prepared directory to test dictation.
 Set `AILO_SPEECH_TEST_VAD` to exercise silence endpoints.
+Set `AILO_SPEECH_TEST_DIARIZATION` and `AILO_SPEECH_TEST_TURNS_PCM` to test
+speaker turns with Parakeet's `two_speakers.wav` converted to float PCM.

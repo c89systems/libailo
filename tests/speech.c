@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define CHECK(condition)                                                       \
   do {                                                                         \
@@ -36,6 +37,36 @@ struct speech_events {
   size_t interims, finals;
   char final_text[2048];
 };
+
+struct speaker_turns {
+  size_t samples, first_preview, finals, changes, overlaps;
+  unsigned speakers, last_speaker;
+};
+
+static int collect_turn(void *user, ailo_speech_event event, unsigned speaker,
+                        unsigned flags, const char *text, size_t count) {
+  struct speaker_turns *turns = user;
+  CHECK(speaker <= 8 && (flags & ~AILO_SPEECH_TURN_OVERLAP) == 0);
+  CHECK(count > 0 && count <= AILO_SPEECH_UTTERANCE_MAX_BYTES);
+  if (event == AILO_SPEECH_INTERIM) {
+    if (speaker && turns->first_preview == 0)
+      turns->first_preview = turns->samples;
+    return 1;
+  }
+  CHECK(event == AILO_SPEECH_FINAL);
+  ++turns->finals;
+  if (flags & AILO_SPEECH_TURN_OVERLAP)
+    ++turns->overlaps;
+  if (speaker) {
+    turns->speakers |= 1U << (speaker - 1);
+    if (speaker != turns->last_speaker) {
+      ++turns->changes;
+      turns->last_speaker = speaker;
+    }
+  }
+  printf("[speaker %u flags %u] %.*s\n", speaker, flags, (int)count, text);
+  return 1;
+}
 
 static int collect_event(void *user, ailo_speech_event event, const char *text,
                          size_t count) {
@@ -90,7 +121,14 @@ static void arguments(void) {
         AILO_INVALID_ARGUMENT);
   CHECK(ailo_speech_stream_finish(NULL, &error) == AILO_INVALID_ARGUMENT);
   CHECK(ailo_audio_capture_open(NULL, &error) == AILO_INVALID_ARGUMENT);
+  CHECK(ailo_audio_capture_open_playback(NULL, &error) ==
+        AILO_INVALID_ARGUMENT);
+  CHECK(ailo_speech_stream_open_turns(NULL, NULL, collect_turn, NULL, &stream,
+                                      &error) == AILO_INVALID_ARGUMENT);
+  CHECK(stream == NULL);
   CHECK(ailo_audio_capture_open(&capture, &error) == AILO_IO_FAILED);
+  CHECK(capture == NULL);
+  CHECK(ailo_audio_capture_open_playback(&capture, &error) == AILO_IO_FAILED);
   CHECK(capture == NULL);
   CHECK(ailo_audio_capture_read(NULL, &sample, 1, &frames, 5, &error) ==
         AILO_INVALID_ARGUMENT);
@@ -267,6 +305,72 @@ static void trained_vad(const char *path, const char *pcm_path,
   fclose(source);
 }
 
+static double monotonic_seconds(void) {
+  struct timespec now;
+  CHECK(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
+  return (double)now.tv_sec + (double)now.tv_nsec / 1e9;
+}
+
+static void trained_turns(const char *path, const char *pcm_path,
+                          ailo_backend_policy backend, const char *diarization,
+                          const char *vad, unsigned expected_changes) {
+  ailo_speech_model_config model_config = {0};
+  ailo_speech_turn_config config = {0};
+  struct speaker_turns turns = {0};
+  ailo_speech_model *model;
+  ailo_speech_stream *stream;
+  ailo_error error;
+  ailo_status status;
+  float pcm[640];
+  size_t count;
+  double start;
+  FILE *source = fopen(pcm_path, "rb");
+  CHECK(source != NULL);
+  model_config.local_path = path;
+  model_config.backend = backend;
+  CHECK(ailo_speech_model_open(&model_config, &model, &error) == AILO_OK);
+  config.language = "en-US";
+  config.diarization_path = path;
+  CHECK(ailo_speech_stream_open_turns(model, &config, collect_turn, &turns,
+                                      &stream, &error) == AILO_MODEL_FAILED);
+  CHECK(stream == NULL);
+  config.diarization_path = diarization;
+  config.vad_path = vad;
+  status = ailo_speech_stream_open_turns(model, &config, collect_turn, &turns,
+                                         &stream, &error);
+  if (status != AILO_OK)
+    fprintf(stderr, "%s\n", error.message);
+  CHECK(status == AILO_OK);
+  ailo_speech_model_close(model);
+  start = monotonic_seconds();
+  while ((count = fread(pcm, sizeof(float), 640, source)) > 0) {
+    turns.samples += count;
+    status = ailo_speech_stream_push(stream, pcm, count, &error);
+    if (status != AILO_OK)
+      fprintf(stderr, "%s\n", error.message);
+    CHECK(status == AILO_OK);
+  }
+  CHECK(!ferror(source));
+  CHECK(turns.first_preview > 0 &&
+        turns.first_preview < 3 * AILO_SPEECH_SAMPLE_RATE);
+  CHECK(turns.finals > 0);
+  CHECK(ailo_speech_stream_finish(stream, &error) == AILO_OK);
+  printf("First attributed preview at %.3fs audio. Processed %.2fs audio in "
+         "%.2fs.\n",
+         (double)turns.first_preview / AILO_SPEECH_SAMPLE_RATE,
+         (double)turns.samples / AILO_SPEECH_SAMPLE_RATE,
+         monotonic_seconds() - start);
+  fflush(stdout);
+  CHECK((turns.speakers & 3) == 3);
+  if (expected_changes)
+    CHECK(turns.speakers == 3 && turns.changes == expected_changes);
+  else
+    CHECK(turns.overlaps > 0);
+  CHECK(ailo_speech_stream_finish(stream, &error) == AILO_INVALID_ARGUMENT);
+  ailo_speech_stream_close(stream);
+  fclose(source);
+}
+
 static void trained_punctuation(const char *path, const char *vocab) {
   static const char speech[] =
       "and so my fellow americans ask not what your country can do for you "
@@ -329,12 +433,17 @@ struct trained_input {
   ailo_backend_policy backend;
   const char *mode;
   const char *vad;
+  const char *diarization;
+  unsigned expected_changes;
 };
 
 static void *train_worker(void *data) {
   const struct trained_input *input = data;
   if (strcmp(input->mode, "events") == 0)
     trained_events(input->path, input->pcm, input->backend);
+  else if (input->diarization)
+    trained_turns(input->path, input->pcm, input->backend, input->diarization,
+                  input->vad, input->expected_changes);
   else if (input->vad)
     trained_vad(input->path, input->pcm, input->vad);
   else if (strcmp(input->mode, "punctuation") == 0)
@@ -350,14 +459,18 @@ int main(int argc, char **argv) {
   else if (argc == 4 ||
            (argc == 5 && (strcmp(argv[4], "events") == 0 ||
                           strcmp(argv[4], "punctuation") == 0)) ||
-           (argc == 6 && strcmp(argv[4], "vad") == 0)) {
+           (argc == 6 && strcmp(argv[4], "vad") == 0) ||
+           ((argc == 7 || argc == 8) && strcmp(argv[4], "turns") == 0)) {
     struct trained_input input;
     pthread_t worker;
     pthread_attr_t attributes;
     input.path = argv[1];
     input.pcm = argv[2];
     input.mode = argc >= 5 ? argv[4] : "";
-    input.vad = argc == 6 ? argv[5] : NULL;
+    input.vad = argc == 6 ? argv[5] : argc >= 7 && *argv[6] ? argv[6] : NULL;
+    input.diarization = argc >= 7 ? argv[5] : NULL;
+    input.expected_changes =
+        argc == 8 ? (unsigned)strtoul(argv[7], NULL, 10) : 4;
     input.backend = strcmp(argv[3], "vulkan") == 0 ? AILO_BACKEND_VULKAN
                                                    : AILO_BACKEND_AUTO;
     CHECK(pthread_attr_init(&attributes) == 0);

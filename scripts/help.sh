@@ -48,6 +48,8 @@ test-scalar-matrix                 Run scalar/bridge checks on four Linux target
 example-smoke-local                Build and exercise local C89 examples.
 dictation [DICTATION_BACKEND=cpu|vulkan]
                                   Start live English dictation with prepared local models.
+dictation-mix [DICTATION_DIARIZATION=FILE]
+                                  Transcribe the default desktop audio output, optionally with speaker labels.
 upstream-inventory                Compare pinned public compiler AST declarations.
 generate-native                   Regenerate tracked bindings from the AST inventory.
 facade-coverage                   Require complete coverage of the pinned public C API.

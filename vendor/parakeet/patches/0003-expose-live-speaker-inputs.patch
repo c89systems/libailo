@@ -1,0 +1,80 @@
+--- a/src/streaming.hpp
++++ b/src/streaming.hpp
+@@ -82,6 +82,12 @@
+     std::vector<int32_t> feed_mel_chunk(const std::vector<float>& mel_chunk,
+                                         int n_frames, bool is_last = false);
+ 
++    // Local timestamps and valid encoder frames for callers that supply their
++    // own bounded word and transcript state.
++    std::vector<int32_t> feed_mel_chunk(const std::vector<float>& mel_chunk,
++                                        int n_frames, bool is_last,
++                                        std::vector<TokenInfo>* tokens, int* frames);
++
+     // Flush the end-of-stream tail. Mirrors NeMo's final-chunk keep_all_outputs:
+     // re-feeds the LAST buffered mel chunk (if the caller did not already mark it
+     // is_last) so the trailing encoder frames complete, decoding any remaining
+--- a/src/streaming.cpp
++++ b/src/streaming.cpp
+@@ -95,12 +95,20 @@
+ 
+ std::vector<int32_t> StreamingSession::feed_mel_chunk(const std::vector<float>& mel_chunk,
+                                                       int n_frames, bool is_last) {
++    return feed_mel_chunk(mel_chunk, n_frames, is_last, nullptr, nullptr);
++}
++
++std::vector<int32_t> StreamingSession::feed_mel_chunk(const std::vector<float>& mel_chunk,
++                                                      int n_frames, bool is_last,
++                                                      std::vector<TokenInfo>* tokens, int* frames) {
+     // 1. Encoder step: the chunk's valid encoder frames, row-major [valid, d_model]
+     //    (d_model fastest) — exactly the orientation rnnt_decode_frames expects.
+     int n_valid = 0;
+     std::vector<float> enc_frames = enc_.step(mel_chunk, n_frames, is_last, n_valid);
+ 
++    if (frames) *frames = n_valid;
+     if (n_valid <= 0) {
++        if (tokens) tokens->clear();
+         last_chunk_had_eou_ = false;
+         return {};
+     }
+@@ -136,7 +144,7 @@
+         rnnt_decode_frames(pred_, joint_, enc_frames, n_valid, d_model_,
+                            state_, blank_id_, max_symbols_,
+                            track_transcript_ ? &local_frames : nullptr,
+-                           track_transcript_ ? &chunk_tokens : nullptr);
++                           (track_transcript_ || tokens) ? &chunk_tokens : nullptr);
+     if (track_transcript_) enc_frame_ += n_valid;
+ 
+     // 3. Update text + EOU events; refine each new event's absolute frame index
+@@ -191,6 +199,7 @@
+         state_.last_token = -1;     // SOS sentinel (nothing emitted yet)
+         state_.have_token = false;
+     }
++    if (tokens) *tokens = std::move(chunk_tokens);
+     return emitted;
+ }
+ 
+--- a/src/diar_pcm_stream.hpp
++++ b/src/diar_pcm_stream.hpp
+@@ -14,6 +14,7 @@
+ class DiarPcmStream {
+ public:
+     DiarPcmStream(const DiarizationModel& m, DiarLatency latency);
++    DiarPcmStream(const ModelLoader& m, DiarLatency latency);
+     ~DiarPcmStream();
+     DiarPcmStream(const DiarPcmStream&) = delete;
+     DiarPcmStream& operator=(const DiarPcmStream&) = delete;
+--- a/src/diar_pcm_stream.cpp
++++ b/src/diar_pcm_stream.cpp
+@@ -7,8 +7,10 @@
+ namespace pk {
+ 
+ DiarPcmStream::DiarPcmStream(const DiarizationModel& m, DiarLatency latency)
+-    : hop_length_((int)m.config().hop_length) {
+-    const ModelLoader& ml = m.loader();
++    : DiarPcmStream(m.loader(), latency) {}
++
++DiarPcmStream::DiarPcmStream(const ModelLoader& ml, DiarLatency latency)
++    : hop_length_((int)ml.config().hop_length) {
+     sd_  = std::make_unique<StreamingDiarization>(ml, diar_stream_config(latency, ml.config()));
+     mel_ = std::make_unique<StreamingMel>(ml);
+ }

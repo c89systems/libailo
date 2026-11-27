@@ -62,6 +62,31 @@ ailo_status ailo_speech_stream_open_events(ailo_speech_model *,
 ailo_status ailo_speech_stream_open_events_with_vad(
     ailo_speech_model *, const char *language, const char *vad_path,
     ailo_speech_event_sink, void *user, ailo_speech_stream **, ailo_error *);
+
+#define AILO_SPEECH_TURN_OVERLAP 1U
+
+typedef struct ailo_speech_turn_config {
+  const char *language;
+  const char *vad_path;         /* NULL disables silence endpoints. */
+  const char *diarization_path; /* NULL disables speaker attribution. */
+  int diarization_threads;      /* 0 selects four CPU threads. */
+} ailo_speech_turn_config;
+
+/** Same lifetime and return rules as ailo_speech_event_sink. Speakers are
+ * numbered from 1 within the stream. 0 means unknown or disabled. Flags can
+ * include AILO_SPEECH_TURN_OVERLAP when multiple speakers were active. */
+typedef int (*ailo_speech_turn_sink)(void *, ailo_speech_event,
+                                     unsigned speaker, unsigned flags,
+                                     const char *, size_t);
+
+/** Enables speaker turns using a trusted 16 kHz Nemotron diarization GGUF.
+ * Recognition and CPU attribution share one PCM stream. Changes in speaker
+ * can commit turns even without a pause. Pass a zero-initialized config for
+ * ordinary unlabeled events. */
+ailo_status ailo_speech_stream_open_turns(ailo_speech_model *,
+                                          const ailo_speech_turn_config *,
+                                          ailo_speech_turn_sink, void *,
+                                          ailo_speech_stream **, ailo_error *);
 /** Mono normalized float PCM at 16 kHz. Input is borrowed for this call.
  * Call operations on one stream serially. Streams sharing a model serialize
  * compute. A sink must not call back into the same stream. */

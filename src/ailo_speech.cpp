@@ -4,6 +4,7 @@
 #include "ailo/speech.h"
 #include "ailo_error_internal.h"
 #include "ailo_gpu_internal.hpp"
+#include "ailo_speech_diarization.hpp"
 #include "backend.hpp"
 #include "ggml_graph.hpp"
 #include "mel.hpp"
@@ -106,8 +107,10 @@ struct ailo_speech_stream {
 
   void append(const std::vector<float> &frames, int columns);
   ailo_status append_utterance(const std::vector<int32_t> &, ailo_error *);
+  ailo_status cap_utterance(ailo_error *);
   ailo_status emit_tokens(const std::vector<int32_t> &, ailo_error *);
   ailo_status publish(ailo_speech_event, size_t, ailo_error *);
+  ailo_status publish_turns(ailo_error *);
   ailo_status decode(bool finishing, ailo_error *);
   ailo_status process(const float *, size_t, bool finishing, ailo_error *);
 
@@ -115,14 +118,19 @@ struct ailo_speech_stream {
   pk::StreamingSession recognizer;
   pk::StreamingMel frontend;
   std::unique_ptr<VoiceEndpoint> endpoint;
+  std::unique_ptr<ailo::speech::Diarization> diarization;
   ailo_output_sink sink;
   ailo_speech_event_sink event_sink;
+  ailo_speech_turn_sink turn_sink = nullptr;
   void *sink_user;
   const int channels;
   // Feature-major window. Only the overlap and pending encoder chunk survive
   // an operation. Event mode also keeps the bounded current text preview.
   std::vector<float> mel;
   std::string utterance;
+  long long next_mel_sample = 0;
+  unsigned speaker = 0;
+  unsigned turn_flags = 0;
   int width = 0;
   int overlap = 0;
   bool first_chunk = true;
@@ -142,13 +150,18 @@ ailo_status ailo_speech_stream::publish(ailo_speech_event event, size_t length,
                                         ailo_error *error) {
   if (length == 0)
     return AILO_OK;
-  const auto status = sink_status(
-      event_sink(sink_user, event, utterance.data(), length), error);
+  const int accepted =
+      turn_sink ? turn_sink(sink_user, event, speaker, turn_flags,
+                            utterance.data(), length)
+                : event_sink(sink_user, event, utterance.data(), length);
+  const auto status = sink_status(accepted, error);
   if (event == AILO_SPEECH_FINAL) {
     size_t next = length;
     while (next < utterance.size() && utterance[next] == ' ')
       ++next;
     utterance.erase(0, next);
+    if (utterance.empty())
+      turn_flags = 0;
   }
   return status;
 }
@@ -159,6 +172,10 @@ ailo_speech_stream::append_utterance(const std::vector<int32_t> &ids,
   const auto &pieces = model->loader.config().tokenizer_pieces;
   utterance += pk::detokenize(pieces, pk::strip_special_tokens(pieces, ids),
                               utterance.empty());
+  return cap_utterance(error);
+}
+
+ailo_status ailo_speech_stream::cap_utterance(ailo_error *error) {
   // Long stretches without a model endpoint still consume bounded memory.
   // Prefer a word boundary. For a single long word also preserve UTF-8.
   while (utterance.size() > AILO_SPEECH_UTTERANCE_MAX_BYTES) {
@@ -181,7 +198,7 @@ ailo_speech_stream::append_utterance(const std::vector<int32_t> &ids,
 ailo_status ailo_speech_stream::emit_tokens(const std::vector<int32_t> &ids,
                                             ailo_error *error) {
   const auto &pieces = model->loader.config().tokenizer_pieces;
-  if (!event_sink) {
+  if (!event_sink && !turn_sink) {
     const auto text = pk::detokenize(
         pieces, pk::strip_special_tokens(pieces, ids), first_text);
     if (text.empty())
@@ -216,6 +233,31 @@ ailo_status ailo_speech_stream::emit_tokens(const std::vector<int32_t> &ids,
              : status;
 }
 
+ailo_status ailo_speech_stream::publish_turns(ailo_error *error) {
+  bool changed = false;
+  for (const auto &word : diarization->take_ready(ended)) {
+    if (word.text.empty() || speaker != word.speaker) {
+      const auto status = publish(AILO_SPEECH_FINAL, utterance.size(), error);
+      if (status != AILO_OK)
+        return status;
+      changed = false;
+    }
+    if (word.text.empty())
+      continue;
+    speaker = word.speaker;
+    turn_flags |= word.flags;
+    if (!utterance.empty())
+      utterance += ' ';
+    utterance += word.text;
+    const auto status = cap_utterance(error);
+    if (status != AILO_OK)
+      return status;
+    changed = true;
+  }
+  return changed ? publish(AILO_SPEECH_INTERIM, utterance.size(), error)
+                 : AILO_OK;
+}
+
 void ailo_speech_stream::append(const std::vector<float> &frames, int columns) {
   if (columns == 0)
     return;
@@ -229,6 +271,9 @@ void ailo_speech_stream::append(const std::vector<float> &frames, int columns) {
   }
   mel.swap(next);
   width += columns;
+  if (diarization)
+    next_mel_sample +=
+        static_cast<long long>(columns) * model->loader.config().hop_length;
 }
 
 ailo_status ailo_speech_stream::decode(bool finishing, ailo_error *error) {
@@ -247,10 +292,14 @@ ailo_status ailo_speech_stream::decode(bool finishing, ailo_error *error) {
                   window.begin() + static_cast<size_t>(channel) * used);
 
     std::vector<int32_t> ids;
+    std::vector<pk::TokenInfo> timed;
+    int decoded_frames = 0;
     {
       std::lock_guard<std::mutex> lock(model->compute);
       const pk::BackendScope route(model->backend);
-      ids = recognizer.feed_mel_chunk(window, used, finishing && used == width);
+      ids = recognizer.feed_mel_chunk(window, used, finishing && used == width,
+                                      diarization ? &timed : nullptr,
+                                      diarization ? &decoded_frames : nullptr);
     }
 
     overlap = std::min(used, recognizer.pre_encode_cache_size());
@@ -264,11 +313,20 @@ ailo_status ailo_speech_stream::decode(bool finishing, ailo_error *error) {
     width = remaining;
     first_chunk = false;
 
-    const auto status = emit_tokens(ids, error);
-    if (status != AILO_OK)
-      return status;
+    if (diarization) {
+      diarization->decode(timed, decoded_frames);
+    } else {
+      const auto status = emit_tokens(ids, error);
+      if (status != AILO_OK)
+        return status;
+    }
   }
-  if (finishing && event_sink)
+  if (diarization) {
+    if (finishing)
+      diarization->boundary();
+    return publish_turns(error);
+  }
+  if (finishing && (event_sink || turn_sink))
     return publish(AILO_SPEECH_FINAL, utterance.size(), error);
   return AILO_OK;
 }
@@ -292,6 +350,8 @@ ailo_status ailo_speech_stream::process(const float *pcm, size_t frames,
       const auto features =
           frontend.feed(pcm, static_cast<int>(count), columns);
       append(features, columns);
+      if (diarization)
+        diarization->observe(pcm, static_cast<int>(count), false);
       auto status = decode(false, error);
       if (status == AILO_OK && endpoint && endpoint->observe(pcm, count)) {
         // Flush the last encoder window and start the next utterance with
@@ -302,6 +362,8 @@ ailo_status ailo_speech_stream::process(const float *pcm, size_t frames,
           mel.clear();
           width = overlap = 0;
           first_chunk = true;
+          if (diarization)
+            diarization->start_encoder(next_mel_sample);
         }
       }
       if (status != AILO_OK) {
@@ -313,6 +375,8 @@ ailo_status ailo_speech_stream::process(const float *pcm, size_t frames,
     }
     if (finishing) {
       ended = true;
+      if (diarization)
+        diarization->observe(nullptr, 0, true);
       int columns = 0;
       const auto tail = frontend.finalize(columns);
       append(tail, columns);
@@ -388,38 +452,48 @@ ailo_backend_policy ailo_speech_model_backend(const ailo_speech_model *model) {
 
 void ailo_speech_model_close(ailo_speech_model *model) { delete model; }
 
-static ailo_status open_stream(ailo_speech_model *model, const char *language,
+static ailo_status open_stream(ailo_speech_model *model,
+                               const ailo_speech_turn_config &config,
                                ailo_output_sink sink,
-                               ailo_speech_event_sink event_sink, void *user,
-                               const char *vad_path, ailo_speech_stream **out,
-                               ailo_error *error) {
+                               ailo_speech_event_sink event_sink,
+                               ailo_speech_turn_sink turn_sink, void *user,
+                               ailo_speech_stream **out, ailo_error *error) {
   ailo_error_clear(error);
   if (out)
     *out = nullptr;
-  if (!model || (!sink && !event_sink) || !out)
+  if (!model || (!sink && !event_sink && !turn_sink) || !out)
     return ailo_error_set(error, AILO_INVALID_ARGUMENT,
                           "Speech stream requires a model and a sink");
   try {
     auto &state = *model->model;
     const auto &metadata = state.loader.config();
     const auto &prompt = metadata.prompt;
+    const char *language = config.language;
     if (language && *language && prompt.present &&
         prompt.lang_to_index(language) < 0)
       return ailo_error_set(
           error, AILO_INVALID_ARGUMENT,
           "Speech model does not support the requested locale");
-    if (event_sink && !vad_path &&
+    if ((event_sink || turn_sink) && !config.vad_path &&
+        !config.diarization_path &&
         std::find(metadata.tokenizer_pieces.begin(),
                   metadata.tokenizer_pieces.end(),
                   "<EOU>") == metadata.tokenizer_pieces.end())
       return ailo_error_set(error, AILO_UNSUPPORTED,
                             "Speech events require an end-of-utterance model");
-    std::lock_guard<std::mutex> lock(state.compute);
-    const pk::BackendScope route(state.backend);
-    auto stream = std::make_unique<ailo_speech_stream>(model->model, language,
-                                                       sink, event_sink, user);
-    if (vad_path)
-      stream->endpoint = std::make_unique<VoiceEndpoint>(vad_path);
+    std::unique_ptr<ailo_speech_stream> stream;
+    {
+      std::lock_guard<std::mutex> lock(state.compute);
+      const pk::BackendScope route(state.backend);
+      stream = std::make_unique<ailo_speech_stream>(model->model, language,
+                                                    sink, event_sink, user);
+    }
+    stream->turn_sink = turn_sink;
+    if (config.vad_path)
+      stream->endpoint = std::make_unique<VoiceEndpoint>(config.vad_path);
+    if (config.diarization_path)
+      stream->diarization = std::make_unique<ailo::speech::Diarization>(
+          config.diarization_path, config.diarization_threads, metadata);
     *out = stream.release();
     return AILO_OK;
   } catch (const std::bad_alloc &) {
@@ -434,7 +508,8 @@ ailo_status ailo_speech_stream_open(ailo_speech_model *model,
                                     const char *language, ailo_output_sink sink,
                                     void *user, ailo_speech_stream **out,
                                     ailo_error *error) {
-  return open_stream(model, language, sink, nullptr, user, nullptr, out, error);
+  return open_stream(model, {language, nullptr, nullptr, 0}, sink, nullptr,
+                     nullptr, user, out, error);
 }
 
 ailo_status ailo_speech_stream_open_events(ailo_speech_model *model,
@@ -442,7 +517,8 @@ ailo_status ailo_speech_stream_open_events(ailo_speech_model *model,
                                            ailo_speech_event_sink sink,
                                            void *user, ailo_speech_stream **out,
                                            ailo_error *error) {
-  return open_stream(model, language, nullptr, sink, user, nullptr, out, error);
+  return open_stream(model, {language, nullptr, nullptr, 0}, nullptr, sink,
+                     nullptr, user, out, error);
 }
 
 ailo_status ailo_speech_stream_open_events_with_vad(
@@ -455,8 +531,24 @@ ailo_status ailo_speech_stream_open_events_with_vad(
     return ailo_error_set(error, AILO_INVALID_ARGUMENT,
                           "Speech events require a Silero VAD model path");
   }
-  return open_stream(model, language, nullptr, sink, user, vad_path, out,
-                     error);
+  return open_stream(model, {language, vad_path, nullptr, 0}, nullptr, sink,
+                     nullptr, user, out, error);
+}
+
+ailo_status ailo_speech_stream_open_turns(ailo_speech_model *model,
+                                          const ailo_speech_turn_config *config,
+                                          ailo_speech_turn_sink sink,
+                                          void *user, ailo_speech_stream **out,
+                                          ailo_error *error) {
+  if (!config || (config->vad_path && !*config->vad_path) ||
+      (config->diarization_path && !*config->diarization_path) ||
+      config->diarization_threads < 0 || config->diarization_threads > 256) {
+    if (out)
+      *out = nullptr;
+    return ailo_error_set(error, AILO_INVALID_ARGUMENT,
+                          "Speech turns require valid stream options");
+  }
+  return open_stream(model, *config, nullptr, nullptr, sink, user, out, error);
 }
 
 ailo_status ailo_speech_stream_push(ailo_speech_stream *stream,

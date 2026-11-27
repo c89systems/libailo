@@ -118,8 +118,8 @@ static const struct pw_stream_events capture_events = {
     .process = capture_process,
 };
 
-ailo_status ailo_audio_capture_open(ailo_audio_capture **out,
-                                    ailo_error *error) {
+static ailo_status capture_open(ailo_audio_capture **out, int playback,
+                                ailo_error *error) {
   ailo_error_clear(error);
   if (!out)
     return ailo_error_set(error, AILO_INVALID_ARGUMENT,
@@ -136,13 +136,16 @@ ailo_status ailo_audio_capture_open(ailo_audio_capture **out,
     goto unavailable;
   struct pw_properties *props = pw_properties_new(
       PW_KEY_CONFIG_NAME, "ailo-capture.conf", PW_KEY_NODE_NAME,
-      "ailo-default-input", PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY,
-      "Capture", PW_KEY_MEDIA_ROLE, "Communication", NULL);
+      playback ? "ailo-playback-mix" : "ailo-default-input", PW_KEY_MEDIA_TYPE,
+      "Audio", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE,
+      playback ? "Music" : "Communication", PW_KEY_STREAM_CAPTURE_SINK,
+      playback ? "true" : "false", NULL);
   if (!props)
     goto unavailable;
   capture->stream = pw_stream_new_simple(pw_thread_loop_get_loop(capture->loop),
-                                         "ailo default input", props,
-                                         &capture_events, capture);
+                                         playback ? "ailo playback mix"
+                                                  : "ailo default input",
+                                         props, &capture_events, capture);
   if (!capture->stream)
     goto unavailable;
 
@@ -166,8 +169,20 @@ ailo_status ailo_audio_capture_open(ailo_audio_capture **out,
 
 unavailable:
   ailo_audio_capture_close(capture);
-  return ailo_error_set(error, AILO_IO_FAILED,
-                        "Could not open the default PipeWire session input");
+  return ailo_error_set(
+      error, AILO_IO_FAILED,
+      playback ? "Could not open the default PipeWire sink monitor"
+               : "Could not open the default PipeWire session input");
+}
+
+ailo_status ailo_audio_capture_open(ailo_audio_capture **out,
+                                    ailo_error *error) {
+  return capture_open(out, 0, error);
+}
+
+ailo_status ailo_audio_capture_open_playback(ailo_audio_capture **out,
+                                             ailo_error *error) {
+  return capture_open(out, 1, error);
 }
 
 ailo_status ailo_audio_capture_read(ailo_audio_capture *capture, float *out,

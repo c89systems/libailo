@@ -16,8 +16,9 @@
 
 static volatile sig_atomic_t stopping;
 static const char usage[] = "Usage: ailo_transcribe_example MODEL.gguf "
-                            "[--punctuation MODEL.mnn VOCAB.gguf "
-                            "[--vad MODEL.gguf]] [--vulkan]\n";
+                            "[--punctuation MODEL.mnn VOCAB.gguf] "
+                            "[--vad MODEL.gguf] [--diarization MODEL.gguf] "
+                            "[--mix] [--vulkan]\n";
 
 struct display {
   ailo_speech_punctuation *formatter;
@@ -29,6 +30,8 @@ struct display {
   int preview;
   int context_clipped;
   int committed;
+  int speaker_labels;
+  char label[40];
 };
 
 static void stop(int signal_number) {
@@ -72,9 +75,13 @@ static int print_preview(void *user, const void *bytes, size_t count) {
   struct winsize size;
   const char *text = bytes;
   size_t columns = 80;
+  size_t label_size = strlen(display->label);
   int clipped, written;
   if (ioctl(STDERR_FILENO, TIOCGWINSZ, &size) == 0 && size.ws_col)
     columns = size.ws_col;
+  if (label_size >= columns - 1)
+    label_size = 0;
+  columns -= label_size;
   /* A preview must fit on one row. The UTF-8 byte limit is conservative
    * for wide characters and leaves the terminal's last column unused. */
   clipped = display->context_clipped || count >= columns;
@@ -94,7 +101,8 @@ static int print_preview(void *user, const void *bytes, size_t count) {
   } else if (fputs("\r\033[K", stderr) < 0) {
     return -1;
   }
-  written = (!clipped || fputs("... ", stderr) >= 0) &&
+  written = fwrite(display->label, 1, label_size, stderr) == label_size &&
+            (!clipped || fputs("... ", stderr) >= 0) &&
             fwrite(text, 1, count, stderr) == count;
   if (display->shared_terminal && fputs("\033[?7h\0338", stderr) < 0)
     return -1;
@@ -136,15 +144,25 @@ static FILE *transcript_output(void) {
 static int print_utterance(void *user, const void *bytes, size_t count) {
   struct display *display = user;
   if ((display->committed && fputc(' ', display->output) == EOF) ||
+      fputs(display->label, display->output) < 0 ||
       print_text(display->output, bytes, count) < 0)
     return -1;
   display->committed = 1;
   return 1;
 }
 
-static int print_event(void *user, ailo_speech_event event, const char *text,
-                       size_t count) {
+static int print_event(void *user, ailo_speech_event event, unsigned speaker,
+                       unsigned flags, const char *text, size_t count) {
   struct display *display = user;
+  if (display->speaker_labels) {
+    if (speaker)
+      snprintf(display->label, sizeof(display->label), "[Person %u%s] ",
+               speaker, flags & AILO_SPEECH_TURN_OVERLAP ? ", overlap" : "");
+    else
+      strcpy(display->label, flags & AILO_SPEECH_TURN_OVERLAP
+                                 ? "[Overlap] "
+                                 : "[Unknown speaker] ");
+  }
   if (event == AILO_SPEECH_INTERIM) {
     const char *context;
     if (!display->terminal ||
@@ -155,22 +173,28 @@ static int print_event(void *user, ailo_speech_event event, const char *text,
     context = text_tail(text, &count, PREVIEW_CONTEXT_BYTES);
     display->context_clipped = context != text;
     display->preview_frames = 0;
+    if (!display->formatter)
+      return print_preview(display, context, count);
     return ailo_speech_punctuation_apply(display->formatter, context, count,
                                          print_preview, display,
                                          &display->error) == AILO_OK
                ? 1
                : -1;
   }
-  return clear_preview(display) &&
-                 ailo_speech_punctuation_apply(display->formatter, text, count,
-                                               print_utterance, display,
-                                               &display->error) == AILO_OK
+  if (!clear_preview(display))
+    return -1;
+  if (!display->formatter)
+    return print_utterance(display, text, count);
+  return ailo_speech_punctuation_apply(display->formatter, text, count,
+                                       print_utterance, display,
+                                       &display->error) == AILO_OK
              ? 1
              : -1;
 }
 
 int main(int argc, char **argv) {
   ailo_speech_model_config config = {0};
+  ailo_speech_turn_config turns = {0};
   ailo_speech_model *model = NULL;
   ailo_speech_stream *stream = NULL;
   ailo_audio_capture *capture = NULL;
@@ -178,13 +202,14 @@ int main(int argc, char **argv) {
   struct display display = {0};
   ailo_status status;
   ailo_error error;
-  const char *punctuation = NULL, *vocab = NULL, *vad = NULL;
+  const char *punctuation = NULL, *vocab = NULL;
   float pcm[320];
   size_t frames;
-  int i;
+  int i, playback = 0, use_events;
   if (argc == 2 && strcmp(argv[1], "--help") == 0) {
     fputs(usage, stdout);
-    puts("Transcribe English from the default PipeWire input. Ctrl+C stops.");
+    puts("Transcribe English from PipeWire. --mix listens to desktop playback. "
+         "Ctrl+C stops.");
     return 0;
   }
   if (argc < 2) {
@@ -199,17 +224,22 @@ int main(int argc, char **argv) {
              argc - i > 2) {
       punctuation = argv[++i];
       vocab = argv[++i];
-    } else if (strcmp(argv[i], "--vad") == 0 && !vad && argc - i > 1) {
-      vad = argv[++i];
+    } else if (strcmp(argv[i], "--vad") == 0 && !turns.vad_path &&
+               argc - i > 1) {
+      turns.vad_path = argv[++i];
+    } else if (strcmp(argv[i], "--diarization") == 0 &&
+               !turns.diarization_path && argc - i > 1) {
+      turns.diarization_path = argv[++i];
+    } else if (strcmp(argv[i], "--mix") == 0 && !playback) {
+      playback = 1;
     } else {
       fputs(usage, stderr);
       return 2;
     }
   }
-  if (vad && !punctuation) {
-    fputs("ailo_transcribe_example: --vad requires --punctuation\n", stderr);
-    return 2;
-  }
+  turns.language = "en-US";
+  use_events = punctuation || turns.vad_path || turns.diarization_path;
+  display.speaker_labels = turns.diarization_path != NULL;
   memset(&action, 0, sizeof(action));
   action.sa_handler = stop;
   sigemptyset(&action.sa_mask);
@@ -220,7 +250,7 @@ int main(int argc, char **argv) {
   config.local_path = argv[1];
   display.terminal = isatty(STDERR_FILENO);
   display.shared_terminal = display.terminal && transcript_shares_terminal();
-  display.output = punctuation ? transcript_output() : stdout;
+  display.output = use_events ? transcript_output() : stdout;
   if (!display.output) {
     perror("ailo_transcribe_example: transcript output");
     return 1;
@@ -229,21 +259,19 @@ int main(int argc, char **argv) {
   if (status == AILO_OK && !stopping && punctuation)
     status = ailo_speech_punctuation_open(punctuation, vocab,
                                           &display.formatter, &error);
-  if (punctuation)
+  if (use_events)
     fflush(stdout);
   if (status == AILO_OK && !stopping) {
-    if (vad)
-      status = ailo_speech_stream_open_events_with_vad(
-          model, "en-US", vad, print_event, &display, &stream, &error);
-    else if (display.formatter)
-      status = ailo_speech_stream_open_events(model, "en-US", print_event,
-                                              &display, &stream, &error);
+    if (use_events)
+      status = ailo_speech_stream_open_turns(model, &turns, print_event,
+                                             &display, &stream, &error);
     else
       status = ailo_speech_stream_open(model, "en-US", print_text, stdout,
                                        &stream, &error);
   }
   if (status == AILO_OK && !stopping)
-    status = ailo_audio_capture_open(&capture, &error);
+    status = playback ? ailo_audio_capture_open_playback(&capture, &error)
+                      : ailo_audio_capture_open(&capture, &error);
   while (status == AILO_OK && !stopping) {
     status = ailo_audio_capture_read(capture, pcm, sizeof(pcm) / sizeof(pcm[0]),
                                      &frames, 50, &error);
@@ -263,7 +291,7 @@ int main(int argc, char **argv) {
   ailo_speech_stream_close(stream);
   ailo_speech_punctuation_close(display.formatter);
   ailo_speech_model_close(model);
-  if (punctuation && fclose(display.output) != 0 && status == AILO_OK) {
+  if (use_events && fclose(display.output) != 0 && status == AILO_OK) {
     perror("ailo_transcribe_example: transcript output");
     return 1;
   }

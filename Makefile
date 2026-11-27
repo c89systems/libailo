@@ -103,18 +103,19 @@ test-scalar-matrix:
 	scripts/test_scalar_matrix.sh
 example-smoke-local: build
 	ctest --preset "$(PRESET)" --output-on-failure -j1 -L example-smoke
-.PHONY: dictation
-dictation: export PRESET = x86_64-linux-gnu-release
-dictation: export DICTATION_BACKEND ?= cpu
-dictation: export DICTATION_MODEL ?= $(firstword $(wildcard \
+.PHONY: dictation dictation-mix
+dictation dictation-mix: export PRESET = x86_64-linux-gnu-release
+dictation dictation-mix: export DICTATION_BACKEND ?= cpu
+dictation dictation-mix: export DICTATION_MODEL ?= $(firstword $(wildcard \
   build/realtime_eou_120m-v1-q8_0.gguf \
   build/asr-investigation/realtime_eou_120m-v1-q8_0.gguf) build/realtime_eou_120m-v1-q8_0.gguf)
-dictation: export DICTATION_PUNCTUATION ?= $(firstword $(foreach dir, \
+dictation dictation-mix: export DICTATION_PUNCTUATION ?= $(firstword $(foreach dir, \
   build/punctuation build/asr-investigation/pnc-qualified, \
   $(if $(and $(wildcard $(dir)/punctuation.mnn),$(wildcard $(dir)/vocab.gguf)),$(dir))) build/punctuation)
-dictation: export DICTATION_VAD ?= $(firstword $(wildcard \
+dictation dictation-mix: export DICTATION_VAD ?= $(firstword $(wildcard \
   build/silero-vad-f32.gguf build/asr-investigation/silero-vad-f32.gguf) build/silero-vad-f32.gguf)
-dictation:
+dictation dictation-mix: export DICTATION_DIARIZATION ?=
+dictation dictation-mix:
 	@case "$$DICTATION_BACKEND" in \
 	  cpu) set -- ;; \
 	  vulkan) set -- --vulkan ;; \
@@ -125,15 +126,20 @@ dictation:
 	  printf 'dictation: missing %s. Build the examples with make build PRESET=%s.\n' "$$example" "$$PRESET" >&2; \
 	  exit 1; \
 	fi; \
-	for file in "$$DICTATION_MODEL" "$$DICTATION_PUNCTUATION/punctuation.mnn" "$$DICTATION_PUNCTUATION/vocab.gguf" "$$DICTATION_VAD"; do \
+	[ "$@" != dictation-mix ] || set -- "$$@" --mix; \
+	[ -z "$$DICTATION_DIARIZATION" ] || set -- "$$@" --diarization "$$DICTATION_DIARIZATION"; \
+	[ -z "$$DICTATION_VAD" ] || set -- "$$@" --vad "$$DICTATION_VAD"; \
+	if [ -n "$$DICTATION_PUNCTUATION" ]; then \
+		set -- "$$@" --punctuation "$$DICTATION_PUNCTUATION/punctuation.mnn" "$$DICTATION_PUNCTUATION/vocab.gguf"; \
+	fi; \
+	for file in "$$DICTATION_MODEL" "$$@"; do \
+	  case "$$file" in --*) continue ;; esac; \
 	  if [ ! -f "$$file" ] || [ ! -r "$$file" ]; then \
 	    printf 'dictation: cannot read %s. See docs/speech.md for model setup.\n' "$$file" >&2; \
 	    exit 1; \
 	  fi; \
 	done; \
-	exec "$$example" "$$DICTATION_MODEL" --punctuation \
-	  "$$DICTATION_PUNCTUATION/punctuation.mnn" "$$DICTATION_PUNCTUATION/vocab.gguf" \
-	  --vad "$$DICTATION_VAD" "$$@"
+	exec "$$example" "$$DICTATION_MODEL" "$$@"
 generate-native:
 	python3 scripts/generate_native.py
 facade-coverage:
