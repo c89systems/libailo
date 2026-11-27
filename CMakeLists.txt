@@ -365,6 +365,14 @@ if(AILO_BUILD_TESTS)
         set_tests_properties(speech-turns-overlap
           PROPERTIES TIMEOUT 120 LABELS "speech;trained" RUN_SERIAL true)
       endif()
+      if(linkage STREQUAL "shared" AND AILO_SPEECH_TEST_EOU_MODEL AND AILO_SPEECH_TEST_DIARIZATION AND AILO_SPEECH_TEST_TURNS_PCM AND AILO_SPEECH_TEST_VAD AND AILO_SPEECH_TEST_PUNCTUATION)
+        add_test(NAME speech-receiver COMMAND ailo_speech_shared_test
+          "${AILO_SPEECH_TEST_EOU_MODEL}" "${AILO_SPEECH_TEST_TURNS_PCM}" cpu receiver
+          "${AILO_SPEECH_TEST_DIARIZATION}" "${AILO_SPEECH_TEST_VAD}"
+          "${AILO_SPEECH_TEST_PUNCTUATION}")
+        set_tests_properties(speech-receiver
+          PROPERTIES TIMEOUT 120 LABELS "speech;trained" RUN_SERIAL true)
+      endif()
       add_executable(ailo_mnn_${linkage}_test tests/mnn.c tests/mnn_worker.cpp)
       target_link_libraries(ailo_mnn_${linkage}_test PRIVATE ailo_${linkage} Threads::Threads)
       target_compile_features(ailo_mnn_${linkage}_test PRIVATE cxx_std_17)

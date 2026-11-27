@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "ailo/speech.h"
 #include "ailo/audio_capture.h"
+#include "ailo/speech_receiver.h"
 #include <ctype.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -88,6 +89,9 @@ static int collect_event(void *user, ailo_speech_event event, const char *text,
 
 static void arguments(void) {
   ailo_speech_model_config config = {0};
+  ailo_speech_receiver_config receiver_config =
+      ailo_speech_receiver_default_config();
+  ailo_speech_receiver *receiver = NULL;
   ailo_speech_model *model = NULL;
   ailo_speech_stream *stream = NULL;
   ailo_audio_capture *capture = NULL;
@@ -96,6 +100,14 @@ static void arguments(void) {
   float sample = 0;
   size_t frames = 99;
   CHECK(ailo_speech_model_open(NULL, &model, &error) == AILO_INVALID_ARGUMENT);
+  CHECK(receiver_config.allow_download && receiver_config.enable_vad);
+  CHECK(receiver_config.input == AILO_SPEECH_INPUT_PCM);
+  CHECK(ailo_speech_receiver_poll(NULL, 0, &error) == AILO_INVALID_ARGUMENT);
+  receiver_config.enable_punctuation = 1;
+  CHECK(ailo_speech_receiver_new(&receiver_config, collect_turn, NULL,
+                                 &receiver, &error) == AILO_INVALID_ARGUMENT);
+  CHECK(receiver == NULL);
+  ailo_speech_receiver_destroy(NULL);
   CHECK(model == NULL && error.status == AILO_INVALID_ARGUMENT);
   config.local_path = "/dev/null/ailo-invalid-model";
   CHECK(ailo_speech_model_open(&config, &model, &error) == AILO_MODEL_FAILED);
@@ -427,6 +439,78 @@ static void trained_punctuation(const char *path, const char *vocab) {
   ailo_speech_punctuation_close(model);
 }
 
+struct managed_turns {
+  struct speaker_turns turns;
+  ailo_speech_receiver *receiver;
+  int reentry_checked, punctuated;
+};
+
+static int managed_turn(void *user, ailo_speech_event event, unsigned speaker,
+                        unsigned flags, const char *text, size_t size) {
+  struct managed_turns *state = user;
+  ailo_error error;
+  if (!state->reentry_checked) {
+    CHECK(state->receiver->finish(state->receiver, &error) == AILO_BUSY);
+    state->reentry_checked = 1;
+  }
+  if (event == AILO_SPEECH_FINAL && speaker && text[size - 1] == '.')
+    state->punctuated = 1;
+  return collect_turn(&state->turns, event, speaker, flags, text, size);
+}
+
+static void trained_receiver(const char *asr_path, const char *pcm_path,
+                             const char *diar_path, const char *vad_path,
+                             const char *punctuation_dir) {
+  ailo_artifact_source asr = {0}, diarization = {0}, vad = {0};
+  ailo_artifact_source model = {0}, vocabulary = {0};
+  ailo_speech_receiver_config config = {0};
+  struct managed_turns state = {0};
+  ailo_error error;
+  ailo_status status;
+  FILE *source = fopen(pcm_path, "rb");
+  char model_path[1024], vocab_path[1024];
+  float pcm[640];
+  size_t count;
+  CHECK(source != NULL);
+  CHECK(snprintf(model_path, sizeof(model_path), "%s/punctuation.mnn",
+                 punctuation_dir) < (int)sizeof(model_path));
+  CHECK(snprintf(vocab_path, sizeof(vocab_path), "%s/vocab.gguf",
+                 punctuation_dir) < (int)sizeof(vocab_path));
+  asr.local_path = asr_path;
+  diarization.local_path = diar_path;
+  vad.local_path = vad_path;
+  model.local_path = model_path;
+  vocabulary.local_path = vocab_path;
+  config.recognizer = &asr;
+  config.diarization = &diarization;
+  config.vad = &vad;
+  config.punctuation_model = &model;
+  config.punctuation_vocabulary = &vocabulary;
+  config.enable_vad = 1;
+  config.enable_diarization = 1;
+  config.enable_punctuation = 1;
+  status = ailo_speech_receiver_new(&config, managed_turn, &state,
+                                    &state.receiver, &error);
+  if (status != AILO_OK)
+    fprintf(stderr, "%s\n", error.message);
+  CHECK(status == AILO_OK);
+  CHECK(state.receiver->poll(state.receiver, 0, &error) ==
+        AILO_INVALID_ARGUMENT);
+  while ((count = fread(pcm, sizeof(float), 640, source)) > 0) {
+    state.turns.samples += count;
+    CHECK(state.receiver->push(state.receiver, pcm, count, &error) == AILO_OK);
+  }
+  CHECK(!ferror(source));
+  CHECK(state.turns.first_preview && state.turns.finals > 0);
+  CHECK(state.receiver->finish(state.receiver, &error) == AILO_OK);
+  CHECK(state.receiver->push(state.receiver, pcm, 1, &error) ==
+        AILO_INVALID_ARGUMENT);
+  CHECK(state.reentry_checked && state.punctuated);
+  CHECK(state.turns.speakers == 3 && state.turns.changes == 4);
+  state.receiver->destroy(state.receiver);
+  fclose(source);
+}
+
 struct trained_input {
   const char *path;
   const char *pcm;
@@ -435,12 +519,16 @@ struct trained_input {
   const char *vad;
   const char *diarization;
   unsigned expected_changes;
+  const char *punctuation_dir;
 };
 
 static void *train_worker(void *data) {
   const struct trained_input *input = data;
   if (strcmp(input->mode, "events") == 0)
     trained_events(input->path, input->pcm, input->backend);
+  else if (input->punctuation_dir)
+    trained_receiver(input->path, input->pcm, input->diarization, input->vad,
+                     input->punctuation_dir);
   else if (input->diarization)
     trained_turns(input->path, input->pcm, input->backend, input->diarization,
                   input->vad, input->expected_changes);
@@ -460,7 +548,8 @@ int main(int argc, char **argv) {
            (argc == 5 && (strcmp(argv[4], "events") == 0 ||
                           strcmp(argv[4], "punctuation") == 0)) ||
            (argc == 6 && strcmp(argv[4], "vad") == 0) ||
-           ((argc == 7 || argc == 8) && strcmp(argv[4], "turns") == 0)) {
+           ((argc == 7 || argc == 8) && strcmp(argv[4], "turns") == 0) ||
+           (argc == 8 && strcmp(argv[4], "receiver") == 0)) {
     struct trained_input input;
     pthread_t worker;
     pthread_attr_t attributes;
@@ -469,8 +558,11 @@ int main(int argc, char **argv) {
     input.mode = argc >= 5 ? argv[4] : "";
     input.vad = argc == 6 ? argv[5] : argc >= 7 && *argv[6] ? argv[6] : NULL;
     input.diarization = argc >= 7 ? argv[5] : NULL;
-    input.expected_changes =
-        argc == 8 ? (unsigned)strtoul(argv[7], NULL, 10) : 4;
+    input.punctuation_dir =
+        argc == 8 && strcmp(input.mode, "receiver") == 0 ? argv[7] : NULL;
+    input.expected_changes = argc == 8 && !input.punctuation_dir
+                                 ? (unsigned)strtoul(argv[7], NULL, 10)
+                                 : 4;
     input.backend = strcmp(argv[3], "vulkan") == 0 ? AILO_BACKEND_VULKAN
                                                    : AILO_BACKEND_AUTO;
     CHECK(pthread_attr_init(&attributes) == 0);

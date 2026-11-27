@@ -1,0 +1,80 @@
+/* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
+#ifndef AILO_SPEECH_RECEIVER_H
+#define AILO_SPEECH_RECEIVER_H
+#include "ailo/artifact.h"
+#include "ailo/speech.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum ailo_speech_input {
+  AILO_SPEECH_INPUT_PCM = 0,
+  AILO_SPEECH_INPUT_MICROPHONE,
+  AILO_SPEECH_INPUT_PLAYBACK
+} ailo_speech_input;
+
+typedef struct ailo_speech_receiver_config {
+  ailo_speech_input input;
+  ailo_backend_policy backend;
+  int threads;
+  int diarization_threads;
+  const char *language;
+  ailo_bool enable_vad;
+  ailo_bool enable_diarization;
+  ailo_bool enable_punctuation;
+  /** Applies to every enabled source. Zero uses local/cached files only. */
+  ailo_bool allow_download;
+  const char *cache_root; /**< Default for sources without their own root. */
+  ailo_artifact_progress
+      progress; /**< Default for sources without a callback. */
+  void *progress_user_data;
+  /** NULL selects pinned default weights for these three components. */
+  const ailo_artifact_source *recognizer;
+  const ailo_artifact_source *vad;
+  const ailo_artifact_source *diarization;
+  /** Supply both sources when enabling the punctuation formatter. */
+  const ailo_artifact_source *punctuation_model;      /**< MNN model. */
+  const ailo_artifact_source *punctuation_vocabulary; /**< GGUF vocabulary. */
+} ailo_speech_receiver_config;
+
+typedef struct ailo_speech_receiver ailo_speech_receiver;
+/** An allocated receiver for one transcription. Use push for caller PCM and
+ * poll for PipeWire capture. Poll consumes one available chunk or returns OK
+ * on timeout. Finish stops capture and flushes pending text. Destroy alone
+ * discards pending text. Calls use the caller's thread; overlapping push,
+ * poll and finish return BUSY. Join calls before destroy. Do not copy the
+ * shell. */
+struct ailo_speech_receiver {
+  void *state;
+  ailo_status (*push)(ailo_speech_receiver *, const float *, size_t,
+                      ailo_error *);
+  ailo_status (*poll)(ailo_speech_receiver *, unsigned timeout_ms,
+                      ailo_error *);
+  ailo_status (*finish)(ailo_speech_receiver *, ailo_error *);
+  void (*destroy)(ailo_speech_receiver *);
+};
+
+/** Defaults enable download and silence endpoints with caller-supplied PCM.
+ * Zero-initialize for offline ASR with model-native endpoints. */
+ailo_speech_receiver_config ailo_speech_receiver_default_config(void);
+/** Acquire enabled models synchronously through the shared cache, then open
+ * the stream. Config and sources are borrowed only during new. The text sink
+ * and its user state must remain valid until destroy. Formatted interims show
+ * a bounded suffix, refreshed at most every 250 ms of audio within a turn.
+ * Finals contain complete turns. A stream failure or sink rejection ends the
+ * receiver. */
+ailo_status ailo_speech_receiver_new(const ailo_speech_receiver_config *,
+                                     ailo_speech_turn_sink, void *,
+                                     ailo_speech_receiver **, ailo_error *);
+ailo_status ailo_speech_receiver_push(ailo_speech_receiver *, const float *,
+                                      size_t, ailo_error *);
+ailo_status ailo_speech_receiver_poll(ailo_speech_receiver *,
+                                      unsigned timeout_ms, ailo_error *);
+ailo_status ailo_speech_receiver_finish(ailo_speech_receiver *, ailo_error *);
+void ailo_speech_receiver_destroy(ailo_speech_receiver *);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

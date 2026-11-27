@@ -5,12 +5,14 @@ docs/speech.md
 examples/transcribe.c
 include/ailo/audio_capture.h
 include/ailo/speech.h
+include/ailo/speech_receiver.h
 scripts/build-pipewire.sh
 src/ailo_audio_capture.c
 src/ailo_speech.cpp
 src/ailo_speech_diarization.cpp
 src/ailo_speech_diarization.hpp
 src/ailo_speech_punctuation.cpp
+src/ailo_speech_receiver.cpp
 scripts/convert_speech_punctuation.py
 tests/speech.c
 tests/test_speech_example.sh
@@ -194,6 +196,7 @@ examples/scalars.c
 include/ailo/base.h
 include/ailo/client.h
 include/ailo/model.h
+include/ailo/artifact.h
 include/ailo/native.h
 include/ailo/native_macros.h
 include/ailo/native_variadic.h

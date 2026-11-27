@@ -57,6 +57,8 @@ class Origin(BaseHTTPRequestHandler):
             data = b'HTML-error-page' * 100
         elif name == 'short.gguf':
             data = b'GGUF'
+        elif name == 'artifact.txt':
+            data = b'native artifact\n'
         if name == 'stall.gguf':
             time.sleep(0.2)
         self.send_response(200)

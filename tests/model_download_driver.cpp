@@ -54,6 +54,9 @@ int main(int argc, char **argv) {
     source.bearer_token = "SYNTHETIC_SECRET";
     progress_state state = {};
     state.mode = argv[9];
+    const bool generic = state.mode.compare(0, 9, "artifact-") == 0;
+    if (generic)
+      state.mode.erase(0, 9);
     source.progress = progress;
     source.user_data = &state;
     std::vector<std::string> strings;
@@ -91,7 +94,9 @@ int main(int argc, char **argv) {
       source.bearer_token = "SYNTHETIC_SECRET\r\nInjected: forbidden";
     ailo_error error = {};
     char *output = nullptr;
-    ailo_status status = ailo_model_cache_path(&source, &output, &error);
+    ailo_status status =
+        generic ? ailo_artifact_cache_path(&source, &output, &error)
+                : ailo_model_cache_path(&source, &output, &error);
     if (output) {
       state.destination = output;
       ailo_string_free(output);
@@ -134,7 +139,9 @@ int main(int argc, char **argv) {
     } else if (status == AILO_OK && state.mode != "path")
       status = ailo::model::acquire(
           &source, &output, &error,
-          {argv[1], std::string(argv[2]) == "-" ? nullptr : argv[2]});
+          {argv[1], std::string(argv[2]) == "-" ? nullptr : argv[2]},
+          generic ? ailo::model::validation::artifact
+                  : ailo::model::validation::gguf);
     std::cout << "status=" << ailo_status_name(status) << "\n"
               << "path=" << (output ? output : state.destination) << "\n"
               << "output_null=" << (output == nullptr) << "\n"

@@ -33,9 +33,10 @@ static ailo_status boundary(char **output, ailo_error *error, Function work) {
 }
 
 ailo_status acquire(const ailo_model_source *source, char **output,
-                    ailo_error *error, const transport_policy &policy) {
+                    ailo_error *error, const transport_policy &policy,
+                    validation format) {
   return boundary(output, error, [&]() {
-    const plan p = make_plan(source);
+    const plan p = make_plan(source, format);
     notify(p, 1, 0, 0);
     if (p.local) {
       for (size_t i = 0; i < p.files.size(); ++i) {
@@ -92,4 +93,20 @@ ailo_model_acquire(const ailo_model_source *source, char **output,
                    ailo_error *error) {
   return ailo::model::acquire(source, output, error,
                               {"https://huggingface.co", nullptr});
+}
+extern "C" __attribute__((visibility("default"))) ailo_status
+ailo_artifact_cache_path(const ailo_artifact_source *source, char **output,
+                         ailo_error *error) {
+  return ailo::model::boundary(output, error, [&]() {
+    return ailo::model::make_plan(source, ailo::model::validation::artifact)
+        .files.front()
+        .path;
+  });
+}
+extern "C" __attribute__((visibility("default"))) ailo_status
+ailo_artifact_acquire(const ailo_artifact_source *source, char **output,
+                      ailo_error *error) {
+  return ailo::model::acquire(source, output, error,
+                              {"https://huggingface.co", nullptr},
+                              ailo::model::validation::artifact);
 }

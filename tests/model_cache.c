@@ -49,6 +49,10 @@ int main(int argc, char **argv) {
   CHECK(strcmp(path, argv[1]) == 0 && error.status == AILO_OK && calls > 1);
   ailo_string_free(path);
   path = NULL;
+  CHECK(ailo_artifact_acquire(&source, &path, &error) == AILO_OK);
+  CHECK(strcmp(path, argv[1]) == 0);
+  ailo_string_free(path);
+  path = NULL;
   hashes[0] =
       "0000000000000000000000000000000000000000000000000000000000000000";
   CHECK(ailo_model_acquire(&source, &path, &error) == AILO_DOWNLOAD_FAILED &&

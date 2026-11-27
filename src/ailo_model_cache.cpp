@@ -91,21 +91,21 @@ void validate_file(int handle, const file &f, const plan &p, unsigned shard) {
     io_failure("Cannot inspect model file");
   if (!S_ISREG(before.st_mode))
     throw failure(AILO_IO_FAILED, "Model must be a regular file");
-  if (before.st_size < 24 ||
-      static_cast<uint64_t>(before.st_size) > p.max_bytes)
-    throw failure(
-        AILO_DOWNLOAD_FAILED,
-        "Model file is shorter than a GGUF header or exceeds its size limit");
-  unsigned char header[24];
-  ssize_t got;
-  do {
-    got = pread(handle, header, sizeof(header), 0);
-  } while (got < 0 && errno == EINTR);
-  if (got != static_cast<ssize_t>(sizeof(header)) ||
-      std::memcmp(header, "GGUF", 4) || (header[4] != 2 && header[4] != 3) ||
-      header[5] || header[6] || header[7])
+  if (before.st_size < 0 || static_cast<uint64_t>(before.st_size) > p.max_bytes)
     throw failure(AILO_DOWNLOAD_FAILED,
-                  "Model does not contain a supported GGUF header");
+                  "File exceeds its acquisition size limit");
+  if (p.format == validation::gguf) {
+    unsigned char header[24];
+    ssize_t got;
+    do {
+      got = pread(handle, header, sizeof(header), 0);
+    } while (got < 0 && errno == EINTR);
+    if (got != static_cast<ssize_t>(sizeof(header)) ||
+        std::memcmp(header, "GGUF", 4) || (header[4] != 2 && header[4] != 3) ||
+        header[5] || header[6] || header[7])
+      throw failure(AILO_DOWNLOAD_FAILED,
+                    "Model does not contain a supported GGUF header");
+  }
   notify(p, shard, 0, static_cast<uint64_t>(before.st_size));
   if (!f.sha256.empty()) {
     std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> digest(
@@ -119,6 +119,7 @@ void validate_file(int handle, const file &f, const plan &p, unsigned shard) {
     std::vector<unsigned char> buffer(65536);
     uint64_t offset = 0;
     while (offset < static_cast<uint64_t>(before.st_size)) {
+      ssize_t got;
       do {
         got = pread(handle, buffer.data(), buffer.size(),
                     static_cast<off_t>(offset));

@@ -87,6 +87,24 @@ filename=missing.gguf allow=0 run download_failed
 no_requests
 [[ ! -e ${cached%/*}/missing.gguf ]]
 
+case_begin artifact
+printf 'native artifact\n' >"$work/expected"
+hashes=$(sha256sum "$work/expected"); hashes=${hashes%% *}
+filename=nested/artifact.txt mode=artifact-normal limit=16 run ok
+cmp "$path" "$work/expected"
+artifact=$path
+begin_count=$(request_count)
+filename=nested/artifact.txt mode=artifact-normal allow=0 run ok
+[[ "$path" == "$artifact" ]]
+filename=nested/artifact.txt allow=0 run download_failed
+filename=nested/artifact.txt mode=artifact-normal hashes=- run invalid_argument
+filename=nested/artifact.txt mode=artifact-split run invalid_argument
+filename=nested/artifact.txt mode=artifact-normal hashes=$zeros run download_failed
+no_requests
+cmp "$artifact" "$work/expected"
+filename=other/artifact.txt mode=artifact-normal hashes=$zeros run download_failed
+[[ ! -e "$path" ]]
+
 case_begin identities
 filename='nested/a space%?#.gguf' revision=refs/pr/1 run ok
 cached=$path

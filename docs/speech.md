@@ -10,6 +10,20 @@ The model is a caller-supplied, trusted cache-aware Parakeet GGUF, such as
 LocalAI's [Nemotron 3.5 Streaming conversion](https://huggingface.co/mudler/parakeet-cpp-gguf#nemotron-35-asr-streaming-06b).
 Nemotron's weights use [OpenMDW-1.1](https://openmdw.ai/license/1-1/).
 
+For applications, `ailo/speech_receiver.h` provides one receiver for PCM,
+microphone, or playback. Start from `ailo_speech_receiver_default_config()`
+to download the pinned recognizer and VAD on first open. Set
+`enable_diarization` for speaker labels and `allow_download = 0` for an
+offline open. Drive it with `receiver->push` or `receiver->poll`, then call
+`receiver->finish` and `receiver->destroy`.
+
+The receiver uses the shared model cache. `ailo/artifact.h` provides the same
+download and cache operations for other file formats, with SHA-256 required
+for remote artifacts. For punctuation, supply `punctuation_model` (MNN) and
+`punctuation_vocabulary` (GGUF) sources and set `enable_punctuation`. The
+receiver acquires both. The upstream Horizon checkpoint is ONNX and JSON;
+the bundled conversion script below prepares the files for publishing.
+
 `ailo/audio_capture.h` reads the default microphone or the monitor of the
 default PipeWire playback sink in the same format. The bounded capture queue
 reports overruns to its reader. The desktop session supplies routing policy.

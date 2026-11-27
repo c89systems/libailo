@@ -22,7 +22,9 @@ struct file {
   std::string path;
   std::string sha256;
 };
+enum class validation { gguf, artifact };
 struct plan {
+  validation format;
   bool local;
   bool allow_download;
   std::string directory;
@@ -38,7 +40,8 @@ struct plan {
   ailo_model_progress progress;
   void *user_data;
 };
-plan make_plan(const ailo_model_source *source);
+plan make_plan(const ailo_artifact_source *source,
+               validation = validation::gguf);
 std::string digest_hex(const void *bytes, size_t size);
 std::string encode_path(const std::string &value, bool preserve_slashes);
 void notify(const plan &p, unsigned shard, uint64_t received, uint64_t total);
@@ -92,7 +95,8 @@ void download(int destination, const file &f, const plan &p, unsigned shard,
               const transport_policy &policy);
 std::string download_metadata(const plan &p, const transport_policy &policy);
 ailo_status acquire(const ailo_model_source *source, char **output,
-                    ailo_error *error, const transport_policy &policy);
+                    ailo_error *error, const transport_policy &policy,
+                    validation = validation::gguf);
 } // namespace model
 } // namespace ailo
 #endif

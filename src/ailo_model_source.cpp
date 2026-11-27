@@ -155,11 +155,12 @@ std::string encode_path(const std::string &value, bool preserve_slashes) {
   return result;
 }
 
-plan make_plan(const ailo_model_source *source) {
+plan make_plan(const ailo_artifact_source *source, validation format) {
   if (!source)
     throw failure(AILO_INVALID_ARGUMENT, "A model source is required");
   const auto &s = *source;
   plan p = {};
+  p.format = format;
   p.local = set(s.local_path);
   p.allow_download = s.allow_download != 0;
   p.connect_ms = s.connect_timeout_ms ? s.connect_timeout_ms : 15000;
@@ -169,10 +170,12 @@ plan make_plan(const ailo_model_source *source) {
   if (!p.max_bytes)
     p.max_bytes = uint64_t(32) * 1024 * 1024 * 1024;
   if (p.connect_ms <= 0 || p.transfer_ms <= 0 || p.attempts > 6 ||
-      p.max_bytes < 24)
+      (format == validation::gguf && p.max_bytes < 24))
     throw failure(AILO_INVALID_ARGUMENT,
-                  "Model limits require positive timeouts, 1..6 attempts and "
-                  "at least 24 bytes");
+                  "Invalid acquisition timeouts, attempt count or size limit");
+  if (format == validation::artifact && s.split_shards)
+    throw failure(AILO_INVALID_ARGUMENT,
+                  "Split shards require the GGUF model API");
   p.progress = s.progress;
   p.user_data = s.user_data;
   if (s.bearer_token) {
@@ -251,6 +254,9 @@ plan make_plan(const ailo_model_source *source) {
     }
     std::string sha =
         s.sha256_count ? checksum(s.sha256[i - 1]) : std::string{};
+    if (format == validation::artifact && !p.local && sha.empty())
+      throw failure(AILO_INVALID_ARGUMENT,
+                    "A remote artifact requires SHA-256");
     p.files.push_back({name, p.local ? name : p.directory + "/" + name, sha});
   }
   return p;

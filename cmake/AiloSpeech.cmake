@@ -49,7 +49,7 @@ set_target_properties(ailo-pipewire PROPERTIES
 target_link_libraries(ailo-pipewire INTERFACE Threads::Threads m)
 
 add_library(ailo-speech OBJECT src/ailo_speech.cpp src/ailo_speech_diarization.cpp
-  src/ailo_speech_punctuation.cpp)
+  src/ailo_speech_punctuation.cpp src/ailo_speech_receiver.cpp)
 target_include_directories(ailo-speech PRIVATE include)
 target_include_directories(ailo-speech SYSTEM PRIVATE "${ailo_parakeet}/src")
 target_include_directories(ailo-speech SYSTEM PRIVATE "${ailo_llama_source}/src")
