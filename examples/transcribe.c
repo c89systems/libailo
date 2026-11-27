@@ -10,6 +10,7 @@
 
 static volatile sig_atomic_t stopping;
 static const char usage[] = "Usage: ailo_transcribe_example MODEL.gguf "
+                            "[--language LOCALE|auto] "
                             "[--punctuation MODEL.mnn VOCAB.gguf] "
                             "[--vad MODEL.gguf] [--diarization MODEL.gguf] "
                             "[--mix] [--vulkan]\n";
@@ -91,8 +92,9 @@ int main(int argc, char **argv) {
   int i;
   if (argc == 2 && strcmp(argv[1], "--help") == 0) {
     fputs(usage, stdout);
-    puts("Transcribe English from PipeWire. --mix listens to desktop playback. "
-         "Ctrl+C stops.");
+    puts("Transcribe from PipeWire. The language defaults to en-US. Use "
+         "--language auto with a multilingual model. --mix listens to desktop "
+         "playback. Ctrl+C stops.");
     return 0;
   }
   if (argc < 2) {
@@ -101,12 +103,14 @@ int main(int argc, char **argv) {
   }
   config.backend = AILO_BACKEND_CPU;
   config.input = AILO_SPEECH_INPUT_MICROPHONE;
-  config.language = "en-US";
   model.local_path = argv[1];
   config.recognizer = &model;
   for (i = 2; i < argc; ++i) {
     if (strcmp(argv[i], "--vulkan") == 0 && config.backend == AILO_BACKEND_CPU)
       config.backend = AILO_BACKEND_VULKAN;
+    else if (strcmp(argv[i], "--language") == 0 && !config.language &&
+             argc - i > 1 && argv[i + 1][0] && argv[i + 1][0] != '-')
+      config.language = argv[++i];
     else if (strcmp(argv[i], "--punctuation") == 0 &&
              !config.enable_punctuation && argc - i > 2) {
       punctuation.local_path = argv[++i];
@@ -132,6 +136,8 @@ int main(int argc, char **argv) {
       return 2;
     }
   }
+  if (!config.language)
+    config.language = "en-US";
   display.speaker_labels = config.enable_diarization;
   memset(&action, 0, sizeof(action));
   action.sa_handler = stop;

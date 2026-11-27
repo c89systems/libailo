@@ -28,20 +28,25 @@ the bundled conversion script below prepares the files for publishing.
 default PipeWire playback sink in the same format. The bounded capture queue
 reports overruns to its reader. The desktop session supplies routing policy.
 
-From the repository root, run `make dictation`. Dictation appends punctuated
-fragments to stdout as you speak, with a few words held back for punctuation
-context. Every emitted byte stays fixed. Fragments are separated by spaces.
-Ctrl+C flushes pending words without adding a newline.
-Parakeet supplies the normal utterance boundaries. After 1.25 seconds of
-detected silence, Silero closes any pending utterance and the recognizer starts
-with fresh caches on the same audio stream.
+Each target appends punctuated fragments to stdout as you speak. Every
+emitted byte stays fixed. Ctrl+C flushes pending words without adding a newline.
+After 1.25 seconds of detected silence, Silero closes pending text and the
+recognizer starts with fresh caches on the same audio stream.
+
+| Input | Parakeet Realtime 120M (English) | Nemotron 3.5 Streaming 0.6B (multilingual) |
+| --- | --- | --- |
+| Microphone | `make dictation-parakeet` | `make dictation-nemotron` |
+| Desktop mix | `make dictation-parakeet-mix` | `make dictation-nemotron-mix` |
+| Microphone with speaker labels | `make dictation-parakeet-mic-diarization` | `make dictation-nemotron-mic-diarization` |
+| Desktop mix with speaker labels | `make dictation-parakeet-mix-diarization` | `make dictation-nemotron-mix-diarization` |
+
+Nemotron supplies its own punctuation and detects the language by default.
+Set `DICTATION_LANGUAGE` for a known locale. Both families accept
+`DICTATION_BACKEND=vulkan`. The original `dictation`, `dictation-mix`,
+`dictation-mic-diarization`, and `dictation-mix-diarization` select Parakeet.
 
 ```sh
-make dictation
-make dictation-mix
-make dictation-mic-diarization
-make dictation-mix-diarization
-make dictation DICTATION_BACKEND=vulkan
+make dictation-nemotron-mix DICTATION_LANGUAGE=sv-SE DICTATION_BACKEND=vulkan
 ```
 
 `dictation-mix` hears apps routed to the default audio output. The
@@ -52,13 +57,16 @@ overlap. The [Nemotron 3 Diarization weights](https://huggingface.co/mudler/para
 [OpenMDW-1.1](https://openmdw.ai/license/1-1/). Set `DICTATION_DIARIZATION=`,
 `DICTATION_PUNCTUATION=`, or `DICTATION_VAD=` to disable each feature.
 
-The target uses the `x86_64-linux-gnu-release` example and prepared local
+The targets use the `x86_64-linux-gnu-release` example and prepared local
 models. Set `PRESET` to select another build. Put the Parakeet Realtime 120M
 Q8 GGUF at `build/realtime_eou_120m-v1-q8_0.gguf` and the punctuation assets
 in `build/punctuation`, or set `DICTATION_MODEL` and
 `DICTATION_PUNCTUATION` to their locations. The target also finds the
 prepared assets under `build/asr-investigation`. Punctuation runs on CPU.
 [Parakeet GGUF](https://huggingface.co/mudler/parakeet-cpp-gguf#realtime_eou_120m-v1)
+
+Nemotron looks for `localai-nemotron-3.5-asr-streaming-0.6b-q8_0.gguf`
+under the same directories. `DICTATION_MODEL` selects a different path.
 
 Place the MIT-licensed Silero VAD GGUF at `build/silero-vad-f32.gguf`,
 or set `DICTATION_VAD` to its path. The target also checks the prepared copy

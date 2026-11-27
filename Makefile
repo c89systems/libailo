@@ -103,20 +103,30 @@ test-scalar-matrix:
 	scripts/test_scalar_matrix.sh
 example-smoke-local: build
 	ctest --preset "$(PRESET)" --output-on-failure -j1 -L example-smoke
-dictation_targets := dictation dictation-mix dictation-mic-diarization dictation-mix-diarization
+dictation_modes := mic mix mic-diarization mix-diarization
+dictation_parakeet := dictation dictation-mix dictation-mic-diarization dictation-mix-diarization \
+  dictation-parakeet $(addprefix dictation-parakeet-,$(dictation_modes))
+dictation_nemotron := dictation-nemotron $(addprefix dictation-nemotron-,$(dictation_modes))
+dictation_targets := $(dictation_parakeet) $(dictation_nemotron)
 .PHONY: $(dictation_targets)
 $(dictation_targets): export PRESET = x86_64-linux-gnu-release
 $(dictation_targets): export DICTATION_BACKEND ?= cpu
-$(dictation_targets): export DICTATION_MODEL ?= $(firstword $(wildcard \
+$(dictation_parakeet): export DICTATION_LANGUAGE ?= en-US
+$(dictation_parakeet): export DICTATION_MODEL ?= $(firstword $(wildcard \
   build/realtime_eou_120m-v1-q8_0.gguf \
   build/asr-investigation/realtime_eou_120m-v1-q8_0.gguf) build/realtime_eou_120m-v1-q8_0.gguf)
-$(dictation_targets): export DICTATION_PUNCTUATION ?= $(firstword $(foreach dir, \
+$(dictation_parakeet): export DICTATION_PUNCTUATION ?= $(firstword $(foreach dir, \
   build/punctuation build/asr-investigation/pnc-qualified, \
   $(if $(and $(wildcard $(dir)/punctuation.mnn),$(wildcard $(dir)/vocab.gguf)),$(dir))) build/punctuation)
+$(dictation_nemotron): export DICTATION_LANGUAGE ?= auto
+$(dictation_nemotron): export DICTATION_MODEL ?= $(firstword $(wildcard \
+  build/localai-nemotron-3.5-asr-streaming-0.6b-q8_0.gguf \
+  build/asr-investigation/localai-nemotron-3.5-asr-streaming-0.6b-q8_0.gguf) build/localai-nemotron-3.5-asr-streaming-0.6b-q8_0.gguf)
+$(dictation_nemotron): export DICTATION_PUNCTUATION ?=
 $(dictation_targets): export DICTATION_VAD ?= $(firstword $(wildcard \
   build/silero-vad-f32.gguf build/asr-investigation/silero-vad-f32.gguf) build/silero-vad-f32.gguf)
-dictation dictation-mix: export DICTATION_DIARIZATION ?=
-dictation-mic-diarization dictation-mix-diarization: export DICTATION_DIARIZATION ?= $(firstword $(wildcard \
+$(filter-out %-diarization,$(dictation_targets)): export DICTATION_DIARIZATION ?=
+$(filter %-diarization,$(dictation_targets)): export DICTATION_DIARIZATION ?= $(firstword $(wildcard \
   build/nemotron-3-diarization-q8_0.gguf \
   build/asr-investigation/nemotron-3-diarization-q8_0.gguf) build/nemotron-3-diarization-q8_0.gguf)
 $(dictation_targets):
@@ -130,7 +140,7 @@ $(dictation_targets):
 	  printf 'dictation: missing %s. Build the examples with make build PRESET=%s.\n' "$$example" "$$PRESET" >&2; \
 	  exit 1; \
 	fi; \
-	case "$@" in dictation-mix*) set -- "$$@" --mix ;; esac; \
+	case "$@" in *-mix|*-mix-diarization) set -- "$$@" --mix ;; esac; \
 	[ -z "$$DICTATION_DIARIZATION" ] || set -- "$$@" --diarization "$$DICTATION_DIARIZATION"; \
 	[ -z "$$DICTATION_VAD" ] || set -- "$$@" --vad "$$DICTATION_VAD"; \
 	if [ -n "$$DICTATION_PUNCTUATION" ]; then \
@@ -143,7 +153,7 @@ $(dictation_targets):
 	    exit 1; \
 	  fi; \
 	done; \
-	exec "$$example" "$$DICTATION_MODEL" "$$@"
+	exec "$$example" "$$DICTATION_MODEL" "$$@" --language "$$DICTATION_LANGUAGE"
 generate-native:
 	python3 scripts/generate_native.py
 facade-coverage:

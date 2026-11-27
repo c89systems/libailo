@@ -274,7 +274,7 @@ if(AILO_BUILD_TESTS)
       add_test(NAME speech-live-example-${backend}
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_speech_example.sh"
           $<TARGET_FILE:ailo_transcribe_example> "${AILO_SPEECH_TEST_MODEL}"
-          "${AILO_SPEECH_TEST_WAV}" "${CMAKE_CURRENT_BINARY_DIR}" "${backend}")
+          "${AILO_SPEECH_TEST_WAV}" "${CMAKE_CURRENT_BINARY_DIR}" "${backend}" "" "" "" "" auto)
       set_tests_properties(speech-live-example-${backend}
         PROPERTIES TIMEOUT 65 LABELS "speech;trained" RUN_SERIAL true)
     endforeach()

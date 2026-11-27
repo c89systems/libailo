@@ -62,6 +62,9 @@ fi
 if [[ -n ${9:-} ]]; then
   arguments+=(--diarization "$9")
 fi
+if [[ -n ${10:-} ]]; then
+  arguments+=(--language "${10}")
+fi
 if [[ ${5:-cpu} == vulkan ]]; then
   arguments+=(--vulkan)
 fi

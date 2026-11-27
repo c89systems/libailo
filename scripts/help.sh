@@ -46,11 +46,12 @@ test-openai-inference [PRESET=x86_64-linux-gnu-release] [INFERENCE_ACQUIRE=offli
 test-scalar-matrix                 Run scalar/bridge checks on four Linux targets.
                                   Cross execution requires qemu-arm/aarch64.
 example-smoke-local                Build and exercise local C89 examples.
-dictation [DICTATION_BACKEND=cpu|vulkan]
-                                  Start live English dictation with prepared local models.
-dictation-mix                     Transcribe the default desktop audio output.
-dictation-mic-diarization         Transcribe the default microphone with speaker labels.
-dictation-mix-diarization         Transcribe desktop playback with speaker labels.
+dictation-parakeet                Start English dictation with prepared local models.
+dictation-nemotron                Start multilingual dictation with language autodetection.
+                                  Both accept -mic, -mix, -mic-diarization, and -mix-diarization.
+                                  Set DICTATION_BACKEND=cpu|vulkan for either family.
+                                  Set DICTATION_LANGUAGE=sv-SE to select Swedish with Nemotron.
+dictation                         Short name for dictation-parakeet.
 upstream-inventory                Compare pinned public compiler AST declarations.
 generate-native                   Regenerate tracked bindings from the AST inventory.
 facade-coverage                   Require complete coverage of the pinned public C API.
