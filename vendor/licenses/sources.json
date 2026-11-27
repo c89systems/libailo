@@ -54,5 +54,9 @@
   "pipewire-webkit.txt": {
     "url": "https://raw.githubusercontent.com/chromeos/adhd/9ec4821af5dd2853247d33a97ea668f1e2ceda9e/LICENSE.WEBKIT",
     "sha256": "70f0b37e54712965e64de494fc26003ee6bd978718cdbdfe1c32b0f754a1f0b2"
+  },
+  "vibevoice.txt": {
+    "url": "https://raw.githubusercontent.com/localai-org/vibevoice.cpp/000e37282bc5bb09edc20f7047a47924122ba3a0/LICENSE",
+    "sha256": "12e7d507f8b64b0cf5315bd113af94cefebb5483ee28c74cbdda84c10bd541c5"
   }
 }

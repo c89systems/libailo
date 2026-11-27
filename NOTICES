@@ -34,7 +34,14 @@ parakeet.cpp authors, MIT, https://github.com/mudler/parakeet.cpp).
 The local PCM scheduling adapts its cache-aware streaming interface. The
 model weights are supplied by the application and keep their publisher's terms.
 
-Linux audio capture uses PipeWire 1.6.11 (MIT,
+The C89 VibeVoice Realtime TTS runtime in src/ailo_vibevoice*.c derives from
+LocalAI vibevoice.cpp, https://github.com/localai-org/vibevoice.cpp,
+revision 000e37282bc5bb09edc20f7047a47924122ba3a0.
+Copyright (c) 2026 Ettore Di Giacinto, MIT (vendor/licenses/vibevoice.txt).
+C89 port and incremental text integration copyright (c) 2026 C89 Systems AB.
+Microsoft VibeVoice model and preset voice files are separate inputs.
+
+Linux audio capture and playback use PipeWire 1.6.11 (MIT,
 https://gitlab.freedesktop.org/pipewire/pipewire), with native protocol, client
 node, adapter, support and audio converter built in. Stream setup adapts
 PipeWire's audio-capture.c (Copyright (c) 2022 Wim Taymans, MIT). The audio

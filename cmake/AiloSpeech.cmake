@@ -53,7 +53,7 @@ else()
     IMPORTED_LOCATION "${ailo_pipewire}/build/src/pipewire/libailo-pipewire.a")
   target_link_libraries(ailo-pipewire INTERFACE Threads::Threads m)
   set(ailo_capture_link ailo-pipewire)
-  add_library(ailo-audio-capture OBJECT src/ailo_audio_capture.c)
+  add_library(ailo-audio-capture OBJECT src/ailo_audio_capture.c src/ailo_audio_playback.c)
   target_include_directories(ailo-audio-capture SYSTEM PRIVATE
     "${ailo_pipewire}/source/src"
     "${ailo_pipewire}/build/src"
@@ -70,6 +70,16 @@ target_include_directories(ailo-speech SYSTEM PRIVATE "${ailo_llama_source}/src"
 target_compile_features(ailo-speech PRIVATE cxx_std_17)
 target_compile_options(ailo-speech PRIVATE -Wall -Wextra -Wpedantic -Werror)
 target_link_libraries(ailo-speech PRIVATE ggml llama MNN)
+
+add_library(ailo-tts OBJECT src/ailo_tts_wav.c src/ailo_vibevoice.c src/ailo_vibevoice_checkpoint.c
+  src/ailo_vibevoice_decoder.c src/ailo_vibevoice_diffusion.c src/ailo_vibevoice_graph.c)
+target_include_directories(ailo-tts PRIVATE include)
+# The graph uses the existing C ABI. Dependency headers use newer syntax.
+target_include_directories(ailo-tts SYSTEM PRIVATE
+  "${ailo_llama_source}/include" "${ailo_llama_source}/ggml/include")
+target_compile_definitions(ailo-tts PRIVATE _FILE_OFFSET_BITS=64)
+target_link_libraries(ailo-tts PRIVATE ggml llama)
+ailo_c89_target(ailo-tts)
 
 target_include_directories(ailo-audio-capture PRIVATE include)
 target_compile_features(ailo-audio-capture PRIVATE c_std_11)

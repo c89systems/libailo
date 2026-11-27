@@ -65,6 +65,8 @@ and explicit automatic preflight/in-flight compaction are implemented.
 
 [Live speech](docs/speech.md) covers Parakeet streaming ASR, native PipeWire
 capture, and the build-only English transcription example.
+[Text to speech](docs/tts.md) covers CPU synthesis from incremental text,
+PipeWire playback, and PCM WAV output.
 
 The required receiver includes normal-use Hugging Face acquisition, configurable
 XDG model caching and a structured JSON model card for the loaded model. The
