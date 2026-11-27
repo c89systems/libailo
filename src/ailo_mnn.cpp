@@ -8962,7 +8962,7 @@ ailo_mnn_halide_type_of_long(ailo_mnn_halide_type_t **out, ailo_error *error) {
   return ailo::client::boundary(error, [&] {
     require(out, "An output is required");
     *out = reinterpret_cast<ailo_mnn_halide_type_t *>(
-        new halide_type_t(::halide_type_of<long>()));
+        new halide_type_t(::halide_type_of<int64_t>()));
   });
 }
 
@@ -9017,7 +9017,7 @@ AILO_MNN_PUBLIC ailo_status ailo_mnn_halide_type_of_unsigned_long(
   return ailo::client::boundary(error, [&] {
     require(out, "An output is required");
     *out = reinterpret_cast<ailo_mnn_halide_type_t *>(
-        new halide_type_t(::halide_type_of<unsigned long>()));
+        new halide_type_t(::halide_type_of<uint64_t>()));
   });
 }
 

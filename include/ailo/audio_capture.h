@@ -11,9 +11,11 @@ extern "C" {
 typedef struct ailo_audio_capture ailo_audio_capture;
 
 /** Connects to the current PipeWire session's default input. The session
- * must allow microphone access. Capture runs until close. */
+ * must allow microphone access. Capture runs until close. Platforms without
+ * live capture return AILO_UNSUPPORTED. */
 ailo_status ailo_audio_capture_open(ailo_audio_capture **, ailo_error *);
-/** Captures the monitor of the PipeWire session's default playback sink. */
+/** Captures the monitor of the PipeWire session's default playback sink.
+ * Platforms without live capture return AILO_UNSUPPORTED. */
 ailo_status ailo_audio_capture_open_playback(ailo_audio_capture **,
                                              ailo_error *);
 /** Reads mono float PCM at AILO_SPEECH_SAMPLE_RATE. Captured peaks are

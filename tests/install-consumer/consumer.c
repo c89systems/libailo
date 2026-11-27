@@ -126,6 +126,30 @@ static int vision_contract(const char *path) {
   return failed;
 }
 
+static int halide_long_contract(void) {
+  ailo_mnn_halide_type_t *signed_type = NULL, *unsigned_type = NULL;
+  ailo_mnn_halide_type_code_t signed_code, unsigned_code;
+  int signed_bytes, unsigned_bytes;
+  int failed =
+      ailo_mnn_halide_type_of_long(&signed_type, NULL) != AILO_OK ||
+      ailo_mnn_halide_type_of_unsigned_long(&unsigned_type, NULL) != AILO_OK ||
+      ailo_mnn_halide_type_t_code_get(signed_type, &signed_code, NULL) !=
+          AILO_OK ||
+      ailo_mnn_halide_type_t_code_get(unsigned_type, &unsigned_code, NULL) !=
+          AILO_OK ||
+      ailo_mnn_halide_type_t_bytes(signed_type, &signed_bytes, NULL) !=
+          AILO_OK ||
+      ailo_mnn_halide_type_t_bytes(unsigned_type, &unsigned_bytes, NULL) !=
+          AILO_OK ||
+      signed_code != AILO_MNN_HALIDE_TYPE_CODE_T_HALIDE_TYPE_INT ||
+      unsigned_code != AILO_MNN_HALIDE_TYPE_CODE_T_HALIDE_TYPE_UINT ||
+      signed_bytes != (int)sizeof(long) ||
+      unsigned_bytes != (int)sizeof(unsigned long);
+  ailo_mnn_halide_type_t_free(signed_type, NULL);
+  ailo_mnn_halide_type_t_free(unsigned_type, NULL);
+  return failed;
+}
+
 int main(int argc, char **argv) {
   struct ailo_gguf_context *gguf = NULL;
   ailo_model_source source;
@@ -146,7 +170,7 @@ int main(int argc, char **argv) {
   if (ailo_speech_stream_finish(NULL, &error) != AILO_INVALID_ARGUMENT ||
       ailo_audio_capture_open(NULL, &error) != AILO_INVALID_ARGUMENT)
     return 1;
-  if (vision_contract(argv[1]))
+  if (vision_contract(argv[1]) || halide_long_contract())
     return 1;
   if (ailo_mnn_get_version(&native_version, &error) != AILO_OK ||
       !native_version || strcmp(native_version, AILO_MNN_VERSION) != 0)

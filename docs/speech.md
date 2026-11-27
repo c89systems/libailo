@@ -27,6 +27,9 @@ the bundled conversion script below prepares the files for publishing.
 `ailo/audio_capture.h` reads the default microphone or the monitor of the
 default PipeWire playback sink in the same format. The bounded capture queue
 reports overruns to its reader. The desktop session supplies routing policy.
+The macOS CPU SDK accepts caller-supplied PCM. The native macOS test suite
+feeds recorded audio into both recognizers. Microphone and playback capture
+require a separate Core Audio implementation.
 
 Each target appends punctuated fragments to stdout as you speak. Every
 emitted byte stays fixed. Ctrl+C flushes pending words without adding a newline.

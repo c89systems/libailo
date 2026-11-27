@@ -144,8 +144,13 @@ make facade-coverage
 `debug` configuration includes Vulkan and CPU. Cross-release presets build the
 same selected static GPU closure. Current target/package evidence and remaining
 hardware acceptance are recorded in [docs/static-vulkan.md](docs/static-vulkan.md).
-Shipments cover x86_64 and aarch64 with glibc or musl. ARM hard-float is retired;
-its presets, dependency assets and SDK artifact names are no longer accepted.
+Linux SDKs cover x86_64 and aarch64 with glibc or musl. The
+`arm64-apple-darwin-release` preset builds the CPU SDK for Apple Silicon
+on macOS 15 or newer. Linux-host osxcross builds and verifies the release
+archive. On an Apple Silicon Mac, `make test PRESET=arm64-apple-darwin-release`
+uses the selected Xcode tools, runs recorded-speech inference and checks
+installed consumers. The manually dispatched GitHub workflow uses that
+same native test command.
 `AILO_JOBS` controls workers inside one build (default 2); lifecycle command
 entry points run serially.
 

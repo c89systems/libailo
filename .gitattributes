@@ -4,6 +4,7 @@ vendor/licenses/mnn-half.txt -text whitespace=cr-at-eol
 vendor/licenses/pipewire-chromiumos.txt whitespace=-blank-at-eof
 # Unified patches preserve the space prefix on otherwise empty context lines.
 vendor/llama/patches/*.patch whitespace=-blank-at-eol
+vendor/llama/patches/0014-avoid-json-pointer-key-comparison.patch whitespace=-blank-at-eol,-blank-at-eof
 # Upstream tab indentation follows the unified patch's context-space prefix.
 vendor/mesa/patches/*.patch whitespace=-blank-at-eol,-space-before-tab
 vendor/libdrm/patches/*.patch whitespace=-blank-at-eol,-space-before-tab

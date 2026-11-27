@@ -1,9 +1,9 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT.
  * Independent implementation of the Roboflow Inference v1.8.5 wire profile;
  * source protocol reference is recorded in docs/roboflow.md. */
+#include "ailo_decimal_internal.hpp"
 #include "ailo_roboflow_internal.hpp"
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <openssl/rand.h>
@@ -138,10 +138,7 @@ double real(const value &v) {
   if (v.kind != value::number)
     invalid("Expected a number");
   double n = 0;
-  const auto r =
-      std::from_chars(v.text.data(), v.text.data() + v.text.size(), n);
-  if (r.ec != std::errc{} || r.ptr != v.text.data() + v.text.size() ||
-      !std::isfinite(n))
+  if (!parse_decimal(v.text, n) || !std::isfinite(n))
     invalid("Expected a finite number");
   return n;
 }
@@ -284,10 +281,10 @@ inference_request request_legacy(const ailo_http_request &input,
       if (item.first == "confidence")
         n = std::max(.01, n);
       char number[64];
-      const auto encoded = std::to_chars(number, number + sizeof(number), n);
-      if (encoded.ec != std::errc{})
+      const auto written = format_decimal(number, sizeof(number), n);
+      if (!written)
         invalid("Invalid numeric query field");
-      x.text.assign(number, size_t(encoded.ptr - number));
+      x.text.assign(number, written);
     }
     for (const auto key :
          {"labels", "class_agnostic_nms", "allow_reduced_mask_resolution",

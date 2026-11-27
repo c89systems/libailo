@@ -1,3 +1,4 @@
+#include "ailo_file_stat_internal.hpp"
 #include "ailo_model_internal.hpp"
 #include <array>
 #include <cerrno>
@@ -10,7 +11,9 @@
 #include <openssl/rand.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#if !defined(__APPLE__)
 #include <sys/syscall.h>
+#endif
 #include <thread>
 #include <unistd.h>
 
@@ -154,11 +157,7 @@ void validate_file(int handle, const file &f, const plan &p, unsigned shard) {
   struct stat after = {};
   if (fstat(handle, &after))
     io_failure("Cannot recheck model file");
-  if (before.st_size != after.st_size ||
-      before.st_mtim.tv_sec != after.st_mtim.tv_sec ||
-      before.st_mtim.tv_nsec != after.st_mtim.tv_nsec ||
-      before.st_ctim.tv_sec != after.st_ctim.tv_sec ||
-      before.st_ctim.tv_nsec != after.st_ctim.tv_nsec)
+  if (!file_unchanged(before, after))
     throw failure(AILO_IO_FAILED, "Model changed during validation");
 }
 
@@ -270,11 +269,19 @@ void partial_file::publish(const std::string &name) {
   } while (result && errno == EINTR);
   if (result)
     io_failure("Cannot sync downloaded model");
-#if defined(SYS_renameat2)
-  /* Linux RENAME_NOREPLACE = 1. Unlike plain rename, this cannot clobber a
-   * caller-owned file even if one appears outside the advisory lock. */
-  if (syscall(SYS_renameat2, directory_, name_.c_str(), directory_,
-              name.c_str(), 1U)) {
+  // A destination created outside the advisory lock must survive publication.
+#if defined(__APPLE__)
+  result = renameatx_np(directory_, name_.c_str(), directory_, name.c_str(),
+                        RENAME_EXCL);
+#elif defined(SYS_renameat2)
+  result = static_cast<int>(syscall(SYS_renameat2, directory_, name_.c_str(),
+                                    directory_, name.c_str(), 1U));
+#else
+  (void)name;
+  result = -1;
+  errno = ENOSYS;
+#endif
+  if (result) {
     if (errno == EEXIST)
       throw failure(AILO_BUSY, "A model destination appeared during transfer; "
                                "existing file preserved");
@@ -289,11 +296,6 @@ void partial_file::publish(const std::string &name) {
   } while (result && errno == EINTR);
   if (result)
     io_failure("Cannot sync model cache publication");
-#else
-  (void)name;
-  throw failure(AILO_UNSUPPORTED,
-                "Model cache requires atomic no-replace rename support");
-#endif
 }
 } // namespace model
 } // namespace ailo

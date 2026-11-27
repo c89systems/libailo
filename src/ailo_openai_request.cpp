@@ -1,5 +1,6 @@
 #include "ailo_bounded_json_internal.hpp"
 #include "ailo_compaction_internal.hpp"
+#include "ailo_decimal_internal.hpp"
 #include "ailo_media_internal.hpp"
 #include "ailo_openai_request_internal.hpp"
 #include "ailo_sampling_internal.hpp"
@@ -45,10 +46,8 @@ size_t index(const std::string &value, size_t bound) {
 }
 double number(const std::string &value, double low, double high) {
   double result = 0;
-  auto parsed =
-      std::from_chars(value.data(), value.data() + value.size(), result);
-  if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
-      !std::isfinite(result) || result < low || result > high)
+  if (!parse_decimal(value, result) || !std::isfinite(result) || result < low ||
+      result > high)
     invalid("An API request number is outside its supported range");
   return result;
 }

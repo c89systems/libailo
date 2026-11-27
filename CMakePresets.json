@@ -80,6 +80,15 @@
         "AILO_VULKAN": true,
         "AILO_DIST_DIR": "${sourceDir}/dist"
       }
+    },
+    {
+      "name": "arm64-apple-darwin-release",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "AILO_TARGET_ID": "arm64-apple-darwin",
+        "AILO_VULKAN": false
+      }
     }
   ],
   "buildPresets": [
@@ -114,6 +123,10 @@
     {
       "name": "aarch64-linux-musl-release",
       "configurePreset": "aarch64-linux-musl-release"
+    },
+    {
+      "name": "arm64-apple-darwin-release",
+      "configurePreset": "arm64-apple-darwin-release"
     }
   ],
   "testPresets": [
@@ -185,6 +198,17 @@
       },
       "execution": {
         "jobs": 1
+      }
+    },
+    {
+      "name": "arm64-apple-darwin-release",
+      "configurePreset": "arm64-apple-darwin-release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "jobs": 1,
+        "noTestsAction": "error"
       }
     }
   ]

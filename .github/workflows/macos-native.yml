@@ -1,0 +1,59 @@
+name: macOS CPU diagnostics
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      AILO_JOBS: "2"
+      CTEST_PARALLEL_LEVEL: "1"
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the dispatched commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare native test tools
+        run: |
+          brew install bash cmake ninja pkgconf coreutils gpatch ripgrep openssl@3 flock
+          printf '%s\n' "$(brew --prefix bash)/bin" >> "$GITHUB_PATH"
+          printf '%s\n' "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          printf '%s\n' "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+          printf 'SDKROOT=%s\n' "$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+
+      - name: Identify the native toolchain and source
+        run: |
+          test "$(uname -m)" = arm64
+          scripts/require-host-bash.sh
+          git rev-parse HEAD
+          sw_vers
+          xcode-select -p
+          xcrun --sdk macosx clang --version
+
+      - name: Build and run CPU inference and installed SDK tests
+        run: make test PRESET=arm64-apple-darwin-release
+
+      - name: Report Core Audio device and playback availability
+        if: always()
+        continue-on-error: true
+        run: |
+          timeout 15 system_profiler SPAudioDataType
+          wav=build/arm64-apple-darwin-release/speech-files/jfk.wav
+          if [[ -f "$wav" ]]; then
+            timeout 15 afplay "$wav"
+          else
+            echo "Playback diagnostic needs the recorded speech fixture."
+          fi

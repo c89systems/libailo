@@ -314,7 +314,13 @@ class Generator:
             else:
                 target = '::' + native
             if entry.get('template_arguments'):
-                target += '<' + ', '.join(entry['template_arguments']) + '>'
+                arguments = entry['template_arguments']
+                if native == 'halide_type_of':
+                    # The LP64 Halide specializations use fixed-width types.
+                    # Darwin's int64_t is long long, unlike Linux's long.
+                    fixed_width = {'long': 'int64_t', 'unsigned long': 'uint64_t'}
+                    arguments = [fixed_width.get(arg, arg) for arg in arguments]
+                target += '<' + ', '.join(arguments) + '>'
             elif entry.get('template'):
                 target += '<void *>' if native == 'halide_type_of' else '<void>'
             value = f'{target}({args})'

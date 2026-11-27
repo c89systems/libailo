@@ -7,9 +7,16 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --development) development=true; shift ;;
     --output-directory) [[ $# -ge 2 ]] || exit 2; output=$2; shift 2 ;;
-    *) printf 'Usage: run_linux_release_matrix.sh [--development --output-directory build/path]\n' >&2; exit 2 ;;
+    *) printf 'Usage: run_release_matrix.sh [--development --output-directory build/path]\n' >&2; exit 2 ;;
   esac
 done
+target=arm64-apple-darwin
+if "$development"; then
+  "$root/scripts/package.sh" --preset "$target-release" --development --output-directory "$output"
+else
+  "$root/scripts/package.sh" --preset "$target-release" --output-directory "$output"
+fi
+printf 'libailo-%s-%s.tar.gz\n' "$version" "$target" >> "$list"
 if "$development"; then
   [[ -n "$output" ]] || { printf 'release-matrix: explicit development output required\n' >&2; exit 2; }
   output=$(realpath -m -- "$output")
@@ -53,4 +60,4 @@ fi
 printf 'libailo-%s.tar.gz\nlua-ailo-%s.tar.gz\nlua-ailo-%s-1.rockspec\nlua-ailo-%s-1.src.rock\n' "$version" "$version" "$version" "$version" >> "$list"
 "$root/scripts/package_checksums.sh" "$output" "$version" "$list"
 "$root/scripts/verify_release_artifacts.sh" "$output/libailo-$version-CHECKSUMS"
-printf 'Four-target Linux package matrix verified\n'
+printf 'Four Linux SDKs and the Apple Silicon SDK verified\n'

@@ -1,7 +1,6 @@
 set(ailo_parakeet "${AILO_DEPENDENCY_BUILD_ROOT}/parakeet/source")
 set(ailo_pipewire "${AILO_DEPENDENCY_BUILD_ROOT}/pipewire")
-if(NOT EXISTS "${ailo_parakeet}/src/streaming.cpp" OR
-   NOT EXISTS "${ailo_pipewire}/build/src/pipewire/libailo-pipewire.a")
+if(NOT EXISTS "${ailo_parakeet}/src/streaming.cpp")
   message(FATAL_ERROR "Prepare the pinned speech dependencies through scripts/build.sh")
 endif()
 
@@ -32,7 +31,7 @@ if(AILO_TARGET_ID MATCHES "^aarch64")
 endif()
 add_library(ailo-parakeet STATIC $<TARGET_OBJECTS:ailo-parakeet-objects>)
 target_link_libraries(ailo-parakeet PUBLIC ggml)
-if(AILO_BUILD_SHARED)
+if(AILO_BUILD_SHARED AND NOT APPLE)
   string(JSON version GET "${ailo_native_pins}" parakeet version)
   string(REGEX REPLACE "^v" "" version "${version}")
   add_library(ailo-parakeet-shared SHARED $<TARGET_OBJECTS:ailo-parakeet-objects>)
@@ -43,10 +42,25 @@ if(AILO_BUILD_SHARED)
     -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL -Wl,-z,defs)
 endif()
 
-add_library(ailo-pipewire STATIC IMPORTED)
-set_target_properties(ailo-pipewire PROPERTIES
-  IMPORTED_LOCATION "${ailo_pipewire}/build/src/pipewire/libailo-pipewire.a")
-target_link_libraries(ailo-pipewire INTERFACE Threads::Threads m)
+if(APPLE)
+  add_library(ailo-audio-capture OBJECT src/ailo_audio_unavailable.c)
+else()
+  if(NOT EXISTS "${ailo_pipewire}/build/src/pipewire/libailo-pipewire.a")
+    message(FATAL_ERROR "Prepare the pinned PipeWire dependency through scripts/build.sh")
+  endif()
+  add_library(ailo-pipewire STATIC IMPORTED)
+  set_target_properties(ailo-pipewire PROPERTIES
+    IMPORTED_LOCATION "${ailo_pipewire}/build/src/pipewire/libailo-pipewire.a")
+  target_link_libraries(ailo-pipewire INTERFACE Threads::Threads m)
+  set(ailo_capture_link ailo-pipewire)
+  add_library(ailo-audio-capture OBJECT src/ailo_audio_capture.c)
+  target_include_directories(ailo-audio-capture SYSTEM PRIVATE
+    "${ailo_pipewire}/source/src"
+    "${ailo_pipewire}/build/src"
+    "${ailo_pipewire}/source/spa/include")
+  target_compile_definitions(ailo-audio-capture PRIVATE _GNU_SOURCE)
+  target_link_libraries(ailo-audio-capture PRIVATE ailo-pipewire)
+endif()
 
 add_library(ailo-speech OBJECT src/ailo_speech.cpp src/ailo_speech_diarization.cpp
   src/ailo_speech_punctuation.cpp src/ailo_speech_receiver.cpp)
@@ -57,13 +71,6 @@ target_compile_features(ailo-speech PRIVATE cxx_std_17)
 target_compile_options(ailo-speech PRIVATE -Wall -Wextra -Wpedantic -Werror)
 target_link_libraries(ailo-speech PRIVATE ggml llama MNN)
 
-add_library(ailo-audio-capture OBJECT src/ailo_audio_capture.c)
 target_include_directories(ailo-audio-capture PRIVATE include)
-target_include_directories(ailo-audio-capture SYSTEM PRIVATE
-  "${ailo_pipewire}/source/src"
-  "${ailo_pipewire}/build/src"
-  "${ailo_pipewire}/source/spa/include")
 target_compile_features(ailo-audio-capture PRIVATE c_std_11)
-target_compile_definitions(ailo-audio-capture PRIVATE _GNU_SOURCE)
 target_compile_options(ailo-audio-capture PRIVATE -Wall -Wextra -Werror)
-target_link_libraries(ailo-audio-capture PRIVATE ailo-pipewire)

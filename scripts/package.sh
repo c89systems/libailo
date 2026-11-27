@@ -39,6 +39,10 @@ while IFS='=' read -r key value; do
   case "$key" in target) target=$value ;; strip) strip_tool=$value ;; version) built_version=$value ;; esac
 done < "$binary/install/test-settings.txt"
 [[ "$version" == "$built_version" && -x "$strip_tool" ]] || { printf 'package: stale configured version or missing selected strip tool; rebuild the preset\n' >&2; exit 2; }
+if [[ "$target" == arm64-apple-darwin && $(uname -s) != Linux ]]; then
+  printf 'package: build Darwin SDK archives locally with Linux-host osxcross\n' >&2
+  exit 2
+fi
 mkdir -p "$root/build/packaging" "$output_directory"
 work=$(mktemp -d "$root/build/packaging/sdk.XXXXXXXX")
 trap 'cmake -E rm -rf "$work"' EXIT
@@ -46,7 +50,11 @@ name="libailo-$version-$target"
 prefix="$work/$name"
 cmake --install "$binary" --prefix "$prefix" --component ailo >"$work/install.log"
 while IFS= read -r -d '' file; do
-  case "$file" in *.a) "$strip_tool" --enable-deterministic-archives --strip-debug "$file" ;; *.so|*.so.*) "$strip_tool" --strip-unneeded "$file" ;; esac
+  case "$target:$file" in
+    arm64-apple-darwin:*.a|arm64-apple-darwin:*.dylib) "$strip_tool" -S "$file" ;;
+    *:*.a) "$strip_tool" --enable-deterministic-archives --strip-debug "$file" ;;
+    *:*.so|*:*.so.*) "$strip_tool" --strip-unneeded "$file" ;;
+  esac
 done < <(find "$prefix/lib" -type f -print0)
 cp "$root/docs/facade-coverage.json" "$prefix/share/ailo/facade-coverage.json"
 printf 'version=%s\ntarget=%s\ndevelopment=%s\n' "$version" "$target" "$development" > "$prefix/share/ailo/package.txt"

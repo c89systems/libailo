@@ -1,3 +1,4 @@
+#include "ailo_file_stat_internal.hpp"
 #include "ailo_snapshot_internal.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -430,11 +431,7 @@ std::unique_ptr<cache_entry> snapshot_store::read(const snapshot_record &input,
     if (std::memcmp(sum.data(), record.header.data() + 136, 32))
       bad("Snapshot native checksum failed");
   }
-  if (fstat(fd.get(), &after) || before.st_size != after.st_size ||
-      before.st_mtim.tv_sec != after.st_mtim.tv_sec ||
-      before.st_mtim.tv_nsec != after.st_mtim.tv_nsec ||
-      before.st_ctim.tv_sec != after.st_ctim.tv_sec ||
-      before.st_ctim.tv_nsec != after.st_ctim.tv_nsec)
+  if (fstat(fd.get(), &after) || !file_unchanged(before, after))
     bad("Snapshot changed during authentication");
   return entry;
 }

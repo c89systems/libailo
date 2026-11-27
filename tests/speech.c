@@ -99,6 +99,11 @@ static void arguments(void) {
   ailo_error error;
   float sample = 0;
   size_t frames = 99;
+#if defined(__APPLE__)
+  const ailo_status capture_unavailable = AILO_UNSUPPORTED;
+#else
+  const ailo_status capture_unavailable = AILO_IO_FAILED;
+#endif
   CHECK(ailo_speech_model_open(NULL, &model, &error) == AILO_INVALID_ARGUMENT);
   CHECK(receiver_config.allow_download && receiver_config.enable_vad);
   CHECK(receiver_config.input == AILO_SPEECH_INPUT_PCM);
@@ -138,9 +143,10 @@ static void arguments(void) {
   CHECK(ailo_speech_stream_open_turns(NULL, NULL, collect_turn, NULL, &stream,
                                       &error) == AILO_INVALID_ARGUMENT);
   CHECK(stream == NULL);
-  CHECK(ailo_audio_capture_open(&capture, &error) == AILO_IO_FAILED);
+  CHECK(ailo_audio_capture_open(&capture, &error) == capture_unavailable);
   CHECK(capture == NULL);
-  CHECK(ailo_audio_capture_open_playback(&capture, &error) == AILO_IO_FAILED);
+  CHECK(ailo_audio_capture_open_playback(&capture, &error) ==
+        capture_unavailable);
   CHECK(capture == NULL);
   CHECK(ailo_audio_capture_read(NULL, &sample, 1, &frames, 5, &error) ==
         AILO_INVALID_ARGUMENT);

@@ -5,12 +5,9 @@ root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 archive=$(realpath -- "$1")
 name=${archive##*/}
 name=${name%.tar.gz}
-[[ "$name" =~ ^libailo-([0-9]+\.[0-9]+\.[0-9]+)-((x86_64|aarch64)-linux-(gnu|musl))$ ]] || { printf 'sdk-verify: invalid SDK artifact name\n' >&2; exit 2; }
+[[ "$name" =~ ^libailo-([0-9]+\.[0-9]+\.[0-9]+)-(arm64-apple-darwin|(x86_64|aarch64)-linux-(gnu|musl))$ ]] || { printf 'sdk-verify: invalid SDK artifact name\n' >&2; exit 2; }
 version=${BASH_REMATCH[1]}
 target=${BASH_REMATCH[2]}
-cc= sysroot= nm= readelf= strip_tool=
-while IFS='=' read -r key value; do case "$key" in cc) cc=$value ;; sysroot) sysroot=$value ;; nm) nm=$value ;; readelf) readelf=$value ;; strip) strip_tool=$value ;; esac; done < <("$root/scripts/discover_target_tools.sh" "$target")
-[[ -x "$readelf" && -x "$nm" && -x "$cc" && -d "$sysroot" ]] || { printf 'sdk-verify: selected target tools are incomplete\n' >&2; exit 2; }
 mkdir -p "$root/build/packaging"
 work=$(mktemp -d "$root/build/packaging/verify-sdk.XXXXXXXX")
 trap 'cmake -E rm -rf "$work"' EXIT
@@ -46,34 +43,17 @@ LC_ALL=C sort "$work/expected" -o "$work/expected"
 diff -u "$work/expected" "$work/actual"
 (cd "$sdk" && find . -type l -printf '%P\t%l\n' | LC_ALL=C sort) > "$work/symlinks"
 diff -u "$sdk/PACKAGE-SYMLINKS.txt" "$work/symlinks"
-for file in include/ailo/base.h include/ailo/cache.h include/ailo/client.h include/ailo/continuation.h include/ailo/compaction.h include/ailo/media.h include/ailo/mnn.h include/ailo/mnn_extension.h include/ailo/native.h include/ailo/native_macros.h include/ailo/native_variadic.h include/ailo/model.h include/ailo/version.h include/ailo/vision.h include/ailo/vision_yolo26.h lib/libailo.a lib/libailo.so.0 lib/ailo/native/libailo-media-codecs.a lib/ailo/native/libMNN.a lib/cmake/ailo/ailoConfig.cmake lib/pkgconfig/ailo.pc lib/pkgconfig/ailo-static.pc share/doc/ailo/LICENSE share/doc/ailo/docs/mnn-upstream-api.json share/ailo/dependencies.json share/ailo/package.txt share/ailo/facade-coverage.json; do
+for file in include/ailo/base.h include/ailo/cache.h include/ailo/client.h include/ailo/continuation.h include/ailo/compaction.h include/ailo/media.h include/ailo/mnn.h include/ailo/mnn_extension.h include/ailo/native.h include/ailo/native_macros.h include/ailo/native_variadic.h include/ailo/model.h include/ailo/version.h include/ailo/vision.h include/ailo/vision_yolo26.h lib/libailo.a lib/ailo/native/libailo-media-codecs.a lib/ailo/native/libMNN.a lib/cmake/ailo/ailoConfig.cmake lib/pkgconfig/ailo.pc lib/pkgconfig/ailo-static.pc share/doc/ailo/LICENSE share/doc/ailo/docs/mnn-upstream-api.json share/ailo/dependencies.json share/ailo/package.txt share/ailo/facade-coverage.json; do
   [[ -f "$sdk/$file" ]] || { printf 'sdk-verify: missing required file %s\n' "$file" >&2; exit 1; }
 done
 while IFS= read -r -d '' file; do
   relative=${file#"$sdk/include/"}
   [[ "$relative" == ailo/* && "$relative" != *../* && ( -f "$root/include/$relative" || "$relative" == ailo/version.h ) ]] || { printf 'sdk-verify: unexpected public header\n' >&2; exit 1; }
 done < <(find "$sdk/include" -type f -print0)
-for file in include/ailo/speech.h include/ailo/audio_capture.h \
-    lib/ailo/native/libailo-parakeet.a lib/libailo-parakeet.so.0 \
-    lib/ailo/native/libailo-pipewire.a lib/libailo-pipewire.so.0 \
-    share/ailo/licenses/parakeet.txt share/ailo/licenses/pipewire.txt \
-    share/ailo/licenses/pipewire-chromiumos.txt share/ailo/licenses/pipewire-webkit.txt \
-    share/doc/ailo/examples/transcribe.c; do
-  [[ -f "$sdk/$file" ]] || { printf 'sdk-verify: missing speech payload %s\n' "$file" >&2; exit 1; }
-done
 if [[ -n $(find "$sdk" -name ailo_transcribe_example -print -quit) ]]; then
   printf 'sdk-verify: transcription example binary is build-only\n' >&2
   exit 1
 fi
-for library in libailo-parakeet.so.0 libailo-pipewire.so.0; do
-  dynamic=$("$readelf" -d "$sdk/lib/$library")
-  while IFS= read -r needed; do
-    case "$needed" in
-      libc.so|libc.so.6|libm.so.6|ld-linux-*.so.*) ;;
-      *) printf 'sdk-verify: %s requires external %s\n' "$library" "$needed" >&2; exit 1 ;;
-    esac
-  done < <(sed -n '/(NEEDED)/s/.*\[\(.*\)\].*/\1/p' <<< "$dynamic")
-done
 if [[ -e "$sdk/include/llama.h" || -e "$sdk/lib/libcurl.a" || -e "$sdk/lib/libcrypto.a" || -e "$sdk/.git" || -e "$sdk/build" || -e "$sdk/.cache" ]]; then
   printf 'sdk-verify: leaked private source/SDK payload\n' >&2; exit 1
 fi
@@ -83,6 +63,33 @@ fi
 rg -q "^version=$version$" "$sdk/share/ailo/package.txt"
 rg -q "^target=$target$" "$sdk/share/ailo/package.txt"
 rg -q "#define AILO_VERSION \"$version\"" "$sdk/include/ailo/version.h"
+for file in include/ailo/speech.h include/ailo/audio_capture.h include/ailo/speech_receiver.h \
+    lib/ailo/native/libailo-parakeet.a share/ailo/licenses/parakeet.txt \
+    share/doc/ailo/examples/transcribe.c; do
+  [[ -f "$sdk/$file" ]] || { printf 'sdk-verify: missing speech payload %s\n' "$file" >&2; exit 1; }
+done
+if [[ "$target" == arm64-apple-darwin ]]; then
+  "$root/scripts/verify_darwin_sdk.sh" "$sdk"
+  exit 0
+fi
+cc= sysroot= nm= readelf=
+tools=$("$root/scripts/discover_target_tools.sh" "$target")
+while IFS='=' read -r key value; do case "$key" in cc) cc=$value ;; sysroot) sysroot=$value ;; nm) nm=$value ;; readelf) readelf=$value ;; esac; done <<<"$tools"
+[[ -x "$readelf" && -x "$nm" && -x "$cc" && -d "$sysroot" ]] || { printf 'sdk-verify: selected target tools are incomplete\n' >&2; exit 2; }
+for file in lib/libailo.so.0 lib/libailo-parakeet.so.0 \
+    lib/ailo/native/libailo-pipewire.a lib/libailo-pipewire.so.0 \
+    share/ailo/licenses/pipewire.txt share/ailo/licenses/pipewire-chromiumos.txt share/ailo/licenses/pipewire-webkit.txt; do
+  [[ -f "$sdk/$file" ]] || { printf 'sdk-verify: missing Linux payload %s\n' "$file" >&2; exit 1; }
+done
+for library in libailo-parakeet.so.0 libailo-pipewire.so.0; do
+  dynamic=$("$readelf" -d "$sdk/lib/$library")
+  while IFS= read -r needed; do
+    case "$needed" in
+      libc.so|libc.so.6|libm.so.6|ld-linux-*.so.*) ;;
+      *) printf 'sdk-verify: %s requires external %s\n' "$library" "$needed" >&2; exit 1 ;;
+    esac
+  done < <(sed -n '/(NEEDED)/s/.*\[\(.*\)\].*/\1/p' <<< "$dynamic")
+done
 header=$("$readelf" -h "$sdk/lib/libailo.so.0")
 case "$target" in x86_64-*) machine='Advanced Micro Devices X86-64' ;; aarch64-*) machine=AArch64 ;; esac
 printf '%s\n' "$header" | rg -q "Machine:.*$machine"

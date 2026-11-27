@@ -22,22 +22,23 @@ while IFS='=' read -r key value; do
   case "$key" in target) target=$value ;; vulkan) vulkan=$value ;; esac
 done < "$result"
 cd -- "$root"
-"$root/scripts/cpkt-toolchains.sh" ensure "$target" >/dev/null
+if [[ "$target" != arm64-apple-darwin || $(uname -s) != Darwin ]]; then
+  "$root/scripts/cpkt-toolchains.sh" ensure "$target" >/dev/null
+else
+  "$root/scripts/require-host-bash.sh"
+fi
 if [[ "$vulkan" == ON ]]; then
   "$root/scripts/cpkt-toolchains.sh" ensure x86_64-linux-gnu >/dev/null
 fi
-"$root/scripts/deps.sh" --target "$target" --component cpkt --component cpktmisc --component lonejson --component pslog --component liblql --component lockdc --component llama --component mnn --component parakeet --component pipewire
-for component in llama parakeet pipewire; do
-  source_root="$root/.cache/deps-build/$target/$component/source"
-  while IFS= read -r name; do
-    [[ -n "$name" && "$name" != \#* ]] || continue
-    patch_file="$root/vendor/$component/patches/$name"
-    if ! patch --directory="$source_root" --dry-run --reverse --silent -p1 -i "$patch_file" >/dev/null 2>&1; then
-      patch --directory="$source_root" --batch --forward --fuzz=0 -p1 -i "$patch_file"
-    fi
-  done < "$root/vendor/$component/patches/series"
-done
-bash "$root/scripts/build-pipewire.sh" "$target" "$jobs"
+dependencies=(--component cpkt --component cpktmisc --component lonejson --component pslog
+  --component liblql --component lockdc --component llama --component mnn --component parakeet)
+if [[ "$target" != arm64-apple-darwin ]]; then
+  dependencies+=(--component pipewire)
+fi
+"$root/scripts/deps.sh" --target "$target" "${dependencies[@]}"
+if [[ "$target" != arm64-apple-darwin ]]; then
+  bash "$root/scripts/build-pipewire.sh" "$target" "$jobs"
+fi
 helper="$root/.cache/deps-build/$target/llama/build/ggml/src/ggml-vulkan/vulkan-shaders-gen-prefix"
 cache="$helper/src/vulkan-shaders-gen-build/CMakeCache.txt"
 if [[ -f "$cache" ]] && rg -q '^CMAKE_C(X{2})?_COMPILER:(FILEPATH|STRING)=/usr/' "$cache"; then

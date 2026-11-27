@@ -8,11 +8,26 @@ target= cc= sysroot= nm= readelf= strip_tool= toolchain=
 while IFS='=' read -r key value; do
   case "$key" in target) target=$value ;; cc) cc=$value ;; sysroot) sysroot=$value ;; nm) nm=$value ;; readelf) readelf=$value ;; strip) strip_tool=$value ;; toolchain) toolchain=$value ;; esac
 done < "$binary/install/test-settings.txt"
-[[ "$target" =~ ^(x86_64|aarch64)-linux-(gnu|musl)$ ]] || { printf 'install-tree: unsupported target %s\n' "$target" >&2; exit 2; }
+[[ "$target" =~ ^(arm64-apple-darwin|(x86_64|aarch64)-linux-(gnu|musl))$ ]] || { printf 'install-tree: unsupported target %s\n' "$target" >&2; exit 2; }
 mkdir -p "$root/build/install-tests"
 work=$(mktemp -d "$root/build/install-tests/$1.XXXXXXXX")
 trap 'cmake -E rm -rf "$work"' EXIT
 cmake --install "$binary" --prefix "$work/original" --component ailo >"$work/install.log"
+if [[ "$target" == arm64-apple-darwin ]]; then
+  args=()
+  if [[ $(uname -s) == Darwin ]]; then
+    fixture="$binary/model-fixtures/tiny-llama.gguf"
+    if [[ ! -f "$fixture" ]]; then
+      cmake "-DAILO_FIXTURE_WRITER=$binary/ailo_model_fixture" "-DAILO_MODEL_FIXTURE=$fixture" \
+        -P "$root/tests/test_model_fixture.cmake"
+    fi
+    args+=("$fixture")
+  fi
+  "$root/scripts/test_darwin_consumers.sh" "$work/original" "${args[@]}"
+  mv "$work/original" "$work/relocated sdk"
+  "$root/scripts/test_darwin_consumers.sh" "$work/relocated sdk" "${args[@]}"
+  exit 0
+fi
 mv "$work/original" "$work/relocated sdk"
 prefix="$work/relocated sdk"
 while IFS= read -r -d '' file; do

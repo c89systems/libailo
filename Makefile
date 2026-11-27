@@ -24,7 +24,7 @@ package-checksums:
 package-verify:
 	scripts/verify_release_artifacts.sh "$(CHECKSUM_MANIFEST)"
 release-matrix:
-	scripts/run_linux_release_matrix.sh
+	scripts/run_release_matrix.sh
 deps:
 	scripts/deps.sh --target "$(TARGET)" --component "$(DEPENDENCY)"
 .PHONY: gpu-deps test-gpu-deps

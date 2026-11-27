@@ -21,6 +21,7 @@ expect_preset(cpu "target=x86_64-linux-gnu\nvulkan=OFF\n")
 foreach(target x86_64-linux-gnu x86_64-linux-musl aarch64-linux-gnu aarch64-linux-musl)
   expect_preset("${target}-release" "target=${target}\nvulkan=ON\n")
 endforeach()
+expect_preset(arm64-apple-darwin-release "target=arm64-apple-darwin\nvulkan=OFF\n")
 foreach(preset base nonexistent "../debug" armhf-linux-gnu-release armhf-linux-musl-release)
   execute_process(COMMAND "${CMAKE_COMMAND}" "-DAILO_PRESET=${preset}" "-DAILO_PRESET_RESULT=${work}/preset"
     -P "${root}/cmake/AiloPreset.cmake" RESULT_VARIABLE result ERROR_QUIET)

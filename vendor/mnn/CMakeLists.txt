@@ -16,7 +16,9 @@ set(MNN_VULKAN ${AILO_VULKAN} CACHE BOOL "" FORCE)
 set(MNN_USE_SYSTEM_LIB ON CACHE BOOL "" FORCE)
 # Upstream x86 assembly omits .note.GNU-stack. Mark every assembler object
 # non-executable at assembly time, including for consumers of the archive.
-add_compile_options("$<$<COMPILE_LANGUAGE:ASM>:-Wa,--noexecstack>")
+if(NOT APPLE)
+  add_compile_options("$<$<COMPILE_LANGUAGE:ASM>:-Wa,--noexecstack>")
+endif()
 add_subdirectory("${ailo_mnn_source}" "${CMAKE_CURRENT_BINARY_DIR}/runtime" EXCLUDE_FROM_ALL)
 target_include_directories(MNN SYSTEM INTERFACE "${ailo_mnn_source}/include")
 if(AILO_VULKAN)

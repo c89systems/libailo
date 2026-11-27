@@ -1,5 +1,6 @@
 #include "ailo-cache-build.h"
 #include "ailo_cache_internal.hpp"
+#include "ailo_file_stat_internal.hpp"
 #include "ailo_media_internal.hpp"
 #include "ailo_model_internal.hpp"
 #include "src/llama-model.h"
@@ -44,11 +45,7 @@ std::string file_digest(state &self, const std::string &path) {
       throw failure(AILO_INTERNAL_ERROR, "Cannot update model cache identity");
     offset += size;
   }
-  if (fstat(file.get(), &after) || before.st_size != after.st_size ||
-      before.st_mtim.tv_sec != after.st_mtim.tv_sec ||
-      before.st_mtim.tv_nsec != after.st_mtim.tv_nsec ||
-      before.st_ctim.tv_sec != after.st_ctim.tv_sec ||
-      before.st_ctim.tv_nsec != after.st_ctim.tv_nsec)
+  if (fstat(file.get(), &after) || !file_unchanged(before, after))
     throw failure(AILO_IO_FAILED, "Loaded model changed during cache hashing");
   unsigned char bytes[32];
   unsigned size = 0;
