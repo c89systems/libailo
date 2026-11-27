@@ -440,22 +440,42 @@ static void trained_punctuation(const char *path, const char *vocab) {
 }
 
 struct managed_turns {
-  struct speaker_turns turns;
   ailo_speech_receiver *receiver;
-  int reentry_checked, punctuated;
+  struct transcript text;
+  size_t samples, first_delta, deltas, finals, changes;
+  unsigned last_speaker;
+  int reentry_checked;
 };
 
 static int managed_turn(void *user, ailo_speech_event event, unsigned speaker,
                         unsigned flags, const char *text, size_t size) {
   struct managed_turns *state = user;
   ailo_error error;
+  CHECK(event == AILO_SPEECH_DELTA || event == AILO_SPEECH_FINAL);
+  CHECK(speaker <= 8 && (flags & ~AILO_SPEECH_TURN_OVERLAP) == 0);
   if (!state->reentry_checked) {
     CHECK(state->receiver->finish(state->receiver, &error) == AILO_BUSY);
     state->reentry_checked = 1;
   }
-  if (event == AILO_SPEECH_FINAL && speaker && text[size - 1] == '.')
-    state->punctuated = 1;
-  return collect_turn(&state->turns, event, speaker, flags, text, size);
+  if (event == AILO_SPEECH_DELTA) {
+    CHECK(size > 0);
+    if (!state->deltas++)
+      state->first_delta = state->samples;
+  } else {
+    ++state->finals;
+  }
+  if (!size)
+    return 1;
+  CHECK(text[0] != ' ' && text[size - 1] != ' ');
+  CHECK(!memchr(text, '\r', size) && !memchr(text, '\n', size));
+  if (speaker && speaker != state->last_speaker) {
+    CHECK(speaker == 1 + state->changes % 2);
+    ++state->changes;
+    state->last_speaker = speaker;
+  }
+  if (state->text.used)
+    collect(&state->text, " ", 1);
+  return collect(&state->text, text, size);
 }
 
 static void trained_receiver(const char *asr_path, const char *pcm_path,
@@ -470,7 +490,7 @@ static void trained_receiver(const char *asr_path, const char *pcm_path,
   FILE *source = fopen(pcm_path, "rb");
   char model_path[1024], vocab_path[1024];
   float pcm[640];
-  size_t count;
+  size_t count, at;
   CHECK(source != NULL);
   CHECK(snprintf(model_path, sizeof(model_path), "%s/punctuation.mnn",
                  punctuation_dir) < (int)sizeof(model_path));
@@ -496,17 +516,23 @@ static void trained_receiver(const char *asr_path, const char *pcm_path,
   CHECK(status == AILO_OK);
   CHECK(state.receiver->poll(state.receiver, 0, &error) ==
         AILO_INVALID_ARGUMENT);
+  state.text.accept = 1;
   while ((count = fread(pcm, sizeof(float), 640, source)) > 0) {
-    state.turns.samples += count;
+    state.samples += count;
     CHECK(state.receiver->push(state.receiver, pcm, count, &error) == AILO_OK);
   }
   CHECK(!ferror(source));
-  CHECK(state.turns.first_preview && state.turns.finals > 0);
+  CHECK(state.first_delta > 0 && state.first_delta < state.samples / 3);
+  CHECK(state.deltas > 4 && state.finals > 0);
   CHECK(state.receiver->finish(state.receiver, &error) == AILO_OK);
   CHECK(state.receiver->push(state.receiver, pcm, 1, &error) ==
         AILO_INVALID_ARGUMENT);
-  CHECK(state.reentry_checked && state.punctuated);
-  CHECK(state.turns.speakers == 3 && state.turns.changes == 4);
+  CHECK(state.reentry_checked && state.changes == 4);
+  CHECK(strchr(state.text.text, '.') != NULL);
+  for (at = 0; at < state.text.used; ++at)
+    state.text.text[at] = (char)tolower((unsigned char)state.text.text[at]);
+  CHECK(strstr(state.text.text, "quilter") != NULL);
+  CHECK(strstr(state.text.text, "phoebe") != NULL);
   state.receiver->destroy(state.receiver);
   fclose(source);
 }

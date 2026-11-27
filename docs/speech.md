@@ -28,10 +28,10 @@ the bundled conversion script below prepares the files for publishing.
 default PipeWire playback sink in the same format. The bounded capture queue
 reports overruns to its reader. The desktop session supplies routing policy.
 
-From the repository root, run `make dictation`. The terminal updates the
-punctuated preview on stderr as you speak. Marks in the preview can change as
-more words arrive. Finalized utterances go to stdout separated by spaces on
-the same stream. Ctrl+C flushes the last utterance.
+From the repository root, run `make dictation`. Dictation appends punctuated
+fragments to stdout as you speak, with a few words held back for punctuation
+context. Every emitted byte stays fixed. Fragments are separated by spaces.
+Ctrl+C flushes pending words without adding a newline.
 Parakeet supplies the normal utterance boundaries. After 1.25 seconds of
 detected silence, Silero closes any pending utterance and the recognizer starts
 with fresh caches on the same audio stream.

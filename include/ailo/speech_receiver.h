@@ -60,10 +60,11 @@ struct ailo_speech_receiver {
 ailo_speech_receiver_config ailo_speech_receiver_default_config(void);
 /** Acquire enabled models synchronously through the shared cache, then open
  * the stream. Config and sources are borrowed only during new. The text sink
- * and its user state must remain valid until destroy. Formatted interims show
- * a bounded suffix, refreshed at most every 250 ms of audio within a turn.
- * Finals contain complete turns. A stream failure or sink rejection ends the
- * receiver. */
+ * and its user state must remain valid until destroy. DELTA appends committed
+ * text during a turn. FINAL appends its remaining text and closes the turn;
+ * a boundary with no remaining text has size zero. Join nonempty fragments
+ * with spaces. Punctuation holds a short right context before committing text.
+ * A stream failure or sink rejection ends the receiver. */
 ailo_status ailo_speech_receiver_new(const ailo_speech_receiver_config *,
                                      ailo_speech_turn_sink, void *,
                                      ailo_speech_receiver **, ailo_error *);

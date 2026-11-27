@@ -12,6 +12,7 @@ src/ailo_speech.cpp
 src/ailo_speech_diarization.cpp
 src/ailo_speech_diarization.hpp
 src/ailo_speech_punctuation.cpp
+src/ailo_speech_punctuation_internal.hpp
 src/ailo_speech_receiver.cpp
 scripts/convert_speech_punctuation.py
 tests/speech.c

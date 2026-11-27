@@ -17,7 +17,9 @@ typedef struct ailo_speech_punctuation ailo_speech_punctuation;
 
 typedef enum ailo_speech_event {
   AILO_SPEECH_INTERIM,
-  AILO_SPEECH_FINAL
+  AILO_SPEECH_FINAL,
+  /** Committed fragment within an open turn, emitted by the receiver API. */
+  AILO_SPEECH_DELTA
 } ailo_speech_event;
 
 /** An interim replaces the previous preview of the current utterance. A
@@ -82,7 +84,8 @@ typedef int (*ailo_speech_turn_sink)(void *, ailo_speech_event,
 /** Enables speaker turns using a trusted 16 kHz Nemotron diarization GGUF.
  * Recognition and CPU attribution share one PCM stream. Changes in speaker
  * can commit turns even without a pause. Pass a zero-initialized config for
- * ordinary unlabeled events. */
+ * ordinary unlabeled events. Checkpoints without native endpoints can commit
+ * at the text limit or on finish. */
 ailo_status ailo_speech_stream_open_turns(ailo_speech_model *,
                                           const ailo_speech_turn_config *,
                                           ailo_speech_turn_sink, void *,

@@ -2,6 +2,7 @@
 #include "ailo/speech.h"
 #include "ailo_backend_internal.hpp"
 #include "ailo_error_internal.h"
+#include "ailo_speech_punctuation_internal.hpp"
 #include "llama.h"
 #include "unicode-data.h"
 #include "unicode.h"
@@ -57,7 +58,7 @@ std::string lower(const std::string &text) {
 struct ailo_speech_punctuation {
   ailo_speech_punctuation(const char *model_path, const char *vocab_path);
 
-  std::string format(const std::string &);
+  std::string format(const std::string &, size_t, size_t);
   const float *classify(const llama_token *, size_t);
 
   backend_lifetime backend;
@@ -139,14 +140,15 @@ const float *ailo_speech_punctuation::classify(const llama_token *tokens,
   return logits->host<float>();
 }
 
-std::string ailo_speech_punctuation::format(const std::string &text) {
+std::string ailo_speech_punctuation::format(const std::string &text,
+                                            size_t begin, size_t end) {
   std::vector<llama_token> tokens;
   std::vector<word> words;
-  size_t end = 0;
-  for (size_t begin = text.find_first_not_of(' '); begin != std::string::npos;
-       begin = text.find_first_not_of(' ', end)) {
-    end = std::min(text.find(' ', begin), text.size());
-    const auto normalized = lower(text.substr(begin, end - begin));
+  size_t word_end = 0;
+  for (size_t at = text.find_first_not_of(' '); at != std::string::npos;
+       at = text.find_first_not_of(' ', word_end)) {
+    word_end = std::min(text.find(' ', at), text.size());
+    const auto normalized = lower(text.substr(at, word_end - at));
     const auto size = static_cast<int32_t>(normalized.size());
     const int32_t needed = -llama_tokenize(vocab, normalized.data(), size,
                                            nullptr, 0, false, false);
@@ -157,12 +159,21 @@ std::string ailo_speech_punctuation::format(const std::string &text) {
                            tokens.data() + before, needed, false,
                            false) == needed,
             "Could not tokenize punctuation input");
-    words.push_back({begin, end, before, tokens.size()});
+    words.push_back({at, word_end, before, tokens.size()});
   }
 
+  const auto before = [&](size_t at) {
+    return static_cast<size_t>(
+        std::lower_bound(words.begin(), words.end(), at,
+                         [](const word &entry, size_t offset) {
+                           return entry.text_begin < offset;
+                         }) -
+        words.begin());
+  };
+  const size_t stop = before(end);
   std::string output;
-  size_t text_at = 0;
-  for (size_t first = 0; first < words.size();) {
+  size_t text_at = begin;
+  for (size_t first = before(begin); first < stop;) {
     // Bound attention memory for long utterances. Use nearby context on both
     // sides and render each word once, using its final subword's label.
     constexpr size_t body = window_tokens - 2 - 2 * context_tokens;
@@ -170,7 +181,7 @@ std::string ailo_speech_punctuation::format(const std::string &text) {
         words[first].token_begin,
         words[first].token_end > body ? words[first].token_end - body : 0);
     size_t last = first + 1;
-    while (last < words.size() && words[last].token_end - start <= body)
+    while (last < stop && words[last].token_end - start <= body)
       ++last;
     const size_t left = start > context_tokens ? start - context_tokens : 0;
     const size_t right =
@@ -201,7 +212,7 @@ std::string ailo_speech_punctuation::format(const std::string &text) {
       text_at = word.text_end;
     }
   }
-  output.append(text, text_at, text.size() - text_at);
+  output.append(text, text_at, end - text_at);
   return output;
 }
 
@@ -236,10 +247,18 @@ ailo_status ailo_speech_punctuation_apply(ailo_speech_punctuation *punctuation,
       std::find(text, text + length, '\0') != text + length)
     return ailo_error_set(error, AILO_INVALID_ARGUMENT,
                           "Punctuation requires at most 4096 bytes of text");
-  if (!length)
+  return ailo::speech::punctuate(punctuation, {text, length}, 0, length, sink,
+                                 user, error);
+}
+
+ailo_status ailo::speech::punctuate(ailo_speech_punctuation *punctuation,
+                                    std::string_view input, size_t begin,
+                                    size_t end, ailo_output_sink sink,
+                                    void *user, ailo_error *error) {
+  if (begin == end)
     return AILO_OK;
   try {
-    const auto result = punctuation->format(std::string(text, length));
+    const auto result = punctuation->format(std::string(input), begin, end);
     const int accepted = sink(user, result.data(), result.size());
     if (accepted == 0)
       return ailo_error_set(error, AILO_CANCELLED,

@@ -474,8 +474,7 @@ static ailo_status open_stream(ailo_speech_model *model,
       return ailo_error_set(
           error, AILO_INVALID_ARGUMENT,
           "Speech model does not support the requested locale");
-    if ((event_sink || turn_sink) && !config.vad_path &&
-        !config.diarization_path &&
+    if (event_sink && !config.vad_path && !config.diarization_path &&
         std::find(metadata.tokenizer_pieces.begin(),
                   metadata.tokenizer_pieces.end(),
                   "<EOU>") == metadata.tokenizer_pieces.end())

@@ -3,17 +3,16 @@
 #include "ailo/model.h"
 #include "ailo/speech_receiver.h"
 #include "ailo_error_internal.h"
+#include "ailo_speech_punctuation_internal.hpp"
 
-#include <algorithm>
 #include <array>
 #include <atomic>
-#include <cstring>
 #include <memory>
 
 namespace {
 constexpr size_t chunk_frames = AILO_SPEECH_SAMPLE_RATE / 50;
-constexpr size_t preview_interval = AILO_SPEECH_SAMPLE_RATE / 4;
-constexpr size_t preview_bytes = 256;
+constexpr size_t punctuation_lookahead_words = 3;
+constexpr size_t punctuation_history_words = 8;
 constexpr char repo[] = "mudler/parakeet-cpp-gguf";
 constexpr char revision[] = "07a08a3a405d20c5434b9a1442f6e6cf571f57ad";
 struct pinned_file {
@@ -59,6 +58,19 @@ ailo_status acquire(const ailo_speech_receiver_config &config,
   return status;
 }
 
+size_t previous_word_end(std::string_view text, size_t end) {
+  if (!end)
+    return 0;
+  const auto last = text.find_last_not_of(' ', end - 1);
+  if (last == std::string_view::npos)
+    return 0;
+  const auto space = text.rfind(' ', last);
+  if (space == std::string_view::npos)
+    return 0;
+  const auto previous = text.find_last_not_of(' ', space);
+  return previous == std::string_view::npos ? 0 : previous + 1;
+}
+
 struct receiver_state {
   explicit receiver_state(ailo_speech_turn_sink sink, void *user)
       : sink(sink), user(user) {}
@@ -78,8 +90,7 @@ struct receiver_state {
   void *user;
   std::atomic<bool> busy{false};
   bool ended = false;
-  bool preview = false;
-  size_t since_preview = 0;
+  size_t committed_bytes = 0;
   ailo_error callback_error{};
 };
 
@@ -99,32 +110,45 @@ int receiver_state::turn(void *opaque, ailo_speech_event event,
                          unsigned speaker, unsigned flags, const char *text,
                          size_t size) {
   auto &self = *static_cast<receiver_state *>(opaque);
-  if (!self.formatter)
-    return self.sink(self.user, event, speaker, flags, text, size);
+  const std::string_view input{text, size};
+  size_t end = size;
   if (event == AILO_SPEECH_INTERIM) {
-    if (self.preview && self.since_preview < preview_interval)
+    // Raw ASR snapshots extend within each turn, but the last word can
+    // still gain subword tokens. Hold extra words for punctuation context.
+    const size_t hold = self.formatter ? punctuation_lookahead_words : 1;
+    for (size_t word = 0; word < hold; ++word)
+      end = previous_word_end(input, end);
+    if (end <= self.committed_bytes)
       return 1;
-    // Keep formatter cost bounded on long speech while the final gets all text.
-    if (size > preview_bytes) {
-      const char *end = text + size;
-      text = end - preview_bytes;
-      const auto *space =
-          static_cast<const char *>(std::memchr(text, ' ', preview_bytes));
-      if (space && space + 1 < end)
-        text = space + 1;
-      while (text < end && (static_cast<unsigned char>(*text) & 0xc0U) == 0x80U)
-        ++text;
-      size = static_cast<size_t>(end - text);
-    }
-    self.preview = true;
-    self.since_preview = 0;
-  } else {
-    self.preview = false;
+    // Batch subsequent punctuation calls when only one more word is ready.
+    if (self.formatter && self.committed_bytes &&
+        previous_word_end(input, end) <= self.committed_bytes)
+      return 1;
+    event = AILO_SPEECH_DELTA;
   }
+  if (end < self.committed_bytes) {
+    ailo_error_set(&self.callback_error, AILO_MODEL_FAILED,
+                   "Speech turn ended before its committed text");
+    return -1;
+  }
+
+  const auto begin = input.find_first_not_of(' ', self.committed_bytes);
+  self.committed_bytes = event == AILO_SPEECH_FINAL ? 0 : end;
+  if (begin >= end)
+    return self.sink(self.user, event, speaker, flags, "", 0);
+  end = input.find_last_not_of(' ', end - 1) + 1;
+  if (!self.formatter)
+    return self.sink(self.user, event, speaker, flags, text + begin,
+                     end - begin);
+
+  // Reuse nearby committed words for classification without rendering them.
+  size_t context = begin;
+  for (size_t word = 0; word < punctuation_history_words; ++word)
+    context = previous_word_end(input, context);
   formatted_turn delivery{self, event, speaker, flags};
-  const auto status = ailo_speech_punctuation_apply(
-      self.formatter.get(), text, size, formatted_turn::render, &delivery,
-      &self.callback_error);
+  const auto status = ailo::speech::punctuate(
+      self.formatter.get(), input.substr(context), begin - context,
+      end - context, formatted_turn::render, &delivery, &self.callback_error);
   return status == AILO_OK ? 1 : status == AILO_CANCELLED ? 0 : -1;
 }
 
@@ -141,23 +165,8 @@ ailo_status receiver_state::complete(ailo_status status, ailo_error *error) {
 ailo_status receiver_state::push(const float *pcm, size_t frames,
                                  ailo_error *error) {
   ailo_error_clear(&callback_error);
-  if (!formatter)
-    return complete(ailo_speech_stream_push(stream.get(), pcm, frames, error),
-                    error);
-  // Count audio rather than wall time so bulk feeds do not format each
-  // hypothesis.
-  while (frames) {
-    const auto count = std::min(frames, chunk_frames);
-    if (since_preview < preview_interval)
-      since_preview += count;
-    const auto status =
-        ailo_speech_stream_push(stream.get(), pcm, count, error);
-    if (status != AILO_OK)
-      return complete(status, error);
-    pcm += count;
-    frames -= count;
-  }
-  return AILO_OK;
+  return complete(ailo_speech_stream_push(stream.get(), pcm, frames, error),
+                  error);
 }
 
 template <class Work>

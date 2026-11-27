@@ -101,12 +101,12 @@ if [[ -n ${6:-} ]]; then
 fi
 sentence='And so[,.]? [^.!?]*for you[.!?] Ask what you can do for your country\.'
 expected=
-punctuated_preview='(And so|my fellow Americans|can do for you)[.,?!]'
+first_fragment='^And( so)?([,.?!]| )'
 if [[ -n ${9:-} ]]; then
   # The LibriSpeech fixture contains four alternating turns from two voices.
   utterances=1
   sentence='\[Person 1\] [^[]*quilter[^[]* \[Person 2\] [^[]*phoebe[^[]* \[Person 1\] [^[]*quilter[^[]* \[Person 2\] [^[]*phoebe[^[]*(\[Unknown speaker\] [^[]+)?'
-  punctuated_preview='\[Person 1\] '
+  first_fragment='^\[Person 1\] [^[]'
 fi
 for ((utterance=1; utterance<=utterances; ++utterance)); do
   expected+="${expected:+ }$sentence"
@@ -114,18 +114,30 @@ for ((utterance=1; utterance<=utterances; ++utterance)); do
   timeout 40 pw-play --volume="$volume" --target ailo-fixture-sink "$wav" &
   player=$!
   if [[ -n ${6:-} && $utterance == 1 ]]; then
-    # Observe punctuation in the preview before the first utterance is
-    # committed. A final alone would hide a regression to raw previews.
+    # Observe two committed prefixes during playback, then compare the
+    # exact bytes with the transcript after subsequent turns and shutdown.
     for ((i=0; i<90; ++i)); do
-      if grep -aEq "$punctuated_preview" "$work/listener.log" || ! kill -0 "$player" 2>/dev/null; then
+      if grep -aiEq "$first_fragment" "$work/transcript" ||
+        ! kill -0 "$player" 2>/dev/null; then
         break
       fi
       sleep 0.1
     done
-    if ! grep -aEq "$punctuated_preview" "$work/listener.log" || [[ -s "$work/transcript" ]] ||
-      ! kill -0 "$player" 2>/dev/null; then
-      fail_transcript 'Expected a punctuated preview during the first playback'
-    fi
+    grep -aiEq "$first_fragment" "$work/transcript" && kill -0 "$player" 2>/dev/null ||
+      fail_transcript 'Expected committed text on stdout during playback'
+    cp "$work/transcript" "$work/first-prefix"
+    for ((i=0; i<65; ++i)); do
+      if [[ "$work/transcript" -nt "$work/first-prefix" ]] ||
+        ! kill -0 "$player" 2>/dev/null; then
+        break
+      fi
+      sleep 0.1
+    done
+    cp "$work/transcript" "$work/second-prefix"
+    first_size=$(wc -c <"$work/first-prefix")
+    second_size=$(wc -c <"$work/second-prefix")
+    ((second_size > first_size)) && kill -0 "$player" 2>/dev/null ||
+      fail_transcript 'Expected additional committed text while playback continues'
   fi
   wait "$player"
   player=
@@ -152,8 +164,12 @@ printf '%s\n' "$(cat "$work/transcript")"
 if [[ -n ${6:-} ]]; then
   grep -qixE "$expected" "$work/transcript" ||
     fail_transcript 'Expected space-separated utterances on stdout'
-  LC_ALL=C tr '\r' '\n' <"$work/listener.log" |
-    LC_ALL=C awk '/^\033\[K/ && length(substr($0, 4)) >= 42 { exit 1 }'
+  cmp -n "$first_size" "$work/first-prefix" "$work/transcript" &&
+    cmp -n "$second_size" "$work/second-prefix" "$work/transcript" ||
+    fail_transcript 'Committed transcript bytes changed'
+  if grep -aFq $'\033' "$work/listener.log" || grep -aFq $'\033' "$work/transcript"; then
+    fail_transcript 'Unexpected terminal control sequence'
+  fi
 else
   grep -qi 'what you can do for your country' "$work/transcript"
 fi
