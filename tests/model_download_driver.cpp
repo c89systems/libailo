@@ -46,7 +46,7 @@ int main(int argc, char **argv) {
     source.revision = argv[5];
     source.filename = argv[6];
     source.cache_root = std::string(argv[3]) == "-" ? nullptr : argv[3];
-    source.allow_download = std::stoi(argv[8]);
+    source.offline = !std::stoi(argv[8]);
     source.max_bytes = ailo::detail::from_unsigned(std::stoull(argv[10]));
     source.max_attempts = static_cast<unsigned>(std::stoul(argv[11]));
     source.connect_timeout_ms = 2000;

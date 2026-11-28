@@ -57,9 +57,11 @@ int main(int argc, char **argv) {
   ailo_vision_rfdetr_options_init(&options);
   CHECK(options.score_threshold == .5f && options.mask_threshold == .5f &&
         options.max_results == 300 && !options.masks);
+  config.source.repo = "fixture/incomplete";
   CHECK(ailo_vision_rfdetr_create(&config, &context, &error) ==
             AILO_INVALID_ARGUMENT &&
         !context);
+  config.source.repo = NULL;
   file = fopen(argv[1], "wb");
   CHECK(file && fwrite(header, 1, sizeof(header), file) == sizeof(header));
   CHECK(fclose(file) == 0);

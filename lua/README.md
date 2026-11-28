@@ -56,15 +56,16 @@ Results own their detections, names and binary mask strings. `capabilities`,
 `auto` selects CPU; Vulkan is explicit. HTTP uses the separate
 [`ailo.new_roboflow_handler`](../docs/roboflow.md) constructor.
 
-YOLO26 uses `ailo.new_vision_yolo26{local_path="yolo26n.mnn"}` with the same
+YOLO26 uses `ailo.new_vision_yolo26{source={local_path="yolo26n.mnn"}}` with the same
 image and detection tables, an `info` method, and object detection through the
 same Roboflow handler.
 
 `new` copies configuration through the C constructor. Choose `source.local_path`
 or explicit Hugging Face `repo`, `revision`, `filename`. `cache_root`, `sha256`
-(dense array, false skips one checksum), `allow_download`, `split_shards`,
+(dense array, false skips one checksum), `offline`, `split_shards`,
 `bearer_token`, `max_bytes`, timeouts and attempts mirror the public C source.
-No implicit downloads or token environment lookup. Default cache is
+Downloads are on by default. Set `offline=true` to use local or cached files.
+Tokens come from explicit configuration. Default cache is
 `$XDG_CACHE_HOME/ailo` or `$HOME/.cache/ailo`. Full unsigned 64-bit `max_bytes`
 accepts `{hi=...,lo=...}`; other integers are checked exactly.
 
@@ -72,7 +73,7 @@ accepts `{hi=...,lo=...}`; other integers are checked exactly.
 `source.base_models` claims. The constructor copies and validates it through the
 C ABI. `client:model_card()` reports claim origins/conflicts and can enrich a
 pinned remote model from revision-bound cached Hub metadata, respecting
-`allow_download`. See [model cards](../docs/client.md#model-cards-and-current-capabilities)
+`offline`. See [model cards](../docs/client.md#model-cards-and-current-capabilities)
 for the schema and limits.
 
 `client:handle(method, target, json_or_nil, sink)` dispatches `/v1/...` paths

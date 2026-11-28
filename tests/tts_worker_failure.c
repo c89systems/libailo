@@ -24,7 +24,7 @@ int main(int argc, char **argv) {
   ailo_error error;
   if (argc != 2)
     return 2;
-  config.model_path = argv[1];
+  config.source.local_path = argv[1];
   config.threads = 4;
   if (ailo_tts_model_open(&config, &model, &error) != AILO_MODEL_FAILED ||
       model || attempts != 2) {

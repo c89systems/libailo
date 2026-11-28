@@ -1,6 +1,7 @@
 # YOLO26 detection with MNN
 
-`ailo/vision_yolo26.h` runs a caller-supplied local MNN export. Use a trusted
+`ailo/vision_yolo26.h` runs a prepared MNN export from a local file or
+SHA-256-pinned remote artifact. Use a trusted
 YOLO26 detection checkpoint and export with `format=mnn imgsz=640 batch=1
 dynamic=False nms=False`. The adapter validates the static FP32 input and the
 `[1,300,6]` one-to-one output, uses RGB letterboxing, and maps boxes back to

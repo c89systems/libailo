@@ -2,7 +2,7 @@
 #ifndef AILO_TTS_H
 #define AILO_TTS_H
 
-#include "ailo/base.h"
+#include "ailo/artifact.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -13,10 +13,12 @@ extern "C" {
 typedef struct ailo_tts_model ailo_tts_model;
 typedef struct ailo_tts_stream ailo_tts_stream;
 
-/** Trusted local Kokoro .tmod with English lexicons and an embedded voice.
- * Keep the file unchanged until the model closes. Close its streams first. */
+/** Kokoro .tmod with English lexicons and an embedded voice.
+ * Use a trusted local file or a SHA-256-pinned Hugging Face artifact.
+ * Keep local files unchanged until the model closes. Close its streams first.
+ */
 typedef struct ailo_tts_model_config {
-  const char *model_path;
+  ailo_artifact_source source;
   /** NULL selects af_heart. */
   const char *speaker;
   /** Zero selects four CPU threads. */
@@ -27,6 +29,8 @@ typedef struct ailo_tts_model_config {
  * cancels, and negative reports sink failure. */
 typedef int (*ailo_tts_pcm_sink)(void *, const float *, size_t);
 
+/** Resolve or acquire the source through libailo's shared model cache.
+ * Downloads are enabled by default. Set source.offline to use cached files. */
 ailo_status ailo_tts_model_open(const ailo_tts_model_config *,
                                 ailo_tts_model **, ailo_error *);
 void ailo_tts_model_close(ailo_tts_model *);

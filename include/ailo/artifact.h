@@ -14,7 +14,7 @@ typedef int (*ailo_artifact_progress)(void *, unsigned int, unsigned int,
                                       ailo_u64 received, ailo_u64 total);
 
 /** Choose a caller-owned local file or a Hugging Face repo/revision/filename
- * triple. All fields are borrowed during acquisition. Zero disables downloads.
+ * triple. All fields are borrowed during acquisition.
  * The struct tag is shared with the GGUF model API. */
 typedef struct ailo_model_source {
   const char
@@ -28,7 +28,7 @@ typedef struct ailo_model_source {
   const char *const *sha256; /**< One checksum per file. Generic remote
                                 artifacts require one. */
   size_t sha256_count;       /**< Zero requires a NULL checksum array. */
-  ailo_bool allow_download;  /**< Missing remote files may be downloaded. */
+  ailo_bool offline;         /**< Use local or cached files only when set. */
   ailo_bool split_shards;    /**< GGUF model API only. */
   const char
       *bearer_token;  /**< Explicit token, never forwarded across origins. */

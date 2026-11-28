@@ -12,7 +12,7 @@ typedef struct ailo_vision_rfdetr ailo_vision_rfdetr;
  * A zero record selects the documented defaults; the model source is explicit.
  */
 typedef struct ailo_vision_rfdetr_config {
-  ailo_model_source source;
+  ailo_model_source source; /**< An empty source selects RF-DETR Nano F16. */
   /** AUTO selects CPU; Vulkan is explicit. CPU-resident F16 weights retain
    * F16 storage and use F32 linear operands for reference accuracy. */
   ailo_backend_policy backend;

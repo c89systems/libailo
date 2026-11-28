@@ -3,6 +3,7 @@
 #include "ailo/model.h"
 #include "ailo/speech_receiver.h"
 #include "ailo_error_internal.h"
+#include "ailo_model_defaults.hpp"
 #include "ailo_speech_punctuation_internal.hpp"
 
 #include <array>
@@ -13,38 +14,18 @@ namespace {
 constexpr size_t chunk_frames = AILO_SPEECH_SAMPLE_RATE / 50;
 constexpr size_t punctuation_lookahead_words = 3;
 constexpr size_t punctuation_history_words = 8;
-constexpr char repo[] = "mudler/parakeet-cpp-gguf";
-constexpr char revision[] = "07a08a3a405d20c5434b9a1442f6e6cf571f57ad";
-struct pinned_file {
-  const char *name;
-  const char *digest;
-};
-constexpr pinned_file recognizer_file{
-    "realtime_eou_120m-v1-q8_0.gguf",
-    "62616b914d6f5a683a5dea672df055b57de5c49dddf871b8b44b9c814dc3d896"};
-constexpr pinned_file vad_file{
-    "silero-vad-f32.gguf",
-    "1398e5ce230bd8f20c06f825ed3a41dc4528ef7e6fe8f8ec8a5b7aedefbee943"};
-constexpr pinned_file diarization_file{
-    "nemotron-3-diarization-q8_0.gguf",
-    "76c5bb1fb20d82706142ad32769b7ab496d2458489473a000fd7074c52ceec22"};
-
 using path_ptr = std::unique_ptr<char, decltype(&ailo_string_free)>;
 
 ailo_status acquire(const ailo_speech_receiver_config &config,
-                    const ailo_artifact_source *source, const pinned_file *pin,
-                    bool gguf, path_ptr &path, ailo_error *error) {
+                    const ailo_artifact_source *source,
+                    const ailo::model::model_pin *pin, bool gguf,
+                    path_ptr &path, ailo_error *error) {
   ailo_artifact_source request{};
-  if (source) {
+  if (source)
     request = *source;
-  } else {
-    request.repo = repo;
-    request.revision = revision;
-    request.filename = pin->name;
-    request.sha256 = &pin->digest;
-    request.sha256_count = 1;
-  }
-  request.allow_download = config.allow_download;
+  if (pin)
+    request = ailo::model::with_default(request, *pin);
+  request.offline = request.offline || config.offline;
   if (!request.cache_root || !*request.cache_root)
     request.cache_root = config.cache_root;
   if (!request.progress) {
@@ -192,7 +173,6 @@ ailo_status run(ailo_speech_receiver *receiver, ailo_error *error, Work work) {
 ailo_speech_receiver_config ailo_speech_receiver_default_config(void) {
   ailo_speech_receiver_config config{};
   config.enable_vad = 1;
-  config.allow_download = 1;
   return config;
 }
 
@@ -221,13 +201,15 @@ ailo_status ailo_speech_receiver_new(const ailo_speech_receiver_config *config,
         diarization(nullptr, ailo_string_free),
         punctuation(nullptr, ailo_string_free),
         vocab(nullptr, ailo_string_free);
-    auto status = acquire(*config, config->recognizer, &recognizer_file, true,
-                          asr, error);
+    auto status = acquire(*config, config->recognizer,
+                          &ailo::model::recognizer_default, true, asr, error);
     if (status == AILO_OK && config->enable_vad)
-      status = acquire(*config, config->vad, &vad_file, true, vad, error);
+      status = acquire(*config, config->vad, &ailo::model::vad_default, true,
+                       vad, error);
     if (status == AILO_OK && config->enable_diarization)
-      status = acquire(*config, config->diarization, &diarization_file, true,
-                       diarization, error);
+      status =
+          acquire(*config, config->diarization,
+                  &ailo::model::diarization_default, true, diarization, error);
     if (status == AILO_OK && config->enable_punctuation) {
       status = acquire(*config, config->punctuation_model, nullptr, false,
                        punctuation, error);
@@ -238,8 +220,10 @@ ailo_status ailo_speech_receiver_new(const ailo_speech_receiver_config *config,
     if (status != AILO_OK)
       return status;
 
-    const ailo_speech_model_config model_config{asr.get(), config->backend,
-                                                config->threads};
+    ailo_speech_model_config model_config{};
+    model_config.source.local_path = asr.get();
+    model_config.backend = config->backend;
+    model_config.threads = config->threads;
     ailo_speech_model *model = nullptr;
     status = ailo_speech_model_open(&model_config, &model, error);
     if (status != AILO_OK)

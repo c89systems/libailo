@@ -67,7 +67,7 @@ ailo_status acquire(const ailo_model_source *source, char **output,
         }
         if (!p.allow_download)
           throw failure(AILO_DOWNLOAD_FAILED,
-                        "Cached model is missing; allow_download is disabled");
+                        "Cached model is missing in offline mode");
         partial_file partial(dir.get(), f.name);
         download(partial.get(), f, p, static_cast<unsigned>(i + 1), policy);
         validate_file(partial.get(), f, p, static_cast<unsigned>(i + 1));

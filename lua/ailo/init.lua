@@ -55,7 +55,7 @@ local function guarded(fn, ...)
   end
   return table.unpack(result,2,result.n)
 end
-local source_keys=keys("local_path repo revision filename cache_root sha256 allow_download split_shards bearer_token max_bytes connect_timeout_ms transfer_timeout_ms max_attempts progress")
+local source_keys=keys("local_path repo revision filename cache_root sha256 offline split_shards bearer_token max_bytes connect_timeout_ms transfer_timeout_ms max_attempts progress")
 local config_keys=keys("source model_id chat_template model_metadata backend lazy gpu_layers context_tokens batch_tokens threads logger cache disable_prompt_cache compactor openai gpu multimodal")
 local backends={auto=0,cpu=1,vulkan=2}
 local function gpu(input)
@@ -119,10 +119,11 @@ local function openai(input)
   return out
 end
 local function source(input)
+  if input==nil then input={} end
   object(input,source_keys,"source")
   local out={}
   for _,k in ipairs{"local_path","repo","revision","filename","cache_root","bearer_token"} do out[k]=str(input[k],k,true) end
-  out.allow_download=boolean(input.allow_download,"allow_download")
+  out.offline=boolean(input.offline,"offline")
   out.split_shards=boolean(input.split_shards,"split_shards")
   if input.progress ~= nil and type(input.progress) ~= "function" then invalid("progress must be a function") end
   out.progress=input.progress
@@ -502,8 +503,8 @@ function M.new_vision_rfdetr(config)
 end
 function M.new_vision_yolo26(config)
   return guarded(function()
-    object(config,keys("local_path backend threads lazy max_model_bytes max_encoded_bytes max_image_pixels max_decoded_bytes"),"YOLO26")
-    local out={local_path=str(config.local_path,"local_path",false),
+    object(config,keys("source backend threads lazy max_model_bytes max_encoded_bytes max_image_pixels max_decoded_bytes"),"YOLO26")
+    local out={source=source(config.source),
       backend=enumeration(config.backend,backends,0,"YOLO26 backend"),
       threads=number(config.threads,"threads",0,true,0,256),lazy=boolean(config.lazy,"lazy")}
     for _,k in ipairs{"max_model_bytes","max_encoded_bytes"}do

@@ -23,8 +23,8 @@ typedef struct ailo_speech_receiver_config {
   ailo_bool enable_vad;
   ailo_bool enable_diarization;
   ailo_bool enable_punctuation;
-  /** Applies to every enabled source. Zero uses local/cached files only. */
-  ailo_bool allow_download;
+  /** Use local or cached files only for every enabled source when set. */
+  ailo_bool offline;
   const char *cache_root; /**< Default for sources without their own root. */
   ailo_artifact_progress
       progress; /**< Default for sources without a callback. */
@@ -55,8 +55,8 @@ struct ailo_speech_receiver {
   void (*destroy)(ailo_speech_receiver *);
 };
 
-/** Defaults enable download and silence endpoints with caller-supplied PCM.
- * Zero-initialize for offline ASR with model-native endpoints. */
+/** Defaults enable silence endpoints with caller-supplied PCM. Set offline
+ * to use local or cached assets only. */
 ailo_speech_receiver_config ailo_speech_receiver_default_config(void);
 /** Acquire enabled models synchronously through the shared cache, then open
  * the stream. Config and sources are borrowed only during new. The text sink

@@ -32,7 +32,7 @@ if [[ "$preset" == *-musl-* ]]; then
 fi
 acquire() {
   local cache=$1 repo=$2 revision=$3 file=$4 hash=$5 args=()
-  [[ "$mode" != download ]] || args+=(--download)
+  [[ "$mode" == download ]] || args+=(--offline)
   "$bin/ailo_model_cache_example" --repo "$repo" --revision "$revision" --file "$file" --cache "$root/build/$cache" --sha256 "$hash" "${args[@]}"
 }
 model=$(acquire inference-models bartowski/Qwen2.5-0.5B-Instruct-GGUF c6f6d6134e86f8c53897f3d892b3a3da0143e8bc Qwen2.5-0.5B-Instruct-Q4_K_M.gguf 6eb923e7d26e9cea28811e1a8e852009b21242fb157b26149d3b188f3a8c8653)

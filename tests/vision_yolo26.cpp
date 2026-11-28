@@ -34,7 +34,7 @@ context create(const ailo_vision_yolo26_config &cfg) {
 void lifecycle(const char *invalid_model) {
   std::ofstream(invalid_model, std::ios::binary) << "invalid .mnn fixture";
   ailo_vision_yolo26_config cfg{};
-  cfg.local_path = invalid_model;
+  cfg.source.local_path = invalid_model;
   cfg.lazy = 1;
   cfg.max_model_bytes = 4;
   auto handle = create(cfg);
@@ -138,7 +138,7 @@ void inference(const char *model, const char *image_path,
   const auto expected = reference(expected_path);
   const auto start = std::chrono::steady_clock::now();
   ailo_vision_yolo26_config cfg{};
-  cfg.local_path = model;
+  cfg.source.local_path = model;
   cfg.backend = backend;
   cfg.threads = 2;
   auto handle = create(cfg);

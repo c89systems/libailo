@@ -46,7 +46,7 @@ static fd open_child(int parent, const std::string &name, bool create) {
   if (!result) {
     if (!create && errno == ENOENT)
       throw failure(AILO_DOWNLOAD_FAILED,
-                    "Cached model is missing; allow_download is disabled");
+                    "Cached model is missing in offline mode");
     io_failure("Cannot open a real model cache directory");
   }
   return result;

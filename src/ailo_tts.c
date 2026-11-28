@@ -49,19 +49,26 @@ ailo_status ailo_tts_model_open(const ailo_tts_model_config *config,
   vox_engine_opts options;
   vox_status result;
   ailo_status status;
+  char *path = NULL;
   if (out)
     *out = NULL;
-  if (!config || !out || !config->model_path || !*config->model_path ||
-      (config->speaker && !*config->speaker) || config->threads < 0)
+  if (!config || !out || (config->speaker && !*config->speaker) ||
+      config->threads < 0)
     return ailo_error_set(error, AILO_INVALID_ARGUMENT,
                           "Invalid Kokoro model configuration");
+  status = ailo_artifact_acquire(&config->source, &path, error);
+  if (status != AILO_OK)
+    return status;
   model = calloc(1, sizeof(*model));
-  if (!model)
+  if (!model) {
+    ailo_string_free(path);
     return ailo_error_set(error, AILO_NO_MEMORY, "Allocating Kokoro model");
+  }
   vox_engine_opts_default(&options);
   options.device = "cpu";
   options.n_threads = config->threads ? (unsigned)config->threads : 4U;
-  result = vox_engine_open(config->model_path, &options, &model->engine);
+  result = vox_engine_open(path, &options, &model->engine);
+  ailo_string_free(path);
   if (result == VOX_OK &&
       vox_engine_sample_rate(model->engine) != AILO_TTS_SAMPLE_RATE) {
     ailo_tts_model_close(model);

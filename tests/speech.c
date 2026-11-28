@@ -105,7 +105,7 @@ static void arguments(void) {
   const ailo_status capture_unavailable = AILO_IO_FAILED;
 #endif
   CHECK(ailo_speech_model_open(NULL, &model, &error) == AILO_INVALID_ARGUMENT);
-  CHECK(receiver_config.allow_download && receiver_config.enable_vad);
+  CHECK(!receiver_config.offline && receiver_config.enable_vad);
   CHECK(receiver_config.input == AILO_SPEECH_INPUT_PCM);
   CHECK(ailo_speech_receiver_poll(NULL, 0, &error) == AILO_INVALID_ARGUMENT);
   receiver_config.enable_punctuation = 1;
@@ -114,9 +114,9 @@ static void arguments(void) {
   CHECK(receiver == NULL);
   ailo_speech_receiver_destroy(NULL);
   CHECK(model == NULL && error.status == AILO_INVALID_ARGUMENT);
-  config.local_path = "/dev/null/ailo-invalid-model";
-  CHECK(ailo_speech_model_open(&config, &model, &error) == AILO_MODEL_FAILED);
-  CHECK(model == NULL && error.status == AILO_MODEL_FAILED);
+  config.source.local_path = "/dev/null/ailo-invalid-model";
+  CHECK(ailo_speech_model_open(&config, &model, &error) == AILO_IO_FAILED);
+  CHECK(model == NULL && error.status == AILO_IO_FAILED);
   CHECK(ailo_speech_model_backend(NULL) == AILO_BACKEND_AUTO);
   CHECK(ailo_speech_stream_open(NULL, "en-US", collect, NULL, &stream,
                                 &error) == AILO_INVALID_ARGUMENT);
@@ -186,13 +186,13 @@ static void decode(const char *path, ailo_speech_stream *stream,
 
 static void trained(const char *path, const char *pcm,
                     ailo_backend_policy backend) {
-  ailo_speech_model_config config;
+  ailo_speech_model_config config = {0};
   struct transcript first = {{0}, 0, 1}, second = {{0}, 0, 1};
   struct transcript cancel = {{0}, 0, 0}, fail = {{0}, 0, -1};
   ailo_speech_model *model;
   ailo_speech_stream *a, *b, *c, *d;
   ailo_error error;
-  config.local_path = path;
+  config.source.local_path = path;
   config.backend = backend;
   config.threads = 2;
   if (ailo_speech_model_open(&config, &model, &error) != AILO_OK) {
@@ -240,7 +240,7 @@ static void trained_events(const char *path, const char *pcm_path,
   FILE *source = fopen(pcm_path, "rb");
   size_t count, utterance, quiet;
   CHECK(source != NULL);
-  config.local_path = path;
+  config.source.local_path = path;
   config.backend = backend;
   CHECK(ailo_speech_model_open(&config, &model, &error) == AILO_OK);
   CHECK(ailo_speech_stream_open_events(model, "en-US", collect_event, &events,
@@ -289,7 +289,7 @@ static void trained_vad(const char *path, const char *pcm_path,
   size_t utterance, frame;
   FILE *source = fopen(pcm_path, "rb");
   CHECK(source != NULL);
-  config.local_path = path;
+  config.source.local_path = path;
   CHECK(ailo_speech_model_open(&config, &model, &error) == AILO_OK);
   native_events = ailo_speech_stream_open_events(model, "en-US", collect_event,
                                                  &events, &stream, &error);
@@ -344,7 +344,7 @@ static void trained_turns(const char *path, const char *pcm_path,
   double start;
   FILE *source = fopen(pcm_path, "rb");
   CHECK(source != NULL);
-  model_config.local_path = path;
+  model_config.source.local_path = path;
   model_config.backend = backend;
   CHECK(ailo_speech_model_open(&model_config, &model, &error) == AILO_OK);
   config.language = "en-US";

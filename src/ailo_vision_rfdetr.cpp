@@ -5,6 +5,7 @@
 #include "ailo_client_internal.hpp"
 #include "ailo_image_decode_internal.hpp"
 #include "ailo_logging_internal.hpp"
+#include "ailo_model_defaults.hpp"
 #include "ailo_vision_rfdetr_internal.hpp"
 #include "backend.hpp"
 #include "common.hpp"
@@ -272,7 +273,9 @@ ailo_vision_rfdetr::~ailo_vision_rfdetr() {
 }
 ailo_vision_rfdetr::ailo_vision_rfdetr(const ailo_vision_rfdetr_config &input,
                                        pslog_logger *logger)
-    : source(input.source), config(input) {
+    : source(
+          ailo::model::with_default(input.source, ailo::model::rfdetr_default)),
+      config(input) {
   require(input.backend >= AILO_BACKEND_AUTO &&
               input.backend <= AILO_BACKEND_VULKAN && input.threads >= 0 &&
               input.threads <= 256,

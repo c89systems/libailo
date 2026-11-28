@@ -116,7 +116,8 @@ typedef struct ailo_multimodal_config {
 
 /** Constructor copies source strings/checksums and model_id/template strings.
  * Source callback user state stays borrowed until destroy. Zero selects eager
- * loading and automatic backend selection. Source itself is always explicit. */
+ * loading and automatic backend selection. An empty source selects the pinned
+ * text model or the matched default bundle when multimodal is configured. */
 typedef struct ailo_client_config {
   ailo_model_source source;
   const char *model_id;

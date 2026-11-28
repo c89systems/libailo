@@ -18,7 +18,7 @@ typedef ailo_artifact_source ailo_model_source;
 ailo_status ailo_model_cache_path(const ailo_model_source *source,
                                   char **output, ailo_error *error);
 
-/** Validate local/cached GGUF files or acquire explicitly permitted missing
+/** Validate local/cached GGUF files or acquire missing remote
  * files over verified HTTPS. Streams bytes through bounded buffers to an
  * exclusive partial file, checks header/size/checksum, then atomically
  * publishes without replacing an existing name. Maximum five HTTPS redirects.

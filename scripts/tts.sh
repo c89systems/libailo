@@ -20,7 +20,7 @@ require_example() {
 acquire() {
   "$build/ailo_model_cache_example" --artifact --repo hexgrad/Kokoro-82M \
     --revision f3ff3571791e39611d31c381e3a41a3af07b4987 \
-    --file "$1" --sha256 "$2" --cache "$cache_root" --download
+    --file "$1" --sha256 "$2" --cache "$cache_root"
 }
 
 if [[ "$mode" == tts-download ]]; then

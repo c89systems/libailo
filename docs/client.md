@@ -15,7 +15,7 @@ Requests are borrowed until the synchronous call returns. Each callback borrows
 its event and payload only until it returns.
 
 The constructor uses the existing `ailo_model_source` acquisition facility,
-including explicit download permission, checksums, sharded files, credentials,
+including offline mode, checksums, sharded files, credentials,
 progress, limits and configurable XDG caching. Lazy construction validates and
 copies configuration without downloading or loading weights. Model cards and
 generation force a lazy load; device and capability queries do not acquire files.

@@ -24,9 +24,15 @@ Python.
 The build-only executable takes `MODEL.tmod SPEAKER [OUT.wav]` and reads
 stdin. The optional WAV path writes mono 24 kHz, signed 16-bit PCM.
 
-The demo uses the SDK’s C89 API in `ailo/tts.h`. Set `model_path` to the
-prepared `.tmod`. The default speaker is `af_heart` and the default is four
-CPU threads. Call `ailo_tts_stream_push` with UTF-8 fragments and call
+The demo uses the SDK’s C89 API in `ailo/tts.h`. Set `source.local_path` to
+a prepared `.tmod`. For remote acquisition, set `source.repo`,
+`source.revision`, `source.filename`, and one SHA-256 checksum. The SDK
+downloads on a cache miss by default. Set `source.offline` for cache-only use. It
+acquires prepared `.tmod` files. The upstream checkpoint is prepared
+separately with `make tts-download`.
+
+The default speaker is `af_heart` and the default is four CPU threads.
+Call `ailo_tts_stream_push` with UTF-8 fragments and call
 `ailo_tts_stream_finish` to speak the final unfinished sentence. The sink
 receives mono 24 kHz PCM on the caller’s thread as each segment is synthesized.
 An unfinished suffix can hold up to 8 KiB of input.

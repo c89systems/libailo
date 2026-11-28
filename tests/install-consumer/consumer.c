@@ -55,7 +55,7 @@ static int roboflow_contract(ailo_vision_rfdetr *context) {
   config.models = &binding;
   config.model_count = 1;
   ailo_vision_yolo26_config_init(&yolo_config);
-  yolo_config.local_path = "external-yolo26n.mnn";
+  yolo_config.source.local_path = "external-yolo26n.mnn";
   yolo_config.lazy = 1;
   if (ailo_vision_yolo26_create(&yolo_config, &yolo, &error) != AILO_OK)
     return 1;
@@ -174,7 +174,7 @@ int main(int argc, char **argv) {
       ailo_audio_capture_open(NULL, &error) != AILO_INVALID_ARGUMENT)
     return 1;
   memset(&tts_config, 0, sizeof(tts_config));
-  tts_config.model_path = argv[1];
+  tts_config.source.local_path = argv[1];
   if (ailo_tts_model_open(&tts_config, &tts, &error) != AILO_MODEL_FAILED ||
       tts) {
     ailo_tts_model_close(tts);

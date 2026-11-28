@@ -738,7 +738,7 @@ void inference(const char *path, const char *root, bool masks,
 void yolo_inference(const char *model_path, const char *image_path) {
   ailo_error error{};
   ailo_vision_yolo26_config yc{};
-  yc.local_path = model_path;
+  yc.source.local_path = model_path;
   yc.lazy = 1;
   ailo_vision_yolo26 *yolo = nullptr;
   ok(ailo_vision_yolo26_create(&yc, &yolo, &error), error);

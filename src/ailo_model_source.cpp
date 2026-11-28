@@ -162,7 +162,7 @@ plan make_plan(const ailo_artifact_source *source, validation format) {
   plan p = {};
   p.format = format;
   p.local = set(s.local_path);
-  p.allow_download = s.allow_download != 0;
+  p.allow_download = !s.offline;
   p.connect_ms = s.connect_timeout_ms ? s.connect_timeout_ms : 15000;
   p.transfer_ms = s.transfer_timeout_ms ? s.transfer_timeout_ms : 3600000;
   p.attempts = s.max_attempts ? s.max_attempts : 3;

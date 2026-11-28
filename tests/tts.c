@@ -89,6 +89,50 @@ static int concurrent_test(const ailo_tts_model *model, const char *text,
          right.out.digest == expected->digest;
 }
 
+static int artifact_test(const char *cache, const char *digest,
+                         const char *operation) {
+  ailo_tts_model_config config = {0};
+  ailo_tts_model *model = NULL;
+  const char *checksums[1];
+  char *path = NULL;
+  ailo_error error;
+  ailo_status status;
+  synthesis job = {0};
+
+  checksums[0] = digest;
+  config.source.repo = "fixture/kokoro";
+  config.source.revision = "fixed";
+  config.source.filename = "kokoro.tmod";
+  config.source.cache_root = cache;
+  config.source.sha256 = checksums;
+  config.source.sha256_count = 1;
+  config.source.offline = 1;
+  if (strcmp(operation, "path") == 0) {
+    if (!check(ailo_artifact_cache_path(&config.source, &path, &error) ==
+                   AILO_OK,
+               "Could not resolve the shared cache path", &error))
+      return 1;
+    puts(path);
+    ailo_string_free(path);
+    return 0;
+  }
+
+  status = ailo_tts_model_open(&config, &model, &error);
+  if (strcmp(operation, "hit") == 0) {
+    if (check(status == AILO_OK, "Could not open cached Kokoro", &error)) {
+      job.model = model;
+      job.text = "Good morning. ";
+      synthesize(&job);
+    }
+    ailo_tts_model_close(model);
+    return !check(job.ok && job.out.sum_of_squares > 1.0e-6,
+                  "Cached model produced no audible PCM", NULL);
+  }
+  ailo_tts_model_close(model);
+  return !check(status == AILO_DOWNLOAD_FAILED && !model,
+                "Accepted a missing or invalid cache entry", &error);
+}
+
 typedef struct recognized_speech {
   ailo_speech_stream *stream;
   char text[256];
@@ -144,7 +188,7 @@ static int intelligibility_test(const ailo_tts_model_config *tts,
   recognized_speech heard = {0};
   int ok = 0;
 
-  asr.local_path = recognizer_path;
+  asr.source.local_path = recognizer_path;
   asr.backend = AILO_BACKEND_CPU;
   if (!check(ailo_speech_model_open(&asr, &recognizer, &error) == AILO_OK &&
                  ailo_speech_stream_open(recognizer, "en-US", transcript_sink,
@@ -224,6 +268,8 @@ static int run(int argc, char **argv) {
 
   memset(&config, 0, sizeof(config));
   ailo_error_clear(&error);
+  if (argc == 5 && strcmp(argv[1], "--artifact") == 0)
+    return artifact_test(argv[2], argv[3], argv[4]);
   if (!check(ailo_tts_model_open(&config, &model, &error) ==
                      AILO_INVALID_ARGUMENT &&
                  !model,
@@ -240,7 +286,7 @@ static int run(int argc, char **argv) {
                   NULL);
   if (argc != 3 && argc != 4)
     return 2;
-  config.model_path = argv[1];
+  config.source.local_path = argv[1];
   if (argc == 4 && strcmp(argv[2], "--recognize") == 0)
     return intelligibility_test(&config, argv[3]);
   if (argc != 3 || strcmp(argv[2], "--trained") != 0)

@@ -55,14 +55,15 @@ Keep one high-level inference receiver, with the existing C89 shell/free-functio
 and Lua contracts. Add optional multimodal constructor configuration containing
 an explicit projector `ailo_model_source`, encoder CPU/Vulkan selection, an
 optional stable Vulkan device ID, and resource limits. Reuse the model source's
-checksums, immutable revisions, explicit download permission, cancellation,
+checksums, immutable revisions, offline mode, cancellation,
 credentials and configurable `$XDG_CACHE_HOME/ailo` cache.
 
 Copy configuration at construction; lazy construction performs no acquisition.
 Loading validates both artifacts before publishing a usable receiver. A failed
 pair may leave independently validated files cached, but never a partially
-initialized receiver. Never infer a projector from an arbitrary filename, select
-a different model silently, or download unrequested weights. Pair identity
+initialized receiver. The pinned SmolVLM and Qwen3-ASR bundles select the
+matching projector by repository, revision and file. Other selected models
+require an explicit projector. Pair identity
 includes both content digests, template and preprocessing configuration.
 
 Use the existing image/audio content kinds for finite encoded payload bytes,

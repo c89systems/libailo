@@ -276,14 +276,21 @@ regressions; comprehensive GPU lifetime and hardware acceptance remain separate 
 
 `ailo_model_cache_path` validates a zero-initialized `ailo_model_source` and
 resolves its primary path without creating files or making network requests.
-`ailo_model_acquire` validates local/cached files or downloads explicitly
-permitted missing Hugging Face files. Both return an owned path released with
+`ailo_model_acquire` validates local/cached files and downloads missing
+Hugging Face files by default. Set `source.offline` for local or cached files
+only. Both return an owned path released with
 `ailo_string_free`. Local files stay in place. Cache precedence is an absolute
 override, `$XDG_CACHE_HOME/ailo`, then `$HOME/.cache/ailo`; nonempty relative
 environment paths fail. Repo/revision identities use a SHA-256 directory key,
 with nested filenames below it. Revisions are explicit; pin a commit for a
 stable model identity.
 Filename components beginning `.ailo-` are reserved for implementation state.
+
+With no model source, text setup selects Qwen2.5-0.5B-Instruct Q4_K_M,
+multimodal setup selects the SmolVLM-256M-Instruct Q8_0 pair, speech setup
+selects Parakeet, and RF-DETR selects Nano F16. Set a source to choose an
+alternative. A matching projector is selected for the pinned SmolVLM and
+Qwen3-ASR bundles. Lazy setup waits for the first load before acquiring weights.
 
 Downloads stream through bounded curl buffers into same-directory exclusive
 partial files. HTTP byte counts, GGUF v2/v3 headers, per-file size limits and
@@ -310,13 +317,14 @@ separate native operation.
 
 Model cards accept copied supplemental `model_metadata` JSON and expose claim
 origins/conflicts. Their first lookup can acquire selected publisher metadata
-for the same immutable Hugging Face revision, respecting `allow_download` and
+for the same immutable Hugging Face revision, respecting `offline` and
 reusing a matching sidecar offline. Generation does not wait for this optional
 enrichment. The schema and limits are in [docs/client.md](docs/client.md#model-cards-and-current-capabilities).
 
 `ailo_model_cache_example --local MODEL` shows local use. Hugging Face use takes
 `--repo OWNER/REPO --revision COMMIT --file FILE [--cache ABSOLUTE-PATH]`;
-`--download` is required for a miss, and `--sha256 HEX` pins a single-file checksum.
+`--offline` restricts use to local or cached files, and `--sha256 HEX` pins a
+single-file checksum.
 `make valgrind-acquisition` checks C89 static/shared ownership plus local TLS
 success, error, cancellation, callback-exception and concurrent-client cases.
 Curl/OpenSSL archives remain separate static dependencies; the shared library

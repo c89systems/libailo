@@ -2,7 +2,7 @@
 #ifndef AILO_SPEECH_H
 #define AILO_SPEECH_H
 
-#include "ailo/base.h"
+#include "ailo/model.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,8 +29,9 @@ typedef int (*ailo_speech_event_sink)(void *, ailo_speech_event, const char *,
                                       size_t);
 
 typedef struct ailo_speech_model_config {
-  /** Local, trusted GGUF for a cache-aware Parakeet or Nemotron RNN-T model. */
-  const char *local_path;
+  /** A cache-aware Parakeet or Nemotron RNN-T GGUF. An empty source selects
+   * the pinned Parakeet recognizer. */
+  ailo_model_source source;
   /** AUTO selects CPU. Vulkan may run individual unsupported ops on CPU. */
   ailo_backend_policy backend;
   /** 0 selects two compute threads. */

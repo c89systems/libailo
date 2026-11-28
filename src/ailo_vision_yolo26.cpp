@@ -2,6 +2,7 @@
 #include "ailo/vision_yolo26.h"
 #include "ailo_client_internal.hpp"
 #include "ailo_image_decode_internal.hpp"
+#include "ailo_model_defaults.hpp"
 #include "ailo_store_internal.hpp"
 #include "ailo_vision_yolo26_internal.hpp"
 #include <MNN/Interpreter.hpp>
@@ -133,7 +134,7 @@ float sample(const unsigned char *rgb, int w, int h, size_t stride, int channel,
 
 struct ailo_vision_yolo26 {
   ailo_vision_yolo26_config config;
-  std::string path;
+  ailo::client::source_copy source;
   std::unique_ptr<runtime> loaded;
   std::mutex mutex;
   std::atomic<uint64_t> epoch{0};
@@ -141,10 +142,9 @@ struct ailo_vision_yolo26 {
   const std::function<bool()> *parent_cancelled = nullptr;
 
   explicit ailo_vision_yolo26(const ailo_vision_yolo26_config &cfg)
-      : config(cfg) {
-    require(cfg.local_path && *cfg.local_path &&
-                strnlen(cfg.local_path, 16385) <= 16384,
-            "A bounded local YOLO26 model path is required");
+      : config(cfg), source(cfg.source) {
+    require(ailo::model::has_source(cfg.source),
+            "Provide the source of a prepared YOLO26 MNN model");
     require(cfg.backend == AILO_BACKEND_AUTO ||
                 cfg.backend == AILO_BACKEND_CPU ||
                 cfg.backend == AILO_BACKEND_VULKAN,
@@ -155,8 +155,7 @@ struct ailo_vision_yolo26 {
 #endif
     require(cfg.threads >= 0 && cfg.threads <= 256,
             "YOLO26 thread count must be 0 to 256");
-    path = cfg.local_path;
-    config.local_path = path.c_str();
+    config.source = source.value;
     if (!config.threads)
       config.threads = 2;
     if (!config.max_model_bytes)
@@ -172,6 +171,11 @@ struct ailo_vision_yolo26 {
                 config.max_image_pixels <= 64000000,
             "YOLO26 byte or pixel limit exceeds supported bounds",
             AILO_OUT_OF_RANGE);
+    char *path = nullptr;
+    ailo_error error{};
+    const auto status = ailo_artifact_cache_path(&source.value, &path, &error);
+    ailo_string_free(path);
+    require(status == AILO_OK, error.message, status);
   }
   bool cancelled() const {
     return epoch.load() != operation_epoch ||
@@ -183,6 +187,30 @@ struct ailo_vision_yolo26 {
   void load() {
     if (loaded)
       return;
+    checkpoint();
+    auto request = source.value;
+    if (!request.local_path || !*request.local_path) {
+      const auto limit = ailo::detail::to_native(request.max_bytes);
+      if (!limit || limit > config.max_model_bytes)
+        request.max_bytes = ailo::detail::from_unsigned(config.max_model_bytes);
+    }
+    request.user_data = this;
+    request.progress = [](void *opaque, unsigned file, unsigned files,
+                          ailo_u64 got, ailo_u64 total) {
+      auto &self = *static_cast<ailo_vision_yolo26 *>(opaque);
+      const auto &input = self.source.value;
+      if (self.cancelled())
+        return 0;
+      return input.progress
+                 ? input.progress(input.user_data, file, files, got, total)
+                 : 1;
+    };
+    char *path = nullptr;
+    ailo_error error{};
+    const auto status = ailo_artifact_acquire(&request, &path, &error);
+    const std::unique_ptr<char, decltype(&ailo_string_free)> resolved(
+        path, ailo_string_free);
+    require(status == AILO_OK, error.message, status);
     auto next = std::make_unique<runtime>();
     {
       const auto bytes = read_model(path, config.max_model_bytes);

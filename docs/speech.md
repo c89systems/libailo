@@ -13,7 +13,7 @@ Nemotron's weights use [OpenMDW-1.1](https://openmdw.ai/license/1-1/).
 For applications, `ailo/speech_receiver.h` provides one receiver for PCM,
 microphone, or playback. Start from `ailo_speech_receiver_default_config()`
 to download the pinned recognizer and VAD on first open. Set
-`enable_diarization` for speaker labels and `allow_download = 0` for an
+`enable_diarization` for speaker labels and `offline = 1` for an
 offline open. Drive it with `receiver->push` or `receiver->poll`, then call
 `receiver->finish` and `receiver->destroy`.
 

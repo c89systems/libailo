@@ -7,9 +7,9 @@ static void usage(void) {
   puts("Usage: ailo_model_cache_example --local MODEL\n"
        "   or: ailo_model_cache_example --repo OWNER/REPO --revision REV "
        "--file FILE\n"
-       "Options: --cache ABSOLUTE-DIRECTORY --sha256 HEX --download\n"
+       "Options: --cache ABSOLUTE-DIRECTORY --sha256 HEX --offline\n"
        "Use --artifact for assets with a model-specific file layout.\n"
-       "Downloads require --download; missing files otherwise fail offline.");
+       "Use --offline to read local or cached files only.");
 }
 
 int main(int argc, char **argv) {
@@ -25,8 +25,8 @@ int main(int argc, char **argv) {
       usage();
       return 0;
     }
-    if (strcmp(flag, "--download") == 0) {
-      source.allow_download = 1;
+    if (strcmp(flag, "--offline") == 0) {
+      source.offline = 1;
       continue;
     }
     if (strcmp(flag, "--artifact") == 0) {

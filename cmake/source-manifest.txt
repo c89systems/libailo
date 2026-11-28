@@ -25,6 +25,7 @@ scripts/build-pipewire.sh
 src/ailo_audio_capture.c
 src/ailo_audio_playback.c
 src/ailo_tts.c
+src/ailo_model_defaults.hpp
 src/ailo_tts_wav.c
 src/ailo_speech.cpp
 src/ailo_speech_diarization.cpp
@@ -39,6 +40,7 @@ tests/tts_worker_failure.c
 scripts/tts.sh
 tests/test_speech_example.sh
 tests/test_tts_playback.sh
+tests/test_tts_cache.sh
 vendor/parakeet/patches/0001-embed-streaming-backend.patch
 vendor/parakeet/patches/0002-widen-streaming-counters.patch
 vendor/parakeet/patches/0003-expose-live-speaker-inputs.patch

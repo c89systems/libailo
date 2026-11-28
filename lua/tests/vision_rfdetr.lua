@@ -8,7 +8,13 @@ local f=assert(io.open(path,'wb'));assert(f:write('GGUF'..string.char(3)..string
 local function config(progress)
   return {source={local_path=path,progress=progress},backend='cpu',lazy=true,threads=1}
 end
-fails('invalid_argument',function()return ailo.new_vision_rfdetr{source={}}end)
+do
+  local source={offline=true,cache_root=path..'.empty-cache'}
+  local c=ok(ailo.new_vision_rfdetr{lazy=true,source=source})
+  ok(c:close())
+  fails('download_failed',function()return ailo.new_vision_rfdetr{source=source}end)
+end
+fails('invalid_argument',function()return ailo.new_vision_rfdetr{source={repo='fixture/incomplete'}}end)
 do
   local c=ok(ailo.new_vision_rfdetr(config()))
   ok(c:unload());ok(c:unload())

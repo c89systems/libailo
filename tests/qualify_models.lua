@@ -72,10 +72,10 @@ local function snapshot(name)
 end
 for _, model in ipairs(models) do
   local source = {repo=model.repo,revision=model.revision,filename=model.filename,
-    sha256={model.sha},cache_root=cache,max_bytes=model.size,allow_download=false,
+    sha256={model.sha},cache_root=cache,max_bytes=model.size,offline=true,
     connect_timeout_ms=15000,transfer_timeout_ms=300000,max_attempts=2}
   if download then
-    source.allow_download = true
+    source.offline = false
     local watermark = 0
     source.progress = function(p)
       if p.received >= watermark then
@@ -84,7 +84,7 @@ for _, model in ipairs(models) do
     end
     local fetched = ok(ailo.new{source=source,backend='cpu',context_tokens=256,threads=2})
     save(model.name..'-source.json', ok(fetched:model_card())); fetched:close()
-    source.allow_download = false; source.progress = nil
+    source.offline = true; source.progress = nil
   end
   local reference
   for _, backend in ipairs{'cpu','vulkan'} do

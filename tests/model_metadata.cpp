@@ -1,4 +1,6 @@
 #include "ailo/client.h"
+#include "ailo/speech.h"
+#include "ailo/vision_rfdetr.h"
 #include "ailo_client_internal.hpp"
 #include "ailo_model_metadata_internal.hpp"
 #include <cstdio>
@@ -37,11 +39,44 @@ void no_partial(const fs::path &directory) {
   for (const auto &entry : fs::directory_iterator(directory))
     CHECK(entry.path().filename().string().find(".ailo-partial-") != 0);
 }
+
+void check_default_sources(const std::string &cache) {
+  const auto missing = cache + "/default-sources";
+  ailo_error error{};
+  auto config = ailo_client_default_config();
+  config.source.cache_root = missing.c_str();
+  config.source.offline = 1;
+  config.backend = AILO_BACKEND_CPU;
+  ailo_client *client = nullptr;
+  CHECK(ailo_client_new(&config, &client, &error) == AILO_DOWNLOAD_FAILED &&
+        !client);
+  ailo_multimodal_config media{};
+  config.multimodal = &media;
+  config.lazy = 1;
+  CHECK(ailo_client_new(&config, &client, &error) == AILO_OK && client);
+  ailo_client_destroy(client);
+
+  ailo_speech_model_config speech{};
+  speech.source.cache_root = missing.c_str();
+  speech.source.offline = 1;
+  ailo_speech_model *recognizer = nullptr;
+  CHECK(ailo_speech_model_open(&speech, &recognizer, &error) ==
+            AILO_DOWNLOAD_FAILED &&
+        !recognizer);
+  ailo_vision_rfdetr_config vision{};
+  vision.source = speech.source;
+  ailo_vision_rfdetr *detector = nullptr;
+  CHECK(ailo_vision_rfdetr_create(&vision, &detector, &error) ==
+            AILO_DOWNLOAD_FAILED &&
+        !detector);
+  CHECK(!fs::exists(missing));
+}
 } // namespace
 int main(int argc, char **argv) {
   try {
     CHECK(argc == 5);
     const std::string cache = argv[2], revision(40, 'a');
+    check_default_sources(cache);
     const ailo::model::transport_policy transport{argv[3], argv[4]};
     auto config = ailo_client_default_config();
     config.source.local_path = argv[1];
@@ -75,6 +110,7 @@ int main(int argc, char **argv) {
     config.source.revision = revision.c_str();
     config.source.filename = "nested/model.gguf";
     config.source.cache_root = cache.c_str();
+    config.source.offline = 1;
     const auto prepare = [&](const char *repo) {
       config.source.repo = repo;
       auto plan = ailo::model::make_plan(&config.source);
@@ -88,7 +124,7 @@ int main(int argc, char **argv) {
         load_publisher_metadata(config.source, plan.files[0].path, transport);
     CHECK(result.status == "offline_missing");
     CHECK(sidecar(plan.directory).empty());
-    config.source.allow_download = 1;
+    config.source.offline = 0;
     result =
         load_publisher_metadata(config.source, plan.files[0].path, transport);
     CHECK(result.status == "fetched" &&
@@ -101,7 +137,7 @@ int main(int argc, char **argv) {
     const std::string bytes((std::istreambuf_iterator<char>(input)), {});
     CHECK(bytes.find("SYNTHETIC_SECRET") == std::string::npos);
     CHECK(bytes.find("ignored_private") == std::string::npos);
-    config.source.allow_download = 0;
+    config.source.offline = 1;
     const ailo::model::transport_policy forbidden{
         "http://must-not-connect.invalid", nullptr};
     result =
@@ -163,7 +199,7 @@ int main(int argc, char **argv) {
               .status == "unresolved_revision");
     config.source.revision = revision.c_str();
     config.model_metadata = nullptr;
-    config.source.allow_download = 1;
+    config.source.offline = 0;
     for (const auto *repo :
          {"fixture/mismatch-sha", "fixture/mismatch-repo", "fixture/bad-json",
           "fixture/duplicate", "fixture/too-large", "fixture/http-error"}) {
@@ -174,12 +210,12 @@ int main(int argc, char **argv) {
             result.claims.license_id.empty());
       CHECK(sidecar(plan.directory).empty());
       no_partial(plan.directory);
-      config.source.allow_download = 0;
+      config.source.offline = 1;
       CHECK(ailo_client_new(&config, &client, &error) == AILO_OK);
       CHECK(card(client).find("\"architecture\":\"llama\"") !=
             std::string::npos);
       ailo_client_destroy(client);
-      config.source.allow_download = 1;
+      config.source.offline = 0;
     }
     plan = prepare("fixture/cancel");
     config.source.progress = cancel;

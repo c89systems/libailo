@@ -129,7 +129,7 @@ int main(int argc, char **argv) {
     perror("synthesize: sigaction");
     return 1;
   }
-  config.model_path = argv[1];
+  config.source.local_path = argv[1];
   config.speaker = argv[2];
   status = ailo_tts_model_open(&config, &model, &error);
   if (status != AILO_OK)

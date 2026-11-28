@@ -109,7 +109,7 @@ int main(int argc, char **argv) {
     config.source.filename =
         vision ? "SmolVLM-256M-Instruct-Q8_0.gguf" : "Qwen3-ASR-0.6B-Q8_0.gguf";
     config.source.cache_root = argv[2];
-    config.source.allow_download = download;
+    config.source.offline = !download;
     const char *model_hash[] = {
         vision
             ? "2a31195d3769c0b0fd0a4906201666108834848db768af11de1d2cef7cd35e65"
@@ -322,7 +322,7 @@ int main(int argc, char **argv) {
     std::fflush(stdout);
     // Recreate both owners and reopen artifacts offline, including a persistent
     // checkpoint.
-    config.source.allow_download = media.projector.allow_download = 0;
+    config.source.offline = media.projector.offline = 1;
     media.resolver = nullptr;
     ok(ailo_cache_new(&cache_config, &cache_raw, &error), error);
     cache.reset(cache_raw);

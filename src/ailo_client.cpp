@@ -4,6 +4,7 @@
 #include "ailo_continuation_internal.hpp"
 #include "ailo_logging_internal.hpp"
 #include "ailo_media_internal.hpp"
+#include "ailo_model_defaults.hpp"
 #include "ailo_openai_internal.hpp"
 #include "src/llama-model.h"
 #include <algorithm>
@@ -55,6 +56,19 @@ int acquisition_progress(void *data, unsigned shard, unsigned shards,
     return 0;
   }
 }
+
+ailo_model_source default_client_source(const ailo_client_config &config) {
+  using namespace ailo::model;
+  if (!config.multimodal)
+    return with_default(config.source, text_default);
+  const auto &projector = config.multimodal->projector;
+  if (!has_source(projector) ||
+      matches_pin(projector, vision_projector_default))
+    return with_default(config.source, vision_language_default);
+  if (matches_pin(projector, audio_projector_default))
+    return with_default(config.source, audio_language_default);
+  return config.source;
+}
 } // namespace
 
 source_copy::source_copy(const ailo_model_source &input)
@@ -86,7 +100,7 @@ source_copy::~source_copy() {
 }
 
 state::state(const ailo_client_config &input, pslog_logger *logger)
-    : source(input.source), id(copy_string(input.model_id)),
+    : source(default_client_source(input)), id(copy_string(input.model_id)),
       template_override(copy_string(input.chat_template)), config(input),
       gpu(input.gpu, input.backend) {
   supplemental = parse_supplemental_metadata(input.model_metadata);
@@ -135,8 +149,21 @@ state::state(const ailo_client_config &input, pslog_logger *logger)
   config.compactor = nullptr;
   openai = std::make_unique<openai_state>(input.openai);
   config.openai = nullptr;
-  if (input.multimodal)
-    media = std::make_unique<media_state>(*input.multimodal);
+  if (input.multimodal) {
+    auto options = *input.multimodal;
+    using namespace ailo::model;
+    if (matches_pin(source.value, vision_language_default))
+      options.projector =
+          with_default(options.projector, vision_projector_default);
+    if (matches_pin(source.value, audio_language_default))
+      options.projector =
+          with_default(options.projector, audio_projector_default);
+    options.projector.offline =
+        options.projector.offline || source.value.offline;
+    if (!options.projector.cache_root || !*options.projector.cache_root)
+      options.projector.cache_root = source.value.cache_root;
+    media = std::make_unique<media_state>(options);
+  }
   config.multimodal = media ? &media->config : nullptr;
 }
 

@@ -315,6 +315,18 @@ if(AILO_BUILD_TESTS)
       endif()
     endif()
   endforeach()
+  if(AILO_KOKORO_TEST_MODEL AND NOT CMAKE_CROSSCOMPILING AND NOT APPLE)
+    if(TARGET ailo_tts_static_test)
+      set(ailo_tts_cache_test ailo_tts_static_test)
+    else()
+      set(ailo_tts_cache_test ailo_tts_shared_test)
+    endif()
+    add_test(NAME tts-artifact-cache
+      COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tts_cache.sh"
+      $<TARGET_FILE:${ailo_tts_cache_test}> "${AILO_KOKORO_TEST_MODEL}" "${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(tts-artifact-cache PROPERTIES TIMEOUT 60 LABELS "tts;trained;integration"
+      RUN_SERIAL true ENVIRONMENT "GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0")
+  endif()
   if(AILO_KOKORO_TEST_MODEL AND TARGET ailo_static AND NOT APPLE AND NOT CMAKE_CROSSCOMPILING)
     add_executable(ailo_tts_worker_failure_test tests/tts_worker_failure.c)
     target_link_libraries(ailo_tts_worker_failure_test PRIVATE ailo_static Threads::Threads)

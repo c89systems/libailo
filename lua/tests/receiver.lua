@@ -336,7 +336,13 @@ do
   ok(tools:generate(tool_request(),function()end));tools:close()
 end
 assert(type(ailo.version())=="string")
-fails("invalid_argument",function() return ailo.new{} end)
+do
+  local source={offline=true,cache_root=work.."/empty-default-cache"}
+  local receiver=ok(ailo.new{lazy=true,source=source})
+  receiver:close()
+  fails("download_failed",function()return ailo.new{source=source,backend="cpu"}end)
+end
+fails("invalid_argument",function() return ailo.new{source={repo="fixture/incomplete"}} end)
 fails("invalid_argument",function() return ailo.new(config{typo=true}) end)
 fails("invalid_argument",function() return ailo.new(config{model_id="bad\0id"}) end)
 local unknown=pslog.new_json{output=function() error("must not call Lua output") end}

@@ -3,7 +3,7 @@ local root=arg[1]
 local function ok(v,e)assert(v,e and (e.code..': '..e.message));return v end
 local function fails(code,fn)local v,e=fn();assert(not v and e.code==code,tostring(e and e.code))end
 local path=root and root~='' and root..'/yolo26n.mnn' or 'fixture.mnn'
-local c=ok(ailo.new_vision_yolo26{local_path=path,lazy=true,backend='cpu',threads=2})
+local c=ok(ailo.new_vision_yolo26{source={local_path=path},lazy=true,backend='cpu',threads=2})
 local rf=ok(ailo.new_vision_rfdetr{source={local_path='fixture.gguf'},lazy=true})
 local h=ok(ailo.new_roboflow_handler{models={{model_id='nano/1',context=c},{model_id='rf/1',context=rf}}})
 local function request(method,target,body,content_type,status)

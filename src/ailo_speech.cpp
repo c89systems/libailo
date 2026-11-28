@@ -4,6 +4,7 @@
 #include "ailo/speech.h"
 #include "ailo_error_internal.h"
 #include "ailo_gpu_internal.hpp"
+#include "ailo_model_defaults.hpp"
 #include "ailo_speech_diarization.hpp"
 #include "backend.hpp"
 #include "ggml_graph.hpp"
@@ -398,8 +399,7 @@ ailo_status ailo_speech_model_open(const ailo_speech_model_config *config,
   ailo_error_clear(error);
   if (out)
     *out = nullptr;
-  if (!out || !config || !config->local_path || !config->local_path[0] ||
-      config->backend < AILO_BACKEND_AUTO ||
+  if (!out || !config || config->backend < AILO_BACKEND_AUTO ||
       config->backend > AILO_BACKEND_VULKAN || config->threads < 0 ||
       config->threads > 256)
     return ailo_error_set(error, AILO_INVALID_ARGUMENT,
@@ -416,13 +416,21 @@ ailo_status ailo_speech_model_open(const ailo_speech_model_config *config,
         return ailo_error_set(error, AILO_UNSUPPORTED,
                               "No eligible Vulkan speech device");
     }
+    auto source = ailo::model::with_default(config->source,
+                                            ailo::model::recognizer_default);
+    char *path = nullptr;
+    const auto acquired = ailo_model_acquire(&source, &path, error);
+    if (acquired != AILO_OK)
+      return acquired;
+    const std::unique_ptr<char, decltype(&ailo_string_free)> resolved(
+        path, ailo_string_free);
     auto model =
         std::make_shared<Model>(config->threads ? config->threads : 2, device);
     if (!model->backend.handle())
       return ailo_error_set(
           error, AILO_MODEL_FAILED,
           "Could not initialize the requested speech backend");
-    if (!model->loader.load(config->local_path))
+    if (!model->loader.load(path))
       return ailo_error_set(error, AILO_MODEL_FAILED,
                             "Could not load the Parakeet GGUF");
     const auto &metadata = model->loader.config();

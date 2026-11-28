@@ -1094,7 +1094,7 @@ static void read_model_source(lua_State *L, int index,
   source->filename = string(L, index, "filename");
   source->cache_root = string(L, index, "cache_root");
   source->bearer_token = string(L, index, "bearer_token");
-  source->allow_download = boolean(L, index, "allow_download");
+  source->offline = boolean(L, index, "offline");
   source->split_shards = boolean(L, index, "split_shards");
   source->max_attempts = (unsigned int)integer(L, index, "max_attempts");
   source->connect_timeout_ms = (long)integer(L, index, "connect_timeout_ms");
@@ -2867,9 +2867,10 @@ static int vision_yolo26_new(lua_State *L) {
   ailo_error error = {0};
   ailo_status status;
   vision *value;
+  vision_work *storage;
+  int index, source_index;
   luaL_checktype(L, 1, LUA_TTABLE);
   ailo_vision_yolo26_config_init(&config);
-  config.local_path = string(L, 1, "local_path");
   config.backend = (ailo_backend_policy)vision_size(L, 1, "backend", 2);
   config.threads = (int)vision_size(L, 1, "threads", 256);
   config.lazy = boolean(L, 1, "lazy");
@@ -2880,10 +2881,27 @@ static int vision_yolo26_new(lua_State *L) {
       vision_size(L, 1, "max_decoded_bytes", LUA_MAXINTEGER);
   value = lua_newuserdatauv(L, sizeof(*value), 3);
   memset(value, 0, sizeof(*value));
+  index = lua_gettop(L);
   luaL_setmetatable(L, VISION);
+  storage = vision_new_work(L);
+  lua_getfield(L, 1, "source");
+  source_index = lua_gettop(L);
+  read_model_source(L, source_index, &config.source, &storage->hashes);
+  lua_getfield(L, source_index, "progress");
+  if (!lua_isnil(L, -1)) {
+    luaL_checktype(L, -1, LUA_TFUNCTION);
+    lua_setiuservalue(L, index, 1);
+    config.source.progress = vision_progress;
+    config.source.user_data = value;
+  } else
+    lua_pop(L, 1);
+  vision_begin(L, value, index);
   status = ailo_vision_yolo26_create(&config, &value->yolo26, &error);
+  vision_end(value);
+  vision_release(storage);
   if (status != AILO_OK)
-    return failure(L, status, error.message);
+    return vision_error(L, value, index, status, &error);
+  lua_pushvalue(L, index);
   return 1;
 }
 static int vision_model_operation(lua_State *L, int unload) {

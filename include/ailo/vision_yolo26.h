@@ -1,6 +1,7 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #ifndef AILO_VISION_YOLO26_H
 #define AILO_VISION_YOLO26_H
+#include "ailo/artifact.h"
 #include "ailo/vision.h"
 #ifdef __cplusplus
 extern "C" {
@@ -8,9 +9,9 @@ extern "C" {
 typedef struct ailo_vision_yolo26 ailo_vision_yolo26;
 
 /** Load a trusted, single-file Ultralytics detection export with static
- * batch 1, FP32 tensors and nms=false. The local path is copied. */
+ * batch 1, FP32 tensors and nms=false. Source configuration is copied. */
 typedef struct ailo_vision_yolo26_config {
-  const char *local_path;
+  ailo_artifact_source source;
   ailo_backend_policy backend; /** AUTO selects CPU. Vulkan allows CPU ops. */
   int threads;                 /** 0 selects 2. */
   ailo_bool lazy;              /** 0 loads at construction. */

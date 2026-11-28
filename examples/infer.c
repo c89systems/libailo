@@ -10,10 +10,10 @@ static void usage(void) {
       "Usage: ailo_infer_example --local MODEL [options]\n"
       "   or: ailo_infer_example --repo OWNER/REPO --revision REV --file FILE\n"
       "Options: --prompt TEXT --tokens N --backend auto|cpu|vulkan --card\n"
-      "         --cache ABSOLUTE-DIRECTORY --sha256 HEX --download\n"
+      "         --cache ABSOLUTE-DIRECTORY --sha256 HEX --offline\n"
       "         --projector LOCAL-GGUF --image FILE (or --audio FILE)\n"
       "Output is one incrementally written JSON string, or a model card.\n"
-      "Downloads require --download; missing files otherwise fail offline.");
+      "Use --offline to read local or cached files only.");
 }
 
 static lonejson_status output(void *user, const void *data, size_t size,
@@ -66,8 +66,8 @@ int main(int argc, char **argv) {
       usage();
       return 0;
     }
-    if (strcmp(flag, "--download") == 0) {
-      config.source.allow_download = 1;
+    if (strcmp(flag, "--offline") == 0) {
+      config.source.offline = 1;
       continue;
     }
     if (strcmp(flag, "--card") == 0) {
