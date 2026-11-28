@@ -32,7 +32,9 @@ void require(bool ok, const char *message,
 struct owned_result : ailo_vision_yolo26_result {
   std::vector<ailo_vision_detection> items;
   std::vector<std::string> labels;
-  owned_result() : ailo_vision_yolo26_result{} {}
+  owned_result()
+      : ailo_vision_yolo26_result{0, 0, 0, nullptr,
+                                  ailo_vision_yolo26_result_free} {}
 };
 
 std::vector<char> read_model(const std::string &path, size_t limit) {
@@ -132,7 +134,14 @@ float sample(const unsigned char *rgb, int w, int h, size_t stride, int channel,
 }
 } // namespace
 
-struct ailo_vision_yolo26 {
+struct yolo26_state {
+  ailo_vision_yolo26 shell{this,
+                           ailo_vision_yolo26_load,
+                           ailo_vision_yolo26_unload,
+                           ailo_vision_yolo26_get_info,
+                           ailo_vision_yolo26_detect,
+                           ailo_vision_yolo26_cancel,
+                           ailo_vision_yolo26_destroy};
   ailo_vision_yolo26_config config;
   ailo::client::source_copy source;
   std::unique_ptr<runtime> loaded;
@@ -141,7 +150,7 @@ struct ailo_vision_yolo26 {
   uint64_t operation_epoch = 0;
   const std::function<bool()> *parent_cancelled = nullptr;
 
-  explicit ailo_vision_yolo26(const ailo_vision_yolo26_config &cfg)
+  explicit yolo26_state(const ailo_vision_yolo26_config &cfg)
       : config(cfg), source(cfg.source) {
     require(ailo::model::has_source(cfg.source),
             "Provide the source of a prepared YOLO26 MNN model");
@@ -197,7 +206,7 @@ struct ailo_vision_yolo26 {
     request.user_data = this;
     request.progress = [](void *opaque, unsigned file, unsigned files,
                           ailo_u64 got, ailo_u64 total) {
-      auto &self = *static_cast<ailo_vision_yolo26 *>(opaque);
+      auto &self = *static_cast<yolo26_state *>(opaque);
       const auto &input = self.source.value;
       if (self.cancelled())
         return 0;
@@ -362,17 +371,18 @@ struct ailo_vision_yolo26 {
 
 namespace {
 template <typename Work>
-ailo_status operate(ailo_vision_yolo26 *self, ailo_error *error, Work work,
+ailo_status operate(ailo_vision_yolo26 *shell, ailo_error *error, Work work,
                     const std::function<bool()> *cancelled = nullptr) {
   return ailo::client::boundary(error, [&] {
-    require(self, "A YOLO26 context is required");
+    require(shell, "A YOLO26 context is required");
+    auto *self = static_cast<yolo26_state *>(shell->state);
     const auto epoch = self->epoch.load();
     std::unique_lock<std::mutex> lock(self->mutex, std::try_to_lock);
     require(lock.owns_lock(), "YOLO26 context is busy", AILO_BUSY);
     self->operation_epoch = epoch;
     // Only the active request's cancellation can reach a shared model.
     struct clear_parent {
-      ailo_vision_yolo26 &context;
+      yolo26_state &context;
       ~clear_parent() { context.parent_cancelled = nullptr; }
     } reset{*self};
     self->parent_cancelled = cancelled;
@@ -399,10 +409,10 @@ ailo_vision_yolo26_create(const ailo_vision_yolo26_config *cfg,
     *out = nullptr;
   return ailo::client::boundary(error, [&] {
     require(cfg && out, "YOLO26 configuration and output are required");
-    auto self = std::make_unique<ailo_vision_yolo26>(*cfg);
+    auto self = std::make_unique<yolo26_state>(*cfg);
     if (!cfg->lazy)
       self->load();
-    *out = self.release();
+    *out = &self.release()->shell;
   });
 }
 AILO_PUBLIC ailo_status ailo_vision_yolo26_load(ailo_vision_yolo26 *self,
@@ -513,10 +523,11 @@ AILO_PUBLIC ailo_status ailo_vision_yolo26_detect(
 }
 AILO_PUBLIC void ailo_vision_yolo26_cancel(ailo_vision_yolo26 *self) {
   if (self)
-    self->epoch.fetch_add(1);
+    static_cast<yolo26_state *>(self->state)->epoch.fetch_add(1);
 }
 AILO_PUBLIC void ailo_vision_yolo26_destroy(ailo_vision_yolo26 *self) {
-  delete self;
+  if (self)
+    delete static_cast<yolo26_state *>(self->state);
 }
 AILO_PUBLIC void
 ailo_vision_yolo26_result_free(ailo_vision_yolo26_result *result) {

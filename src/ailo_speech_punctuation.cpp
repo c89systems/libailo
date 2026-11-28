@@ -55,8 +55,10 @@ std::string lower(const std::string &text) {
 }
 } // namespace
 
-struct ailo_speech_punctuation {
-  ailo_speech_punctuation(const char *model_path, const char *vocab_path);
+struct speech_punctuation_state {
+  ailo_speech_punctuation shell{this, ailo_speech_punctuation_apply,
+                                ailo_speech_punctuation_close};
+  speech_punctuation_state(const char *model_path, const char *vocab_path);
 
   std::string format(const std::string &, size_t, size_t);
   const float *classify(const llama_token *, size_t);
@@ -71,8 +73,8 @@ struct ailo_speech_punctuation {
   size_t shape = 0;
 };
 
-ailo_speech_punctuation::ailo_speech_punctuation(const char *model_path,
-                                                 const char *vocab_path) {
+speech_punctuation_state::speech_punctuation_state(const char *model_path,
+                                                   const char *vocab_path) {
   auto params = llama_model_default_params();
   params.vocab_only = true;
   params.n_gpu_layers = 0;
@@ -102,8 +104,8 @@ ailo_speech_punctuation::ailo_speech_punctuation(const char *model_path,
           "Expected integer punctuation inputs");
 }
 
-const float *ailo_speech_punctuation::classify(const llama_token *tokens,
-                                               size_t count) {
+const float *speech_punctuation_state::classify(const llama_token *tokens,
+                                                size_t count) {
   const size_t length = count + 2;
   if (shape != length) {
     const std::vector<int> dims{1, static_cast<int>(length)};
@@ -140,8 +142,8 @@ const float *ailo_speech_punctuation::classify(const llama_token *tokens,
   return logits->host<float>();
 }
 
-std::string ailo_speech_punctuation::format(const std::string &text,
-                                            size_t begin, size_t end) {
+std::string speech_punctuation_state::format(const std::string &text,
+                                             size_t begin, size_t end) {
   std::vector<llama_token> tokens;
   std::vector<word> words;
   size_t word_end = 0;
@@ -227,7 +229,8 @@ ailo_status ailo_speech_punctuation_open(const char *model_path,
     return ailo_error_set(error, AILO_INVALID_ARGUMENT,
                           "Punctuation requires model and vocabulary paths");
   try {
-    *out = new ailo_speech_punctuation(model_path, vocab_path);
+    auto *state = new speech_punctuation_state(model_path, vocab_path);
+    *out = &state->shell;
     return AILO_OK;
   } catch (const std::bad_alloc &) {
     return ailo_error_set(error, AILO_NO_MEMORY,
@@ -258,7 +261,8 @@ ailo_status ailo::speech::punctuate(ailo_speech_punctuation *punctuation,
   if (begin == end)
     return AILO_OK;
   try {
-    const auto result = punctuation->format(std::string(input), begin, end);
+    auto &state = *static_cast<speech_punctuation_state *>(punctuation->state);
+    const auto result = state.format(std::string(input), begin, end);
     const int accepted = sink(user, result.data(), result.size());
     if (accepted == 0)
       return ailo_error_set(error, AILO_CANCELLED,
@@ -275,5 +279,6 @@ ailo_status ailo::speech::punctuate(ailo_speech_punctuation *punctuation,
 }
 
 void ailo_speech_punctuation_close(ailo_speech_punctuation *punctuation) {
-  delete punctuation;
+  if (punctuation)
+    delete static_cast<speech_punctuation_state *>(punctuation->state);
 }

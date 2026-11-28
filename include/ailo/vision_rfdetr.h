@@ -39,10 +39,12 @@ typedef struct ailo_vision_rfdetr_options {
 } ailo_vision_rfdetr_options;
 
 /** Immutable owned result. Detections/names/masks remain valid until free,
- * independently of subsequent inference and context destruction. */
+ * independently of subsequent inference and context destruction. Release
+ * exactly once through free(self) or ailo_vision_rfdetr_result_free. */
 typedef struct ailo_vision_rfdetr_result {
   size_t width, height, count;
   const ailo_vision_detection *detections;
+  void (*free)(struct ailo_vision_rfdetr_result *);
 } ailo_vision_rfdetr_result;
 
 /** Pointer-based initializers accept NULL. NULL detect options use these
@@ -81,6 +83,21 @@ ailo_status ailo_vision_rfdetr_devices(ailo_vision_rfdetr *, char **,
 void ailo_vision_rfdetr_cancel(ailo_vision_rfdetr *);
 void ailo_vision_rfdetr_destroy(ailo_vision_rfdetr *);
 void ailo_vision_rfdetr_result_free(ailo_vision_rfdetr_result *);
+
+/** Owned handle. Methods share the contracts above. Treat the shell and its
+ * state as read-only and do not copy it. */
+struct ailo_vision_rfdetr {
+  void *state;
+  ailo_status (*load)(ailo_vision_rfdetr *, ailo_error *);
+  ailo_status (*unload)(ailo_vision_rfdetr *, ailo_error *);
+  ailo_status (*detect)(ailo_vision_rfdetr *, const ailo_vision_image *,
+                        const ailo_vision_rfdetr_options *,
+                        ailo_vision_rfdetr_result **, ailo_error *);
+  ailo_status (*capabilities)(ailo_vision_rfdetr *, char **, ailo_error *);
+  ailo_status (*devices)(ailo_vision_rfdetr *, char **, ailo_error *);
+  void (*cancel)(ailo_vision_rfdetr *);
+  void (*destroy)(ailo_vision_rfdetr *);
+};
 #ifdef __cplusplus
 }
 #endif

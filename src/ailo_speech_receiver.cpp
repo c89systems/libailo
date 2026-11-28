@@ -292,8 +292,8 @@ ailo_status ailo_speech_receiver_poll(ailo_speech_receiver *receiver,
     size_t frames = 0;
     ailo_error_clear(&state.callback_error);
     const auto status =
-        ailo_audio_capture_read(state.capture.get(), pcm.data(), pcm.size(),
-                                &frames, timeout_ms, error);
+        state.capture->read(state.capture.get(), pcm.data(), pcm.size(),
+                            &frames, timeout_ms, error);
     if (status != AILO_OK)
       return state.complete(status, error);
     return frames ? state.push(pcm.data(), frames, error) : AILO_OK;

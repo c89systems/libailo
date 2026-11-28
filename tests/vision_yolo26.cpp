@@ -42,8 +42,8 @@ void lifecycle(const char *invalid_model) {
   ailo_vision_yolo26_info info{};
   checked(ailo_vision_yolo26_get_info(handle.get(), &info, &error), error);
   require(!info.loaded && !info.input_width, "Lazy info must omit model facts");
-  ailo_vision_yolo26_cancel(handle.get());
-  require(ailo_vision_yolo26_load(handle.get(), &error) == AILO_OUT_OF_RANGE,
+  handle->cancel(handle.get());
+  require(handle->load(handle.get(), &error) == AILO_OUT_OF_RANGE,
           "Bound the model before loading. Idle cancel does not poison load.");
   cfg.max_model_bytes = 0;
   handle = create(cfg);
@@ -51,12 +51,12 @@ void lifecycle(const char *invalid_model) {
           "Invalid MNN graph must fail cleanly");
   ailo_vision_yolo26_result *output = nullptr;
   const ailo_vision_image too_short{"xx", 2, AILO_VISION_IMAGE_RGB8, 1, 1, 3};
-  require(ailo_vision_yolo26_detect(handle.get(), &too_short, nullptr, &output,
-                                    &error) == AILO_INVALID_ARGUMENT &&
+  require(handle->detect(handle.get(), &too_short, nullptr, &output, &error) ==
+                  AILO_INVALID_ARGUMENT &&
               !output,
           "Invalid RGB extent must fail before model loading");
-  checked(ailo_vision_yolo26_unload(handle.get(), &error), error);
-  checked(ailo_vision_yolo26_get_info(handle.get(), &info, &error), error);
+  checked(handle->unload(handle.get(), &error), error);
+  checked(handle->info(handle.get(), &info, &error), error);
   require(!info.loaded, "Failed model load cannot publish a session");
   require(std::remove(invalid_model) == 0, "Remove owned test fixture");
 }
@@ -183,16 +183,19 @@ void inference(const char *model, const char *image_path,
   options.class_ids = &dog;
   options.class_count = 1;
   options.max_results = 1;
-  const auto filtered = detect(options);
+  auto filtered = detect(options);
   require(filtered->count == 1 && filtered->detections[0].class_id == dog &&
               std::string(filtered->detections[0].class_name) == "dog",
           "Class-name metadata, allowlist, and limit");
   checked(ailo_vision_yolo26_unload(handle.get(), &error), error);
   checked(ailo_vision_yolo26_get_info(handle.get(), &info, &error), error);
   require(!info.loaded && !info.class_count, "Unloaded session snapshot");
-  handle.reset();
+  auto *owner = handle.release();
+  owner->destroy(owner);
   require(std::string(filtered->detections[0].class_name) == "dog",
           "Result must survive model unload and destruction");
+  auto *owned = filtered.release();
+  owned->free(owned);
 }
 } // namespace
 int main(int argc, char **argv) {

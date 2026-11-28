@@ -55,14 +55,17 @@ struct decoded_image {
   double preprocessing = 0;
 };
 } // namespace
-struct ailo_roboflow_handler {
+struct roboflow_state {
+  ailo_roboflow_handler shell{this, ailo_roboflow_handler_handle,
+                              ailo_roboflow_handler_cancel,
+                              ailo_roboflow_handler_destroy};
   ailo_roboflow_config config;
   std::vector<model_entry> models;
   std::string identity;
   std::mutex mutex;
   std::atomic<uint64_t> epoch{0};
-  ailo_roboflow_handler(const ailo_roboflow_config &c,
-                        const ailo_roboflow_yolo26_model *yolo26, size_t count)
+  roboflow_state(const ailo_roboflow_config &c,
+                 const ailo_roboflow_yolo26_model *yolo26, size_t count)
       : config(c), identity(rf::uuid()) {
     if ((!c.models && c.model_count) || c.model_count > 4096 ||
         (!yolo26 && count) || count > 4096 - c.model_count ||
@@ -116,7 +119,7 @@ struct ailo_roboflow_handler {
 };
 namespace {
 struct call {
-  ailo_roboflow_handler &owner;
+  roboflow_state &owner;
   const ailo_http_transport &transport;
   ailo_roboflow_info &info;
   uint64_t epoch;
@@ -124,8 +127,8 @@ struct call {
   bool aborted = false;
   ailo_status transport_failure = AILO_OK;
   std::string buffer;
-  call(ailo_roboflow_handler &o, const ailo_http_transport &t,
-       ailo_roboflow_info &i, uint64_t e)
+  call(roboflow_state &o, const ailo_http_transport &t, ailo_roboflow_info &i,
+       uint64_t e)
       : owner(o), transport(t), info(i), epoch(e) {
     buffer.reserve(4096);
   }
@@ -713,9 +716,8 @@ AILO_PUBLIC ailo_status ailo_roboflow_handler_create_with_yolo26(
     if (!config || !out)
       throw failure(AILO_INVALID_ARGUMENT,
                     "Roboflow configuration/output are required");
-    auto value =
-        std::make_unique<ailo_roboflow_handler>(*config, models, count);
-    *out = value.release();
+    auto value = std::make_unique<roboflow_state>(*config, models, count);
+    *out = &value.release()->shell;
   });
 }
 AILO_PUBLIC ailo_status ailo_roboflow_handler_handle(
@@ -732,12 +734,13 @@ AILO_PUBLIC ailo_status ailo_roboflow_handler_handle(
         "Roboflow handler, request and complete transport are required");
   ailo_roboflow_info local{};
   auto &info = provided ? *provided : local;
-  const uint64_t epoch = self->epoch.load();
+  auto &state = *static_cast<roboflow_state *>(self->state);
+  const uint64_t epoch = state.epoch.load();
   try {
     const auto id = rf::uuid();
     std::memcpy(info.request_id, id.c_str(), id.size() + 1);
-    call active(*self, *transport, info, epoch);
-    std::unique_lock<std::mutex> lock(self->mutex, std::try_to_lock);
+    call active(state, *transport, info, epoch);
+    std::unique_lock<std::mutex> lock(state.mutex, std::try_to_lock);
     try {
       if (!lock.owns_lock())
         throw failure(AILO_BUSY, "Roboflow handler is busy");
@@ -765,10 +768,10 @@ AILO_PUBLIC ailo_status ailo_roboflow_handler_handle(
   }
 }
 AILO_PUBLIC void ailo_roboflow_handler_cancel(ailo_roboflow_handler *self) {
-  if (self) {
-    self->epoch.fetch_add(1);
-  }
+  if (self)
+    static_cast<roboflow_state *>(self->state)->epoch.fetch_add(1);
 }
 AILO_PUBLIC void ailo_roboflow_handler_destroy(ailo_roboflow_handler *self) {
-  delete self;
+  if (self)
+    delete static_cast<roboflow_state *>(self->state);
 }

@@ -233,7 +233,7 @@ void exercise(const char *model_path, const char *root_path, bool vulkan,
               !std::memcmp(owned_mask.data(), result->detections[0].mask,
                            owned_mask.size()),
           "Owned mask survives unload/reload/destroy");
-  second_owner.reset();
+  second->free(second_owner.release());
   result.reset();
   // Diagnose raw selected-backend parity separately from public matching. Keep
   // the public context's device buffers released before this second model

@@ -40,7 +40,7 @@ static int samples(void *user, const float *pcm, size_t frames) {
   if (stop)
     return 0;
   return out->wav ? ailo_tts_wav_write(out->wav, pcm, frames)
-                  : ailo_audio_playback_write(out->playback, pcm, frames);
+                  : out->playback->write(out->playback, pcm, frames);
 }
 
 static int begin_typing(struct termios *saved) {
@@ -189,7 +189,7 @@ int main(int argc, char **argv) {
       goto done;
   }
   if (!stop && out.playback)
-    status = ailo_audio_playback_drain(out.playback, &error);
+    status = out.playback->drain(out.playback, &error);
   if (status != AILO_OK && !stop)
     goto done;
   result = 0;
@@ -205,7 +205,8 @@ done:
     result = 1;
   }
   ailo_tts_stream_close(stream);
-  ailo_audio_playback_close(out.playback);
+  if (out.playback)
+    out.playback->close(out.playback);
   if (out.wav && ailo_tts_wav_close(out.wav, &error) != AILO_OK)
     result = failed(error.message);
   ailo_tts_model_close(model);

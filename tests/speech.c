@@ -168,13 +168,13 @@ static void decode(const char *path, ailo_speech_stream *stream,
   CHECK(chunk <= sizeof(pcm) / sizeof(pcm[0]));
   while (status == AILO_OK &&
          (count = fread(pcm, sizeof(float), chunk, file)) > 0)
-    status = ailo_speech_stream_push(stream, pcm, count, &error);
+    status = stream->push(stream, pcm, count, &error);
   if (status != AILO_OK && status != expected)
     fprintf(stderr, "push: %s\n", error.message);
   CHECK(status == expected && !ferror(file));
   CHECK(text->used > 0);
   if (expected == AILO_OK) {
-    CHECK(ailo_speech_stream_finish(stream, &error) == AILO_OK);
+    CHECK(stream->finish(stream, &error) == AILO_OK);
     CHECK(strstr(text->text, "your country") != NULL);
     CHECK(strstr(text->text, "<en-US>") == NULL);
   }
@@ -201,6 +201,7 @@ static void trained(const char *path, const char *pcm,
   }
   CHECK(ailo_speech_model_backend(model) ==
         (backend == AILO_BACKEND_AUTO ? AILO_BACKEND_CPU : backend));
+  CHECK(model->backend(model) == ailo_speech_model_backend(model));
   CHECK(ailo_speech_stream_open(model, "bad-locale", collect, &first, &a,
                                 &error) == AILO_INVALID_ARGUMENT);
   CHECK(a == NULL);
@@ -215,13 +216,13 @@ static void trained(const char *path, const char *pcm,
         AILO_OK);
   CHECK(ailo_speech_stream_open(model, "en-US", collect, &fail, &d, &error) ==
         AILO_OK);
-  ailo_speech_model_close(model);
+  model->close(model);
   decode(pcm, a, &first, 137, AILO_OK);
   decode(pcm, b, &second, 997, AILO_OK);
   CHECK(strcmp(first.text, second.text) == 0);
   decode(pcm, c, &cancel, 320, AILO_CANCELLED);
   decode(pcm, d, &fail, 320, AILO_SINK_FAILED);
-  ailo_speech_stream_close(a);
+  a->close(a);
   ailo_speech_stream_close(b);
   ailo_speech_stream_close(c);
   ailo_speech_stream_close(d);
@@ -411,8 +412,8 @@ static void trained_punctuation(const char *path, const char *vocab) {
   CHECK(status == AILO_OK);
   for (i = 0; i < 2; ++i) {
     out.used = 0;
-    status = ailo_speech_punctuation_apply(model, speech, sizeof(speech) - 1,
-                                           collect, &out, &error);
+    status =
+        model->apply(model, speech, sizeof(speech) - 1, collect, &out, &error);
     if (status != AILO_OK || strcmp(out.text, expected) != 0)
       fprintf(stderr, "punctuation: %s [%s]\n", error.message, out.text);
     CHECK(status == AILO_OK && strcmp(out.text, expected) == 0);
@@ -442,7 +443,7 @@ static void trained_punctuation(const char *path, const char *vocab) {
   CHECK(ailo_speech_punctuation_apply(
             model, speech, AILO_SPEECH_UTTERANCE_MAX_BYTES + 1, collect, &out,
             &error) == AILO_INVALID_ARGUMENT);
-  ailo_speech_punctuation_close(model);
+  model->close(model);
 }
 
 struct managed_turns {

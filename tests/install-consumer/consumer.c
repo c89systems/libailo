@@ -61,8 +61,7 @@ static int roboflow_contract(ailo_vision_rfdetr *context) {
     return 1;
   yolo_binding.model_id = "yolo/1";
   yolo_binding.context = yolo;
-  if (ailo_vision_yolo26_get_info(yolo, &yolo_info, &error) != AILO_OK ||
-      yolo_info.loaded ||
+  if (yolo->info(yolo, &yolo_info, &error) != AILO_OK || yolo_info.loaded ||
       ailo_roboflow_handler_create_with_yolo26(&config, &yolo_binding, 1,
                                                &handler, &error) != AILO_OK) {
     ailo_vision_yolo26_destroy(yolo);
@@ -81,7 +80,7 @@ static int roboflow_contract(ailo_vision_rfdetr *context) {
            counts[0] != 1 || !counts[1] || counts[2] != 1 || counts[3] ||
            !info.completed || info.aborted;
   ailo_roboflow_handler_cancel(handler);
-  ailo_roboflow_handler_destroy(handler);
+  handler->destroy(handler);
   ailo_vision_yolo26_destroy(yolo);
   return failed;
 }
@@ -115,7 +114,7 @@ static int vision_contract(const char *path) {
   image.format = AILO_VISION_IMAGE_RGB8;
   /* This is deliberately a language-model GGUF: the installed vision entry
    * point must return a model error and leave its result empty. */
-  if (ailo_vision_rfdetr_detect(context, &image, &options, &result, &error) !=
+  if (context->detect(context, &image, &options, &result, &error) !=
           AILO_MODEL_FAILED ||
       result)
     failed = 1;

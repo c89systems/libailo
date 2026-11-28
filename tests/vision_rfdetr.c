@@ -26,9 +26,9 @@ static int progress(void *user, unsigned shard, unsigned shards, ailo_u64 got,
   state->busy = ailo_vision_rfdetr_capabilities(state->context, &json,
                                                 &error) == AILO_BUSY &&
                 json == NULL &&
-                ailo_vision_rfdetr_unload(state->context, &error) == AILO_BUSY;
+                state->context->unload(state->context, &error) == AILO_BUSY;
   ailo_string_free(json);
-  ailo_vision_rfdetr_cancel(state->context);
+  state->context->cancel(state->context);
   return 1;
 }
 #ifdef AILO_VISION_TEST_WORKER
@@ -80,7 +80,7 @@ int main(int argc, char **argv) {
         ailo_vision_rfdetr_unload(context, &error) == AILO_OK &&
         !callback.calls);
   callback.context = context;
-  CHECK(ailo_vision_rfdetr_capabilities(context, &json, &error) == AILO_OK);
+  CHECK(context->capabilities(context, &json, &error) == AILO_OK);
   CHECK(strstr(json, "\"loaded\":false") && strstr(json, "\"variant\":null") &&
         strstr(json, "\"requested_backend\":\"cpu\""));
   ailo_string_free(json);
@@ -90,7 +90,7 @@ int main(int argc, char **argv) {
   image.format = AILO_VISION_IMAGE_RGB8;
   image.width = image.height = 1;
   image.stride = 3;
-  CHECK(ailo_vision_rfdetr_detect(context, &image, NULL, &result, &error) ==
+  CHECK(context->detect(context, &image, NULL, &result, &error) ==
             AILO_INVALID_ARGUMENT &&
         !result && !callback.calls);
   image.bytes = 3;
@@ -109,8 +109,8 @@ int main(int argc, char **argv) {
   CHECK(ailo_vision_rfdetr_detect(context, &image, &options, &result, &error) ==
             AILO_UNSUPPORTED &&
         !result && !callback.calls);
-  CHECK(ailo_vision_rfdetr_load(context, &error) == AILO_CANCELLED &&
-        callback.calls && callback.busy);
+  CHECK(context->load(context, &error) == AILO_CANCELLED && callback.calls &&
+        callback.busy);
   CHECK(ailo_vision_rfdetr_capabilities(context, &json, &error) == AILO_OK &&
         strstr(json, "\"loaded\":false"));
   ailo_string_free(json);
@@ -120,8 +120,7 @@ int main(int argc, char **argv) {
   CHECK(ailo_vision_rfdetr_create(&config, &other, &error) == AILO_OK);
   ailo_vision_rfdetr_destroy(context);
   context = NULL;
-  CHECK(ailo_vision_rfdetr_devices(other, &json, &error) == AILO_OK &&
-        strstr(json, "CPU"));
+  CHECK(other->devices(other, &json, &error) == AILO_OK && strstr(json, "CPU"));
   ailo_string_free(json);
   json = NULL;
   CHECK(ailo_vision_rfdetr_load(other, &error) == AILO_MODEL_FAILED);
@@ -129,7 +128,7 @@ int main(int argc, char **argv) {
   CHECK(ailo_vision_rfdetr_capabilities(other, &json, &error) == AILO_OK &&
         strstr(json, "\"loaded\":false"));
   ailo_string_free(json);
-  ailo_vision_rfdetr_destroy(other);
+  other->destroy(other);
   ailo_vision_rfdetr_destroy(NULL);
   ailo_vision_rfdetr_result_free(NULL);
   CHECK(remove(argv[1]) == 0);

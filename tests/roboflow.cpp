@@ -83,7 +83,7 @@ struct handler {
     else
       ok(ailo_roboflow_handler_create(&config, &value, &error), error);
   }
-  ~handler() { ailo_roboflow_handler_destroy(value); }
+  ~handler() { value->destroy(value); }
   ailo_status invoke(receiver &r, const char *method, const char *target,
                      const std::string &body = "",
                      const char *type = "application/json",
@@ -91,8 +91,7 @@ struct handler {
     ailo_http_request request{method,   target,      type,
                               encoding, body.data(), body.size()};
     auto transport = r.transport();
-    return ailo_roboflow_handler_handle(value, &request, &transport, &info,
-                                        &error);
+    return value->handle(value, &request, &transport, &info, &error);
   }
 };
 std::string encoded(const std::string &s) {
@@ -432,7 +431,7 @@ void contract() {
               "failed transport abort exactly once");
     }
   receiver cancelled;
-  cancelled.on_begin = [&] { ailo_roboflow_handler_cancel(h.value); };
+  cancelled.on_begin = [&] { h.value->cancel(h.value); };
   require(h.invoke(cancelled, "GET", "/info") == AILO_CANCELLED &&
               cancelled.aborts == 1,
           "cancelled response");

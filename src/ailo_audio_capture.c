@@ -15,7 +15,8 @@
  * A sustained overload still reports an overrun to the reader. */
 #define CAPTURE_FRAMES (2 * AILO_SPEECH_SAMPLE_RATE)
 
-struct ailo_audio_capture {
+struct audio_capture_state {
+  ailo_audio_capture shell;
   struct pw_thread_loop *loop;
   struct pw_stream *stream;
   /* Keep allocation and ASR off the PipeWire callback. Only this fixed queue
@@ -28,7 +29,8 @@ struct ailo_audio_capture {
   int running;
 };
 
-static void capture_fail(ailo_audio_capture *capture, const char *error) {
+static void capture_fail(struct audio_capture_state *capture,
+                         const char *error) {
   if (!capture->failure)
     capture->failure = error;
   pw_thread_loop_signal(capture->loop, false);
@@ -36,7 +38,7 @@ static void capture_fail(ailo_audio_capture *capture, const char *error) {
 
 static void capture_state(void *user, enum pw_stream_state previous,
                           enum pw_stream_state state, const char *error) {
-  ailo_audio_capture *capture = user;
+  struct audio_capture_state *capture = user;
   (void)previous;
   (void)error;
   if (state == PW_STREAM_STATE_STREAMING)
@@ -48,7 +50,7 @@ static void capture_state(void *user, enum pw_stream_state previous,
 
 static void capture_format(void *user, uint32_t id,
                            const struct spa_pod *param) {
-  ailo_audio_capture *capture = user;
+  struct audio_capture_state *capture = user;
   struct spa_audio_info_raw format = {0};
   if (id == SPA_PARAM_Format && param &&
       (spa_format_audio_raw_parse(param, &format) < 0 ||
@@ -58,7 +60,7 @@ static void capture_format(void *user, uint32_t id,
                  "PipeWire input could not negotiate mono 16 kHz float PCM");
 }
 
-static void capture_buffer(ailo_audio_capture *capture,
+static void capture_buffer(struct audio_capture_state *capture,
                            const struct spa_buffer *buffer) {
   if (!buffer || buffer->n_datas != 1 || !buffer->datas ||
       !buffer->datas[0].chunk) {
@@ -102,7 +104,7 @@ static void capture_buffer(ailo_audio_capture *capture,
 }
 
 static void capture_process(void *user) {
-  ailo_audio_capture *capture = user;
+  struct audio_capture_state *capture = user;
   struct pw_buffer *buffer = pw_stream_dequeue_buffer(capture->stream);
   if (!buffer)
     return;
@@ -125,11 +127,13 @@ static ailo_status capture_open(ailo_audio_capture **out, int playback,
     return ailo_error_set(error, AILO_INVALID_ARGUMENT,
                           "Capture output is required");
   *out = NULL;
-  ailo_audio_capture *capture = calloc(1, sizeof(*capture));
+  struct audio_capture_state *capture = calloc(1, sizeof(*capture));
   if (!capture)
     return ailo_error_set(error, AILO_NO_MEMORY,
                           "Cannot allocate audio capture");
 
+  capture->shell = (ailo_audio_capture){capture, ailo_audio_capture_read,
+                                        ailo_audio_capture_close};
   pw_init(NULL, NULL);
   capture->loop = pw_thread_loop_new("ailo-audio", NULL);
   if (!capture->loop)
@@ -164,11 +168,11 @@ static ailo_status capture_open(ailo_audio_capture **out, int playback,
       pw_thread_loop_start(capture->loop) < 0)
     goto unavailable;
   capture->running = 1;
-  *out = capture;
+  *out = &capture->shell;
   return AILO_OK;
 
 unavailable:
-  ailo_audio_capture_close(capture);
+  ailo_audio_capture_close(&capture->shell);
   return ailo_error_set(
       error, AILO_IO_FAILED,
       playback ? "Could not open the default PipeWire sink monitor"
@@ -185,17 +189,18 @@ ailo_status ailo_audio_capture_open_playback(ailo_audio_capture **out,
   return capture_open(out, 1, error);
 }
 
-ailo_status ailo_audio_capture_read(ailo_audio_capture *capture, float *out,
+ailo_status ailo_audio_capture_read(ailo_audio_capture *self, float *out,
                                     size_t capacity, size_t *frames,
                                     unsigned int timeout_ms,
                                     ailo_error *error) {
   ailo_error_clear(error);
   if (frames)
     *frames = 0;
-  if (!capture || !out || !capacity || !frames)
+  if (!self || !out || !capacity || !frames)
     return ailo_error_set(error, AILO_INVALID_ARGUMENT,
                           "Capture read requires a handle and output buffer");
 
+  struct audio_capture_state *capture = self->state;
   struct timespec deadline;
   if (pw_thread_loop_get_time(capture->loop, &deadline,
                               (int64_t)timeout_ms * 1000000) < 0)
@@ -237,8 +242,9 @@ ailo_status ailo_audio_capture_read(ailo_audio_capture *capture, float *out,
   return AILO_OK;
 }
 
-void ailo_audio_capture_close(ailo_audio_capture *capture) {
-  if (capture) {
+void ailo_audio_capture_close(ailo_audio_capture *self) {
+  if (self) {
+    struct audio_capture_state *capture = self->state;
     if (capture->running)
       pw_thread_loop_stop(capture->loop);
     if (capture->stream)

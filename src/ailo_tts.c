@@ -6,12 +6,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-struct ailo_tts_model {
+struct tts_model_state {
+  ailo_tts_model shell;
   vox_engine *engine;
   vox_voice *voice;
 };
 
-struct ailo_tts_stream {
+struct tts_stream_state {
+  ailo_tts_stream shell;
   vox_session *session;
   ailo_tts_pcm_sink sink;
   void *user;
@@ -45,7 +47,7 @@ static ailo_status vox_error(vox_status status, ailo_error *error) {
 
 ailo_status ailo_tts_model_open(const ailo_tts_model_config *config,
                                 ailo_tts_model **out, ailo_error *error) {
-  ailo_tts_model *model;
+  struct tts_model_state *model;
   vox_engine_opts options;
   vox_status result;
   ailo_status status;
@@ -64,6 +66,8 @@ ailo_status ailo_tts_model_open(const ailo_tts_model_config *config,
     ailo_string_free(path);
     return ailo_error_set(error, AILO_NO_MEMORY, "Allocating Kokoro model");
   }
+  model->shell.state = model;
+  model->shell.close = ailo_tts_model_close;
   vox_engine_opts_default(&options);
   options.device = "cpu";
   options.n_threads = config->threads ? (unsigned)config->threads : 4U;
@@ -71,7 +75,7 @@ ailo_status ailo_tts_model_open(const ailo_tts_model_config *config,
   ailo_string_free(path);
   if (result == VOX_OK &&
       vox_engine_sample_rate(model->engine) != AILO_TTS_SAMPLE_RATE) {
-    ailo_tts_model_close(model);
+    ailo_tts_model_close(&model->shell);
     return ailo_error_set(error, AILO_MODEL_FAILED,
                           "Kokoro synthesis requires a 24 kHz model");
   }
@@ -81,33 +85,36 @@ ailo_status ailo_tts_model_open(const ailo_tts_model_config *config,
         &model->voice);
   if (result != VOX_OK) {
     status = vox_error(result, error);
-    ailo_tts_model_close(model);
+    ailo_tts_model_close(&model->shell);
     return status;
   }
-  *out = model;
+  *out = &model->shell;
   ailo_error_clear(error);
   return AILO_OK;
 }
 
-void ailo_tts_model_close(ailo_tts_model *model) {
-  if (model) {
+void ailo_tts_model_close(ailo_tts_model *self) {
+  if (self) {
+    struct tts_model_state *model = self->state;
     vox_voice_free(model->voice);
     vox_engine_close(model->engine);
     free(model);
   }
 }
 
-ailo_status ailo_tts_stream_open(const ailo_tts_model *model,
+ailo_status ailo_tts_stream_open(const ailo_tts_model *self,
                                  ailo_tts_pcm_sink sink, void *user,
                                  ailo_tts_stream **out, ailo_error *error) {
-  ailo_tts_stream *stream;
+  const struct tts_model_state *model;
+  struct tts_stream_state *stream;
   vox_gen_params params;
   vox_status result;
   if (out)
     *out = NULL;
-  if (!model || !sink || !out)
+  if (!self || !sink || !out)
     return ailo_error_set(error, AILO_INVALID_ARGUMENT,
                           "Kokoro requires a model and a PCM sink");
+  model = self->state;
   stream = calloc(1, sizeof(*stream));
   if (!stream)
     return ailo_error_set(error, AILO_NO_MEMORY, "Allocating Kokoro stream");
@@ -125,19 +132,24 @@ ailo_status ailo_tts_stream_open(const ailo_tts_model *model,
   }
   stream->sink = sink;
   stream->user = user;
-  *out = stream;
+  stream->shell.state = stream;
+  stream->shell.push = ailo_tts_stream_push;
+  stream->shell.finish = ailo_tts_stream_finish;
+  stream->shell.close = ailo_tts_stream_close;
+  *out = &stream->shell;
   ailo_error_clear(error);
   return AILO_OK;
 }
 
-void ailo_tts_stream_close(ailo_tts_stream *stream) {
-  if (stream) {
+void ailo_tts_stream_close(ailo_tts_stream *self) {
+  if (self) {
+    struct tts_stream_state *stream = self->state;
     vox_session_free(stream->session);
     free(stream);
   }
 }
 
-static ailo_status drain(ailo_tts_stream *stream, vox_status end,
+static ailo_status drain(struct tts_stream_state *stream, vox_status end,
                          ailo_error *error) {
   size_t frames;
   vox_status status;
@@ -204,8 +216,9 @@ static int utf8_prefix(const char *text, size_t size, size_t *prefix) {
   return 1;
 }
 
-ailo_status ailo_tts_stream_push(ailo_tts_stream *stream, const char *text,
+ailo_status ailo_tts_stream_push(ailo_tts_stream *self, const char *text,
                                  size_t bytes, ailo_error *error) {
+  struct tts_stream_state *stream = self ? self->state : NULL;
   size_t take, size, prefix;
   char saved;
   vox_status result;
@@ -245,7 +258,8 @@ ailo_status ailo_tts_stream_push(ailo_tts_stream *stream, const char *text,
   return AILO_OK;
 }
 
-ailo_status ailo_tts_stream_finish(ailo_tts_stream *stream, ailo_error *error) {
+ailo_status ailo_tts_stream_finish(ailo_tts_stream *self, ailo_error *error) {
+  struct tts_stream_state *stream = self ? self->state : NULL;
   vox_status result;
   ailo_status status;
   if (!stream || stream->closed)

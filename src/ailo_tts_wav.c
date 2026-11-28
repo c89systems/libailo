@@ -6,11 +6,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-struct ailo_tts_wav {
+struct tts_wav_state {
+  ailo_tts_wav shell;
   FILE *file;
   ailo_u32 bytes;
   ailo_status failure;
 };
+
+static int wav_write(ailo_tts_wav *self, const float *pcm, size_t frames) {
+  return ailo_tts_wav_write(self, pcm, frames);
+}
 
 static void put_word(unsigned char *out, ailo_u32 n) {
   out[0] = (unsigned char)n;
@@ -41,7 +46,7 @@ static int header(FILE *file, ailo_u32 bytes) {
 
 ailo_status ailo_tts_wav_open(const char *path, ailo_tts_wav **out,
                               ailo_error *error) {
-  ailo_tts_wav *wav;
+  struct tts_wav_state *wav;
 
   if (out)
     *out = NULL;
@@ -58,13 +63,17 @@ ailo_status ailo_tts_wav_open(const char *path, ailo_tts_wav **out,
     return ailo_error_set(error, AILO_IO_FAILED,
                           "Could not open a seekable WAV output");
   }
-  *out = wav;
+  wav->shell.state = wav;
+  wav->shell.write = wav_write;
+  wav->shell.close = ailo_tts_wav_close;
+  *out = &wav->shell;
   ailo_error_clear(error);
   return AILO_OK;
 }
 
 int ailo_tts_wav_write(void *user, const float *pcm, size_t frames) {
-  ailo_tts_wav *wav = user;
+  ailo_tts_wav *self = user;
+  struct tts_wav_state *wav = self ? self->state : NULL;
   unsigned char bytes[1024];
   size_t count, i;
   int value;
@@ -101,10 +110,12 @@ int ailo_tts_wav_write(void *user, const float *pcm, size_t frames) {
   return 1;
 }
 
-ailo_status ailo_tts_wav_close(ailo_tts_wav *wav, ailo_error *error) {
+ailo_status ailo_tts_wav_close(ailo_tts_wav *self, ailo_error *error) {
+  struct tts_wav_state *wav;
   ailo_status status;
-  if (!wav)
+  if (!self)
     return ailo_error_set(error, AILO_INVALID_ARGUMENT, "Missing WAV sink");
+  wav = self->state;
   status = wav->failure;
   if (fseek(wav->file, 0, SEEK_SET) || !header(wav->file, wav->bytes))
     status = AILO_IO_FAILED;

@@ -26,6 +26,11 @@ explicit application-owned repository provider. Backend prompt caching and
 semantic compaction are separate from stored completion records. Public API
 compatibility claims follow verified wire contracts, not the native inventory.
 
+Project-owned C89 handles pair each receiver method with a public free function.
+Both forms can be used on the same handle and share its lifetime and error rules.
+Constructors are free functions. The generated llama.cpp and MNN facades mirror
+their upstream APIs with free functions and opaque native handles.
+
 Distributed coordinator/participant inference over authenticated TCP/IP is a
 future direction outside the first few versions. Its direct activation-routing
 architecture is recorded in [inference-backend.md](inference-backend.md#future-distributed-coordinatorparticipant-backend);

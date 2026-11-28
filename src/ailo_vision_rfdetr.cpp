@@ -87,11 +87,21 @@ struct result_owner : ailo_vision_rfdetr_result {
   std::vector<std::string> names;
   rfdetr_detection *native = nullptr;
   size_t native_count = 0;
-  result_owner() : ailo_vision_rfdetr_result{} {}
+  result_owner()
+      : ailo_vision_rfdetr_result{0, 0, 0, nullptr,
+                                  ailo_vision_rfdetr_result_free} {}
   ~result_owner() { rfdetr_detections_free(native, native_count); }
 };
 } // namespace
-struct ailo_vision_rfdetr {
+struct rfdetr_state {
+  ailo_vision_rfdetr shell{this,
+                           ailo_vision_rfdetr_load,
+                           ailo_vision_rfdetr_unload,
+                           ailo_vision_rfdetr_detect,
+                           ailo_vision_rfdetr_capabilities,
+                           ailo_vision_rfdetr_devices,
+                           ailo_vision_rfdetr_cancel,
+                           ailo_vision_rfdetr_destroy};
   ailo::client::source_copy source;
   ailo_vision_rfdetr_config config;
   std::string device, last_error;
@@ -103,9 +113,8 @@ struct ailo_vision_rfdetr {
   std::unique_ptr<ailo::client::logging_state> logging;
   std::unique_ptr<loaded_model> loaded;
   size_t working_limit = 0;
-  explicit ailo_vision_rfdetr(const ailo_vision_rfdetr_config &,
-                              pslog_logger *);
-  ~ailo_vision_rfdetr();
+  explicit rfdetr_state(const ailo_vision_rfdetr_config &, pslog_logger *);
+  ~rfdetr_state();
   void backend_init() {
     if (!backend_owned) {
       ailo::detail::backend_acquire();
@@ -127,8 +136,8 @@ struct ailo_vision_rfdetr {
 };
 namespace {
 struct parent_cancellation {
-  ailo_vision_rfdetr &self;
-  parent_cancellation(ailo_vision_rfdetr &value,
+  rfdetr_state &self;
+  parent_cancellation(rfdetr_state &value,
                       const std::function<bool()> *cancelled)
       : self(value) {
     // Installed only under the native operation lock. Cancel the owning
@@ -138,11 +147,11 @@ struct parent_cancellation {
   ~parent_cancellation() { self.parent_cancelled = nullptr; }
 };
 bool abort_operation(void *user) {
-  return static_cast<ailo_vision_rfdetr *>(user)->is_cancelled();
+  return static_cast<rfdetr_state *>(user)->is_cancelled();
 }
 void native_log(rfdetr_log_level level, const char *message,
                 void *user) noexcept {
-  auto &self = *static_cast<ailo_vision_rfdetr *>(user);
+  auto &self = *static_cast<rfdetr_state *>(user);
   try {
     if (level == RFDETR_LOG_ERROR)
       self.last_error.assign(message ? message : "",
@@ -161,7 +170,7 @@ void native_log(rfdetr_log_level level, const char *message,
 }
 int progress(void *user, unsigned shard, unsigned shards, ailo_u64 bytes,
              ailo_u64 total) {
-  auto &self = *static_cast<ailo_vision_rfdetr *>(user);
+  auto &self = *static_cast<rfdetr_state *>(user);
   if (self.is_cancelled())
     return 0;
   try {
@@ -184,11 +193,12 @@ template <class Work> ailo_status boundary(ailo_error *error, Work work) {
   });
 }
 template <class Work>
-ailo_status operation(ailo_vision_rfdetr *self, ailo_error *error,
+ailo_status operation(ailo_vision_rfdetr *shell, ailo_error *error,
                       ailo::client::log_phase phase, Work work) {
-  if (!self)
+  if (!shell)
     return ailo_error_set(error, AILO_INVALID_ARGUMENT,
                           "A live RF-DETR context is required");
+  auto *self = static_cast<rfdetr_state *>(shell->state);
   return boundary(error, [&] {
     // Capture before taking the mutex: a cancel after another caller observes
     // BUSY must not be erased by resetting a boolean inside the new operation.
@@ -237,8 +247,7 @@ void validate_options(const ailo_vision_rfdetr_options &options) {
               (options.class_ids || !options.class_count),
           "Invalid RF-DETR result limit or class allowlist");
 }
-void validate_image(const ailo_vision_rfdetr &self,
-                    const ailo_vision_image &image) {
+void validate_image(const rfdetr_state &self, const ailo_vision_image &image) {
   require(image.data && image.bytes, "RF-DETR requires nonempty image bytes");
   if (image.format == AILO_VISION_IMAGE_ENCODED) {
     require(!image.width && !image.height && !image.stride,
@@ -262,7 +271,7 @@ void validate_image(const ailo_vision_rfdetr &self,
   }
 }
 } // namespace
-ailo_vision_rfdetr::~ailo_vision_rfdetr() {
+rfdetr_state::~rfdetr_state() {
   std::unique_lock<std::mutex> lock(mutex);
   ailo::client::log_scope logger(logging.get(),
                                  ailo::client::log_phase::destroy);
@@ -271,8 +280,8 @@ ailo_vision_rfdetr::~ailo_vision_rfdetr() {
   if (backend_owned)
     ailo::detail::backend_release();
 }
-ailo_vision_rfdetr::ailo_vision_rfdetr(const ailo_vision_rfdetr_config &input,
-                                       pslog_logger *logger)
+rfdetr_state::rfdetr_state(const ailo_vision_rfdetr_config &input,
+                           pslog_logger *logger)
     : source(
           ailo::model::with_default(input.source, ailo::model::rfdetr_default)),
       config(input) {
@@ -326,7 +335,7 @@ ailo_vision_rfdetr::ailo_vision_rfdetr(const ailo_vision_rfdetr_config &input,
   if (logger)
     logging = std::make_unique<ailo::client::logging_state>(logger, "rfdetr");
 }
-void ailo_vision_rfdetr::load(size_t ambient_bytes) {
+void rfdetr_state::load(size_t ambient_bytes) {
   if (loaded)
     return;
   checkpoint();
@@ -456,11 +465,11 @@ void ailo_vision_rfdetr::load(size_t ambient_bytes) {
   next->device = chosen_id;
   loaded = std::move(next);
 }
-void ailo_vision_rfdetr::detect(const rfdetr_image &image,
-                                const ailo_vision_rfdetr_options &options,
-                                result_owner &result, size_t codec_bytes,
-                                bool roboflow,
-                                const std::vector<std::string> *classes) {
+void rfdetr_state::detect(const rfdetr_image &image,
+                          const ailo_vision_rfdetr_options &options,
+                          result_owner &result, size_t codec_bytes,
+                          bool roboflow,
+                          const std::vector<std::string> *classes) {
   load(codec_bytes);
   checkpoint();
   auto &native = *loaded;
@@ -619,14 +628,14 @@ AILO_PUBLIC ailo_status ailo_vision_rfdetr_create_with_logger(
     return ailo_error_set(error, AILO_INVALID_ARGUMENT,
                           "RF-DETR configuration/output are required");
   return boundary(error, [&] {
-    auto self = std::make_unique<ailo_vision_rfdetr>(*config, logger);
+    auto self = std::make_unique<rfdetr_state>(*config, logger);
     if (!config->lazy) {
-      const auto status = ailo_vision_rfdetr_load(self.get(), error);
+      const auto status = ailo_vision_rfdetr_load(&self->shell, error);
       if (status != AILO_OK)
         throw failure(status,
                       error ? error->message : "RF-DETR eager load failed");
     }
-    *out = self.release();
+    *out = &self.release()->shell;
   });
 }
 AILO_PUBLIC ailo_status ailo_vision_rfdetr_load(ailo_vision_rfdetr *self,
@@ -845,10 +854,11 @@ AILO_PUBLIC ailo_status ailo_vision_rfdetr_devices(ailo_vision_rfdetr *self,
 }
 AILO_PUBLIC void ailo_vision_rfdetr_cancel(ailo_vision_rfdetr *self) {
   if (self)
-    self->cancel_epoch.fetch_add(1);
+    static_cast<rfdetr_state *>(self->state)->cancel_epoch.fetch_add(1);
 }
 AILO_PUBLIC void ailo_vision_rfdetr_destroy(ailo_vision_rfdetr *self) {
-  delete self;
+  if (self)
+    delete static_cast<rfdetr_state *>(self->state);
 }
 AILO_PUBLIC void
 ailo_vision_rfdetr_result_free(ailo_vision_rfdetr_result *result) {

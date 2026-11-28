@@ -63,6 +63,17 @@ ailo_status ailo_roboflow_handler_handle(ailo_roboflow_handler *,
  * The application owns HTTP sockets, TLS, authentication and scheduling. */
 void ailo_roboflow_handler_cancel(ailo_roboflow_handler *);
 void ailo_roboflow_handler_destroy(ailo_roboflow_handler *);
+
+/** Owned handle. Methods share the contracts above. Treat the shell and its
+ * state as read-only and do not copy it. */
+struct ailo_roboflow_handler {
+  void *state;
+  ailo_status (*handle)(ailo_roboflow_handler *, const ailo_http_request *,
+                        const ailo_http_transport *, ailo_roboflow_info *,
+                        ailo_error *);
+  void (*cancel)(ailo_roboflow_handler *);
+  void (*destroy)(ailo_roboflow_handler *);
+};
 #ifdef __cplusplus
 }
 #endif

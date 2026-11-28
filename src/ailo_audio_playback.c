@@ -15,7 +15,8 @@
 #define PLAYBACK_FRAMES (4U * AILO_TTS_SAMPLE_RATE)
 #define PLAYBACK_TIMEOUT_NS (8 * SPA_NSEC_PER_SEC)
 
-struct ailo_audio_playback {
+struct audio_playback_state {
+  ailo_audio_playback shell;
   struct pw_thread_loop *loop;
   struct pw_stream *stream;
   float pcm[PLAYBACK_FRAMES];
@@ -23,9 +24,14 @@ struct ailo_audio_playback {
   int running, started, failed, sealed, flushing, drained;
 };
 
+static int playback_write(ailo_audio_playback *self, const float *pcm,
+                          size_t frames) {
+  return ailo_audio_playback_write(self, pcm, frames);
+}
+
 static void playback_state(void *user, enum pw_stream_state old_state,
                            enum pw_stream_state state, const char *message) {
-  ailo_audio_playback *p = user;
+  struct audio_playback_state *p = user;
   (void)old_state;
   (void)message;
   if (state == PW_STREAM_STATE_STREAMING)
@@ -38,7 +44,7 @@ static void playback_state(void *user, enum pw_stream_state old_state,
 
 static void playback_format(void *user, uint32_t id,
                             const struct spa_pod *param) {
-  ailo_audio_playback *p = user;
+  struct audio_playback_state *p = user;
   struct spa_audio_info_raw format = {0};
   if (id != SPA_PARAM_Format || !param)
     return;
@@ -51,7 +57,7 @@ static void playback_format(void *user, uint32_t id,
 }
 
 static void playback_process(void *user) {
-  ailo_audio_playback *p = user;
+  struct audio_playback_state *p = user;
   struct pw_buffer *out = pw_stream_dequeue_buffer(p->stream);
   struct spa_data *d;
   size_t frames, count, first;
@@ -92,7 +98,7 @@ static void playback_process(void *user) {
 }
 
 static void playback_drained(void *user) {
-  ailo_audio_playback *p = user;
+  struct audio_playback_state *p = user;
   if (p->flushing)
     p->drained = 1;
   pw_thread_loop_signal(p->loop, false);
@@ -110,9 +116,11 @@ ailo_status ailo_audio_playback_open(ailo_audio_playback **out,
     return ailo_error_set(error, AILO_INVALID_ARGUMENT,
                           "Playback output is required");
   *out = NULL;
-  ailo_audio_playback *p = calloc(1, sizeof(*p));
+  struct audio_playback_state *p = calloc(1, sizeof(*p));
   if (!p)
     return ailo_error_set(error, AILO_NO_MEMORY, "Could not allocate playback");
+  p->shell = (ailo_audio_playback){p, playback_write, ailo_audio_playback_drain,
+                                   ailo_audio_playback_close};
   pw_init(NULL, NULL);
   p->loop = pw_thread_loop_new("ailo-tts", NULL);
   if (!p->loop)
@@ -143,17 +151,18 @@ ailo_status ailo_audio_playback_open(ailo_audio_playback **out,
       pw_thread_loop_start(p->loop) < 0)
     goto failed;
   p->running = 1;
-  *out = p;
+  *out = &p->shell;
   ailo_error_clear(error);
   return AILO_OK;
 failed:
-  ailo_audio_playback_close(p);
+  ailo_audio_playback_close(&p->shell);
   return ailo_error_set(error, AILO_IO_FAILED,
                         "Could not open the default PipeWire audio output");
 }
 
 int ailo_audio_playback_write(void *user, const float *pcm, size_t frames) {
-  ailo_audio_playback *p = user;
+  ailo_audio_playback *self = user;
+  struct audio_playback_state *p = self ? self->state : NULL;
   struct timespec deadline;
   if (!p || (!pcm && frames) ||
       pw_thread_loop_get_time(p->loop, &deadline, PLAYBACK_TIMEOUT_NS) < 0)
@@ -179,11 +188,12 @@ int ailo_audio_playback_write(void *user, const float *pcm, size_t frames) {
   return ok ? 1 : -1;
 }
 
-ailo_status ailo_audio_playback_drain(ailo_audio_playback *p,
+ailo_status ailo_audio_playback_drain(ailo_audio_playback *self,
                                       ailo_error *error) {
   struct timespec deadline;
-  if (!p)
+  if (!self)
     return ailo_error_set(error, AILO_INVALID_ARGUMENT, "Missing playback");
+  struct audio_playback_state *p = self->state;
   if (pw_thread_loop_get_time(p->loop, &deadline, PLAYBACK_TIMEOUT_NS) < 0)
     return ailo_error_set(error, AILO_IO_FAILED,
                           "Could not read playback clock");
@@ -213,9 +223,10 @@ ailo_status ailo_audio_playback_drain(ailo_audio_playback *p,
   return AILO_OK;
 }
 
-void ailo_audio_playback_close(ailo_audio_playback *p) {
-  if (!p)
+void ailo_audio_playback_close(ailo_audio_playback *self) {
+  if (!self)
     return;
+  struct audio_playback_state *p = self->state;
   if (p->running)
     pw_thread_loop_stop(p->loop);
   if (p->stream)

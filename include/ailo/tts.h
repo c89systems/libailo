@@ -59,6 +59,25 @@ ailo_status ailo_tts_wav_open(const char *, ailo_tts_wav **, ailo_error *);
 int ailo_tts_wav_write(void *, const float *, size_t);
 ailo_status ailo_tts_wav_close(ailo_tts_wav *, ailo_error *);
 
+/** Owned handles. Methods share the contracts above. Treat each shell and
+ * its state as read-only and do not copy it. */
+struct ailo_tts_model {
+  void *state;
+  void (*close)(ailo_tts_model *);
+};
+struct ailo_tts_stream {
+  void *state;
+  ailo_status (*push)(ailo_tts_stream *, const char *, size_t, ailo_error *);
+  ailo_status (*finish)(ailo_tts_stream *, ailo_error *);
+  void (*close)(ailo_tts_stream *);
+};
+struct ailo_tts_wav {
+  void *state;
+  /** Use ailo_tts_wav_write directly when passing a PCM sink callback. */
+  int (*write)(ailo_tts_wav *, const float *, size_t);
+  ailo_status (*close)(ailo_tts_wav *, ailo_error *);
+};
+
 #ifdef __cplusplus
 }
 #endif

@@ -234,8 +234,8 @@ static int wav_test(const char *path) {
   if (ailo_tts_wav_open(path, &wav, &error) != AILO_OK)
     return 0;
   ok = ailo_tts_wav_write(wav, signal, 2) > 0 &&
-       ailo_tts_wav_write(wav, &signal[2], 3) > 0;
-  if (ailo_tts_wav_close(wav, &error) != AILO_OK || !ok)
+       wav->write(wav, &signal[2], 3) > 0;
+  if (wav->close(wav, &error) != AILO_OK || !ok)
     return 0;
   file = fopen(path, "rb");
   if (!file)
@@ -307,7 +307,7 @@ static int run(int argc, char **argv) {
                  out.count == 0,
              "Unfinished sentence emitted PCM", &error))
     goto done;
-  status = ailo_tts_stream_push(stream, " ", 1, &error);
+  status = stream->push(stream, " ", 1, &error);
   if (!check(status == AILO_OK, "Prefix synthesis failed", &error) ||
       !check(out.count > 0 && out.sum_of_squares > 1.0e-6,
              "Prefix produced no audible PCM before suffix", NULL))
@@ -317,7 +317,7 @@ static int run(int argc, char **argv) {
                  AILO_OK,
              "Suffix synthesis failed", &error) ||
       !check(out.count == before, "Unfinished suffix emitted PCM", NULL) ||
-      !check(ailo_tts_stream_finish(stream, &error) == AILO_OK, "Finish failed",
+      !check(stream->finish(stream, &error) == AILO_OK, "Finish failed",
              &error) ||
       !check(out.count > before, "Suffix produced no further audio", NULL))
     goto done;
@@ -333,7 +333,7 @@ static int run(int argc, char **argv) {
                  AILO_INVALID_ARGUMENT,
              "Accepted text after finish", &error))
     goto done;
-  ailo_tts_stream_close(stream);
+  stream->close(stream);
   stream = NULL;
   memset(&whole, 0, sizeof(whole));
   snprintf(joined, sizeof(joined), "%s%s", first, last);
@@ -403,7 +403,8 @@ static int run(int argc, char **argv) {
   ok = 1;
 done:
   ailo_tts_stream_close(stream);
-  ailo_tts_model_close(model);
+  if (model)
+    model->close(model);
   return !ok;
 }
 

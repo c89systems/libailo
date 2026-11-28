@@ -116,6 +116,27 @@ ailo_status ailo_speech_punctuation_apply(ailo_speech_punctuation *,
                                           ailo_error *);
 void ailo_speech_punctuation_close(ailo_speech_punctuation *);
 
+/** Owned handles. Methods share the contracts above. Treat each shell and
+ * its state as read-only and do not copy it. */
+struct ailo_speech_model {
+  void *state;
+  ailo_backend_policy (*backend)(const ailo_speech_model *);
+  void (*close)(ailo_speech_model *);
+};
+struct ailo_speech_stream {
+  void *state;
+  ailo_status (*push)(ailo_speech_stream *, const float *, size_t,
+                      ailo_error *);
+  ailo_status (*finish)(ailo_speech_stream *, ailo_error *);
+  void (*close)(ailo_speech_stream *);
+};
+struct ailo_speech_punctuation {
+  void *state;
+  ailo_status (*apply)(ailo_speech_punctuation *, const char *, size_t,
+                       ailo_output_sink, void *, ailo_error *);
+  void (*close)(ailo_speech_punctuation *);
+};
+
 #ifdef __cplusplus
 }
 #endif

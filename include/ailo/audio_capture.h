@@ -29,6 +29,15 @@ ailo_status ailo_audio_capture_read(ailo_audio_capture *, float *,
 /** Close after all read calls have returned. NULL is accepted. */
 void ailo_audio_capture_close(ailo_audio_capture *);
 
+/** Owned handle with the same contracts as the free functions. Treat the
+ * shell and its state as read-only and do not copy it. */
+struct ailo_audio_capture {
+  void *state;
+  ailo_status (*read)(ailo_audio_capture *, float *, size_t, size_t *,
+                      unsigned int, ailo_error *);
+  void (*close)(ailo_audio_capture *);
+};
+
 #ifdef __cplusplus
 }
 #endif
