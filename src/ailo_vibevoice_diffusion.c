@@ -179,14 +179,16 @@ int ailo_vv_sample(ailo_vv_sampler *sampler, float *latent,
   int i, j, last;
   const int guided = sampler->guidance > 1.0f;
 
-  ggml_backend_tensor_set(sampler->condition, condition, 0, hidden_bytes);
-  if (guided)
-    ggml_backend_tensor_set(sampler->condition, negative, hidden_bytes,
-                            hidden_bytes);
   memset(prev, 0, sizeof(prev));
   for (i = 0; i < sampler->steps; ++i) {
     s = &sampler->schedule[i];
     last = i + 1 == sampler->steps;
+    /* The graph allocator can reuse input storage after its last reader.
+     * Restore conditioning as well as the changing inputs on every pass. */
+    ggml_backend_tensor_set(sampler->condition, condition, 0, hidden_bytes);
+    if (guided)
+      ggml_backend_tensor_set(sampler->condition, negative, hidden_bytes,
+                              hidden_bytes);
     ggml_backend_tensor_set(sampler->noisy, latent, 0, latent_bytes);
     if (guided)
       ggml_backend_tensor_set(sampler->noisy, latent, latent_bytes,

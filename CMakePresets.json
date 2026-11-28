@@ -42,6 +42,13 @@
       }
     },
     {
+      "name": "cpu-release",
+      "inherits": "cpu",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
       "name": "x86_64-linux-gnu-release",
       "inherits": "base",
       "cacheVariables": {
@@ -109,6 +116,10 @@
       "configurePreset": "cpu"
     },
     {
+      "name": "cpu-release",
+      "configurePreset": "cpu-release"
+    },
+    {
       "name": "x86_64-linux-gnu-release",
       "configurePreset": "x86_64-linux-gnu-release"
     },
@@ -153,6 +164,16 @@
     {
       "name": "cpu",
       "configurePreset": "cpu",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "jobs": 1
+      }
+    },
+    {
+      "name": "cpu-release",
+      "configurePreset": "cpu-release",
       "output": {
         "outputOnFailure": true
       },

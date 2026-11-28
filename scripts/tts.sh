@@ -68,4 +68,8 @@ for asset in "$model" "$vocab" "$voice"; do
     exit 1
   fi
 done
-printf '%s\n' "$TTS_TEXT" | "$example" "$model" "$vocab" "$voice"
+if [[ -n ${TTS_TEXT:-} ]]; then
+  printf '%s\n' "$TTS_TEXT" | "$example" "$model" "$vocab" "$voice"
+else
+  exec "$example" "$model" "$vocab" "$voice"
+fi

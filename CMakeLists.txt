@@ -335,6 +335,15 @@ if(AILO_BUILD_TESTS)
       "${AILO_TTS_TEST_FIXTURES}/voice-en-Carter_man.gguf")
     set_tests_properties(tts-trained-cpu PROPERTIES TIMEOUT 180 LABELS "tts;trained"
       RUN_SERIAL true ENVIRONMENT "GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0")
+    if(AILO_SPEECH_TEST_EOU_MODEL)
+      add_test(NAME tts-recognizable-speech COMMAND ${ailo_tts_test}
+        "${AILO_TTS_TEST_FIXTURES}/vibevoice-realtime-0.5B-q8_0.gguf"
+        "${AILO_TTS_TEST_FIXTURES}/qwen2-vocab.gguf"
+        "${AILO_TTS_TEST_FIXTURES}/voice-en-Carter_man.gguf"
+        --recognize "${AILO_SPEECH_TEST_EOU_MODEL}")
+      set_tests_properties(tts-recognizable-speech PROPERTIES TIMEOUT 60 LABELS "tts;trained"
+        RUN_SERIAL true ENVIRONMENT "GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0")
+    endif()
     if(NOT APPLE AND NOT CMAKE_CROSSCOMPILING AND TARGET ailo_synthesize_example)
       find_program(AILO_TTS_PIPEWIRE pipewire)
       find_program(AILO_TTS_WIREPLUMBER wireplumber)
@@ -345,9 +354,18 @@ if(AILO_BUILD_TESTS)
         add_test(NAME tts-pipewire-playback
           COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tts_playback.sh"
           $<TARGET_FILE:ailo_synthesize_example> "${AILO_TTS_TEST_FIXTURES}"
-          "${CMAKE_CURRENT_BINARY_DIR}")
-        set_tests_properties(tts-pipewire-playback PROPERTIES TIMEOUT 30
+          "${CMAKE_CURRENT_BINARY_DIR}" "$<IF:$<CONFIG:Release>,realtime,pipe>")
+        set_tests_properties(tts-pipewire-playback PROPERTIES TIMEOUT 60
           LABELS "tts;trained;pipewire" RUN_SERIAL true)
+        find_program(AILO_TTS_SCRIPT script)
+        if(AILO_TTS_SCRIPT AND CMAKE_BUILD_TYPE STREQUAL "Release")
+          add_test(NAME tts-pipewire-terminal
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tts_playback.sh"
+            $<TARGET_FILE:ailo_synthesize_example> "${AILO_TTS_TEST_FIXTURES}"
+            "${CMAKE_CURRENT_BINARY_DIR}" tty)
+          set_tests_properties(tts-pipewire-terminal PROPERTIES TIMEOUT 30
+            LABELS "tts;trained;pipewire" RUN_SERIAL true)
+        endif()
       endif()
     endif()
   endif()

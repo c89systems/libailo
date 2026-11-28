@@ -1,6 +1,7 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #define _GNU_SOURCE
 #include "ailo/tts.h"
+#include "ailo/speech.h"
 
 #include <float.h>
 #include <pthread.h>
@@ -50,6 +51,91 @@ static int check(int condition, const char *message, const ailo_error *error) {
   if (!condition)
     fprintf(stderr, "%s (%s)\n", message, error ? error->message : "");
   return condition;
+}
+
+typedef struct recognized_speech {
+  ailo_speech_stream *stream;
+  char text[256];
+  size_t length, pending;
+  float triplet[3];
+} recognized_speech;
+
+static int transcript_sink(void *user, const void *data, size_t bytes) {
+  recognized_speech *result = user;
+  if (bytes >= sizeof(result->text) - result->length)
+    return -1;
+  memcpy(result->text + result->length, data, bytes);
+  result->length += bytes;
+  result->text[result->length] = '\0';
+  return 1;
+}
+
+static int recognize_pcm(void *user, const float *pcm, size_t frames) {
+  recognized_speech *result = user;
+  float audio16[320];
+  size_t i, used = 0;
+
+  /* The test recognizer takes 16 kHz. Filter and decimate each three 24 kHz
+   * samples to two, carrying the partial group across TTS callbacks. */
+  for (i = 0; i < frames; ++i) {
+    result->triplet[result->pending++] = pcm[i];
+    if (result->pending != 3)
+      continue;
+    audio16[used++] = (2.0f * result->triplet[0] + result->triplet[1]) / 3.0f;
+    audio16[used++] = (result->triplet[1] + 2.0f * result->triplet[2]) / 3.0f;
+    result->pending = 0;
+    if (used == sizeof(audio16) / sizeof(audio16[0])) {
+      if (ailo_speech_stream_push(result->stream, audio16, used, NULL) !=
+          AILO_OK)
+        return -1;
+      used = 0;
+    }
+  }
+  return (!used || ailo_speech_stream_push(result->stream, audio16, used,
+                                           NULL) == AILO_OK)
+             ? 1
+             : -1;
+}
+
+static int intelligibility_test(const ailo_tts_model_config *tts,
+                                const char *recognizer_path) {
+  const char *text = "Good morning. The sky is blue today.";
+  ailo_speech_model_config asr = {0};
+  ailo_speech_model *recognizer = NULL;
+  ailo_tts_model *model = NULL;
+  ailo_tts_stream *stream = NULL;
+  ailo_error error;
+  recognized_speech heard = {0};
+  int ok = 0;
+
+  asr.local_path = recognizer_path;
+  asr.backend = AILO_BACKEND_CPU;
+  if (!check(ailo_speech_model_open(&asr, &recognizer, &error) == AILO_OK &&
+                 ailo_speech_stream_open(recognizer, "en-US", transcript_sink,
+                                         &heard, &heard.stream,
+                                         &error) == AILO_OK,
+             "Recognizer initialization failed", &error) ||
+      !check(ailo_tts_model_open(tts, &model, &error) == AILO_OK &&
+                 ailo_tts_stream_open(model, recognize_pcm, &heard, &stream,
+                                      &error) == AILO_OK,
+             "TTS initialization failed", &error) ||
+      !check(ailo_tts_stream_push(stream, text, strlen(text), &error) ==
+                     AILO_OK &&
+                 ailo_tts_stream_finish(stream, &error) == AILO_OK,
+             "Synthesis failed", &error) ||
+      !check(ailo_speech_stream_finish(heard.stream, &error) == AILO_OK,
+             "Recognition failed", &error))
+    goto done;
+  printf("Recognized: %s\n", heard.text);
+  ok = check(strstr(heard.text, "good morning") != NULL &&
+                 strstr(heard.text, "sky is blue") != NULL,
+             "Synthesized speech did not contain the expected words", NULL);
+done:
+  ailo_tts_stream_close(stream);
+  ailo_tts_model_close(model);
+  ailo_speech_stream_close(heard.stream);
+  ailo_speech_model_close(recognizer);
+  return !ok;
 }
 
 static int wav_test(const char *path) {
@@ -121,6 +207,8 @@ static int run(int argc, char **argv) {
   config.vocab_path = argv[2];
   config.voice_path = argv[3];
   config.seed = 503;
+  if (argc == 6 && strcmp(argv[4], "--recognize") == 0)
+    return intelligibility_test(&config, argv[5]);
   if (argc > 4)
     config.threads = atoi(argv[4]);
   if (argc > 5)

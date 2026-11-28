@@ -104,8 +104,8 @@ test-scalar-matrix:
 example-smoke-local: build
 	ctest --preset "$(PRESET)" --output-on-failure -j1 -L example-smoke
 .PHONY: tts tts-download
-tts tts-download: export PRESET = cpu
-tts: override export TTS_TEXT := $(if $(filter undefined,$(origin TTS_TEXT)),Hello. This is libailo speaking through your selected audio output.,$(value TTS_TEXT))
+tts tts-download: export PRESET = cpu-release
+tts: override export TTS_TEXT := $(value TTS_TEXT)
 tts tts-download:
 	@bash scripts/tts.sh "$@"
 dictation_modes := mic mix mic-diarization mix-diarization
