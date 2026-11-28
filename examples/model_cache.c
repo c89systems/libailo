@@ -1,3 +1,4 @@
+#include "ailo/artifact.h"
 #include "ailo/model.h"
 #include <stdio.h>
 #include <string.h>
@@ -7,6 +8,7 @@ static void usage(void) {
        "   or: ailo_model_cache_example --repo OWNER/REPO --revision REV "
        "--file FILE\n"
        "Options: --cache ABSOLUTE-DIRECTORY --sha256 HEX --download\n"
+       "Use --artifact for assets with a model-specific file layout.\n"
        "Downloads require --download; missing files otherwise fail offline.");
 }
 
@@ -16,7 +18,7 @@ int main(int argc, char **argv) {
   ailo_status status;
   const char *checksum[1];
   char *path = NULL;
-  int i;
+  int i, artifact = 0;
   for (i = 1; i < argc; ++i) {
     const char *flag = argv[i];
     if (strcmp(flag, "--help") == 0) {
@@ -25,6 +27,10 @@ int main(int argc, char **argv) {
     }
     if (strcmp(flag, "--download") == 0) {
       source.allow_download = 1;
+      continue;
+    }
+    if (strcmp(flag, "--artifact") == 0) {
+      artifact = 1;
       continue;
     }
     if (i + 1 >= argc) {
@@ -51,7 +57,8 @@ int main(int argc, char **argv) {
       return 2;
     }
   }
-  status = ailo_model_acquire(&source, &path, &error);
+  status = artifact ? ailo_artifact_acquire(&source, &path, &error)
+                    : ailo_model_acquire(&source, &path, &error);
   if (status != AILO_OK) {
     fprintf(stderr, "%s: %s\n", ailo_status_name(status), error.message);
     return 1;

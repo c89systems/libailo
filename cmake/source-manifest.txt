@@ -43,6 +43,7 @@ tests/speech.c
 tests/tts.c
 tests/tts_upsampling.c
 scripts/convert_vibevoice_vocab.py
+scripts/tts.sh
 tests/test_speech_example.sh
 tests/test_tts_playback.sh
 vendor/parakeet/patches/0001-embed-streaming-backend.patch

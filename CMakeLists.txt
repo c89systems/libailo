@@ -254,6 +254,8 @@ endif()
 if(AILO_BUILD_EXAMPLES)
   add_executable(ailo_infer_example examples/infer.c)
   add_executable(ailo_synthesize_example examples/synthesize.c)
+  configure_file("${ailo_llama_source}/models/ggml-vocab-qwen2.gguf"
+    "${CMAKE_CURRENT_BINARY_DIR}/tts-qwen2-vocab.gguf" COPYONLY)
   target_link_libraries(ailo_infer_example PRIVATE lonejson::lonejson_static)
   add_executable(ailo_model_cache_example examples/model_cache.c)
   if(AILO_BUILD_STATIC)

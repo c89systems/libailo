@@ -6,6 +6,20 @@ finish caller's thread as mono 24 kHz floats. Call `ailo_tts_stream_finish`
 at the end of a turn. An open turn can pause for further text and resume
 the same model state. A model context limit ends an overlong turn.
 
+```sh
+make tts
+make tts TTS_TEXT='Tell me what you hear.'
+make tts-download TTS_VOICE=emma
+make tts TTS_VOICE=emma
+```
+
+The demo uses the selected PipeWire output device. Its default voice is
+Carter. On a fresh checkout, build the examples with `make build PRESET=cpu`
+and fetch the assets with `make tts-download`. The download uses libailo's
+shared cache and verifies the pinned GGUF checksums. Set `TTS_MODEL_DIR`
+to use a prepared local bundle or `TTS_CACHE_DIR` to override the cache.
+Use `PRESET=x86_64-linux-gnu-release` to run the release build.
+
 Supply a trusted Realtime 0.5B model and matching preset voice GGUF. The
 [LocalAI model repository](https://huggingface.co/mudler/vibevoice.cpp-models)
 provides compatible examples. The included `scripts/convert_vibevoice_vocab.py`
