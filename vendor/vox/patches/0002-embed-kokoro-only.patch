@@ -1,0 +1,88 @@
+Select Kokoro for the embedded SDK and bound the live session's text storage.
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -11,6 +11,7 @@
+ endif()
+ 
+ option(VOX_NATIVE "Оптимизировать под CPU этой машины (-march=native)" OFF)
++option(VOX_KOKORO_ONLY "Build only the Kokoro TTS backend" OFF)
+ option(VOX_PYTHON "Собрать Python-модуль (нужен nanobind)" OFF)
+ option(VOX_TESTS "Собрать тесты" ON)
+ option(VOX_VULKAN "GPU-бэкенд на Vulkan (нужны заголовки Vulkan; шейдеры уже скомпилированы)" ON)
+@@ -30,13 +31,18 @@
+ add_library(vox_core STATIC
+   src/formats.cpp
+   src/voice.cpp src/profile.cpp src/markup.cpp
+-  src/tokenizer.cpp
+-  src/kernels.cpp src/resources.cpp src/tune.cpp src/family.cpp src/f5_ops.cpp src/f5.cpp
+-  src/qwen3.cpp src/qwen3_voice.cpp
+-  src/backend_qwen3.cpp
+-  src/backend_f5.cpp src/backend_kokoro.cpp src/kokoro.cpp src/nn.cpp src/cosyvoice.cpp src/cosyvoice_front.cpp src/backend_cosyvoice.cpp src/hf_tokenizer.cpp src/chatterbox.cpp src/backend_chatterbox.cpp src/kokoro_g2p.cpp src/kokoro_g2p_en.cpp
++  src/kernels.cpp src/resources.cpp src/tune.cpp src/family.cpp
++  src/backend_kokoro.cpp src/kokoro.cpp src/nn.cpp src/kokoro_g2p.cpp src/kokoro_g2p_en.cpp
+   src/backend_null.cpp
+   src/engine.cpp)
++if(VOX_KOKORO_ONLY)
++  target_compile_definitions(vox_core PRIVATE VOX_KOKORO_ONLY=1)
++else()
++  target_sources(vox_core PRIVATE src/tokenizer.cpp src/f5_ops.cpp src/f5.cpp
++    src/qwen3.cpp src/qwen3_voice.cpp src/backend_qwen3.cpp src/backend_f5.cpp
++    src/cosyvoice.cpp src/cosyvoice_front.cpp src/backend_cosyvoice.cpp
++    src/hf_tokenizer.cpp src/chatterbox.cpp src/backend_chatterbox.cpp)
++endif()
+ # Only the Vulkan headers are needed: the loader is opened at run time. The release workflow puts the Khronos headers into
+ # third_party/vulkan-headers; a normal build uses the system or SDK ones.
+ if(VOX_VULKAN)
+--- a/src/family.cpp
++++ b/src/family.cpp
+@@ -11,12 +11,16 @@
+     std::mutex mu;
+     std::vector<std::shared_ptr<Family>> families;
+     Registry() {
++#ifndef VOX_KOKORO_ONLY
+         families.push_back(make_qwen3_family());
+         families.push_back(make_test_family());
+         families.push_back(make_f5_family());
++#endif
+         families.push_back(make_kokoro_family());
++#ifndef VOX_KOKORO_ONLY
+         families.push_back(make_cosyvoice_family());
+         families.push_back(make_chatterbox_family());
++#endif
+     }
+ };
+ Registry &registry() {
+--- a/src/backend_kokoro.cpp
++++ b/src/backend_kokoro.cpp
+@@ -51,7 +51,6 @@
+     uint32_t chunk_counter = 0;
+     bool sealed = false;
+     std::map<std::string, Tensor> injected_noise;
+-    std::vector<std::string> done_chunks;   // phonemes actually synthesized (session info / tests)
+ };
+ 
+ class KokoroBackend final : public Backend {
+@@ -243,7 +242,6 @@
+         std::vector<float> wave;
+         model_.synthesize(ids, ref.data(), s.speed, s.seed, idx, inj, wave);
+         pcm.insert(pcm.end(), wave.begin(), wave.end());
+-        s.done_chunks.push_back(ps);
+     }
+ 
+     KokoroModel &model() { return model_; }
+--- a/src/engine.cpp
++++ b/src/engine.cpp
+@@ -1363,7 +1363,12 @@
+         s->last_feed = std::chrono::steady_clock::now();
+         s->idle_armed = true;
+         commit_pending(s, false);
++#ifdef VOX_KOKORO_ONLY
++        // Leave sentence boundaries to the model and bound unfinished input.
++        if (s->pending.size() > 8192)
++            fail(VOX_ERR_ARG, "Kokoro unfinished text exceeds 8192 bytes");
++#endif
+     });
+ }
+ 
+ VOX_API vox_status vox_session_flush(vox_session *s) {

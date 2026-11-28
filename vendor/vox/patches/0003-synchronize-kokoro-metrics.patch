@@ -1,0 +1,78 @@
+Synchronize timing counters when independent streams share Kokoro.
+
+--- a/src/kokoro.hpp
++++ b/src/kokoro.hpp
+@@ -4,6 +4,7 @@
+ //   F0 / energy with AdaIN residual blocks) → text encoder (CNN + BiLSTM) → alignment by durations → decoder
+ //   (AdaIN residual blocks) → iSTFTNet generator (harmonic NSF source, transposed convolutions, Snake residual blocks,
+ //   inverse STFT with n_fft 20). Mirrors kokoro.model.KModel.forward operation by operation (tests/test_kokoro_tiny.py).
++#include <atomic>
+ #include <map>
+ #include <memory>
+ #include <string>
+@@ -64,8 +65,8 @@
+     // the embedded English lexicons (blob g2p.<name>), JSON text; empty if absent
+     std::string lexicon(const std::string &name) const;
+ 
+-    double ms_prosody() const { return ms_prosody_; }
+-    double ms_decoder() const { return ms_decoder_; }
++    double ms_prosody() const { return prosody_us_.load(std::memory_order_relaxed) * 1e-3; }
++    double ms_decoder() const { return decoder_us_.load(std::memory_order_relaxed) * 1e-3; }
+     uint64_t weight_bytes() const { return weight_bytes_; }
+ 
+ private:
+@@ -76,7 +77,7 @@
+     std::map<std::string, int32_t> vocab_;
+     std::vector<std::string> voices_;
+     uint64_t weight_bytes_ = 0;
+-    mutable double ms_prosody_ = 0, ms_decoder_ = 0;
++    mutable std::atomic<int64_t> prosody_us_{0}, decoder_us_{0};
+ };
+ 
+ }  // namespace vox
+--- a/src/kokoro.cpp
++++ b/src/kokoro.cpp
+@@ -6,6 +6,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <mutex>
+ 
+ #include "nn.hpp"
+ #include "sampling.hpp"
+@@ -19,6 +20,7 @@
+ // VOX_PROFILE=kokoro: time per stage, printed at exit
+ struct KProf {
+     bool on = false;
++    std::mutex mu;
+     std::vector<std::pair<std::string, double>> acc;
+     KProf() { const char *e = std::getenv("VOX_PROFILE"); on = e && std::strstr(e, "kokoro"); }
+     ~KProf() {
+@@ -29,6 +31,7 @@
+         for (auto &a : acc) std::fprintf(stderr, "  %-16s %9.1f ms %5.1f%%\n", a.first.c_str(), a.second, 100.0 * a.second / tot);
+     }
+     void add(const char *n, double ms) {
++        std::lock_guard<std::mutex> lock(mu);
+         for (auto &a : acc) if (a.first == n) { a.second += ms; return; }
+         acc.push_back({n, ms});
+     }
+@@ -636,7 +639,8 @@
+     branch(P.F0b, P.F0_proj, F0);
+     branch(P.Nb, P.N_proj, Nn);
+     if (tr) { tr->F0 = F0; tr->N = Nn; }
+-    ms_prosody_ += std::chrono::duration<double, std::milli>(Clock::now() - t_start).count();
++    prosody_us_.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t_start).count(),
++                          std::memory_order_relaxed);
+     const auto t_dec = Clock::now();
+ 
+     // ---------------- text encoder ----------------
+@@ -659,7 +663,8 @@
+ 
+     ks.reset();
+     decode(asr, F, F0, Nn, ref_s, seed, chunk, inject, pcm, tr);
+-    ms_decoder_ += std::chrono::duration<double, std::milli>(Clock::now() - t_dec).count();
++    decoder_us_.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t_dec).count(),
++                          std::memory_order_relaxed);
+ }
+ 
+ void KokoroModel::decode(const std::vector<float> &asr, int F, const std::vector<float> &F0, const std::vector<float> &Nn, const float *ref_s,

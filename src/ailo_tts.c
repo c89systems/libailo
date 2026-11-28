@@ -1,0 +1,257 @@
+/* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
+#include "ailo/tts.h"
+#include "ailo_error_internal.h"
+#include "vox.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+struct ailo_tts_model {
+  vox_engine *engine;
+  vox_voice *voice;
+};
+
+struct ailo_tts_stream {
+  vox_session *session;
+  ailo_tts_pcm_sink sink;
+  void *user;
+  int closed;
+  size_t tail;
+  char input[2049];
+  float pcm[1024];
+};
+
+static ailo_status vox_error(vox_status status, ailo_error *error) {
+  ailo_status code;
+  switch (status) {
+  case VOX_ERR_IO:
+    code = AILO_IO_FAILED;
+    break;
+  case VOX_ERR_ARG:
+    code = AILO_INVALID_ARGUMENT;
+    break;
+  case VOX_ERR_OOM:
+    code = AILO_NO_MEMORY;
+    break;
+  case VOX_ERR_UNSUPPORTED:
+    code = AILO_UNSUPPORTED;
+    break;
+  default:
+    code = AILO_MODEL_FAILED;
+    break;
+  }
+  return ailo_error_set(error, code, vox_last_error());
+}
+
+ailo_status ailo_tts_model_open(const ailo_tts_model_config *config,
+                                ailo_tts_model **out, ailo_error *error) {
+  ailo_tts_model *model;
+  vox_engine_opts options;
+  vox_status result;
+  ailo_status status;
+  if (out)
+    *out = NULL;
+  if (!config || !out || !config->model_path || !*config->model_path ||
+      (config->speaker && !*config->speaker) || config->threads < 0)
+    return ailo_error_set(error, AILO_INVALID_ARGUMENT,
+                          "Invalid Kokoro model configuration");
+  model = calloc(1, sizeof(*model));
+  if (!model)
+    return ailo_error_set(error, AILO_NO_MEMORY, "Allocating Kokoro model");
+  vox_engine_opts_default(&options);
+  options.device = "cpu";
+  options.n_threads = config->threads ? (unsigned)config->threads : 4U;
+  result = vox_engine_open(config->model_path, &options, &model->engine);
+  if (result == VOX_OK &&
+      vox_engine_sample_rate(model->engine) != AILO_TTS_SAMPLE_RATE) {
+    ailo_tts_model_close(model);
+    return ailo_error_set(error, AILO_MODEL_FAILED,
+                          "Kokoro synthesis requires a 24 kHz model");
+  }
+  if (result == VOX_OK)
+    result = vox_voice_from_speaker(
+        model->engine, config->speaker ? config->speaker : "af_heart", NULL,
+        &model->voice);
+  if (result != VOX_OK) {
+    status = vox_error(result, error);
+    ailo_tts_model_close(model);
+    return status;
+  }
+  *out = model;
+  ailo_error_clear(error);
+  return AILO_OK;
+}
+
+void ailo_tts_model_close(ailo_tts_model *model) {
+  if (model) {
+    vox_voice_free(model->voice);
+    vox_engine_close(model->engine);
+    free(model);
+  }
+}
+
+ailo_status ailo_tts_stream_open(const ailo_tts_model *model,
+                                 ailo_tts_pcm_sink sink, void *user,
+                                 ailo_tts_stream **out, ailo_error *error) {
+  ailo_tts_stream *stream;
+  vox_gen_params params;
+  vox_status result;
+  if (out)
+    *out = NULL;
+  if (!model || !sink || !out)
+    return ailo_error_set(error, AILO_INVALID_ARGUMENT,
+                          "Kokoro requires a model and a PCM sink");
+  stream = calloc(1, sizeof(*stream));
+  if (!stream)
+    return ailo_error_set(error, AILO_NO_MEMORY, "Allocating Kokoro stream");
+  vox_gen_params_default(&params);
+  params.language = "en";
+  /* Kokoro uses native sentence commits. Disable idle flushes so a pause
+   * mid-word leaves the sentence open. Treat input as plain text. */
+  params.extra_json =
+      "{\"markup\":\"off\",\"stream\":{\"commit\":\"sentence\",\"idle_ms\":0}}";
+  result = vox_session_create(model->engine, model->voice, &params,
+                              &stream->session);
+  if (result != VOX_OK) {
+    free(stream);
+    return vox_error(result, error);
+  }
+  stream->sink = sink;
+  stream->user = user;
+  *out = stream;
+  ailo_error_clear(error);
+  return AILO_OK;
+}
+
+void ailo_tts_stream_close(ailo_tts_stream *stream) {
+  if (stream) {
+    vox_session_free(stream->session);
+    free(stream);
+  }
+}
+
+static ailo_status drain(ailo_tts_stream *stream, vox_status end,
+                         ailo_error *error) {
+  size_t frames;
+  vox_status status;
+  int accepted;
+  for (;;) {
+    status =
+        vox_session_pull(stream->session, stream->pcm,
+                         sizeof(stream->pcm) / sizeof(*stream->pcm), &frames);
+    if (status == end)
+      return AILO_OK;
+    if (status < 0)
+      return vox_error(status, error);
+    if (status != VOX_OK || !frames)
+      return ailo_error_set(error, AILO_MODEL_FAILED,
+                            "Unexpected Kokoro stream status");
+    accepted = stream->sink(stream->user, stream->pcm, frames);
+    if (accepted == 0)
+      return ailo_error_set(error, AILO_CANCELLED, "Kokoro PCM sink cancelled");
+    if (accepted < 0)
+      return ailo_error_set(error, AILO_SINK_FAILED, "Kokoro PCM sink failed");
+  }
+}
+
+/* Vox consumes NUL-terminated UTF-8. Keep only a partial scalar across
+ * calls and put complete scalars into its native sentence buffer. */
+static int utf8_prefix(const char *text, size_t size, size_t *prefix) {
+  const unsigned char *p = (const unsigned char *)text;
+  size_t i = 0;
+  unsigned byte, code, min_code;
+  int trail;
+  while (i < size) {
+    *prefix = i;
+    byte = p[i++];
+    if (byte > 0 && byte < 128)
+      continue;
+    if (byte >= 0xc2 && byte <= 0xdf) {
+      trail = 1;
+      min_code = 0x80;
+      code = byte & 31;
+    } else if (byte >= 0xe0 && byte <= 0xef) {
+      trail = 2;
+      min_code = 0x800;
+      code = byte & 15;
+    } else if (byte >= 0xf0 && byte <= 0xf4) {
+      trail = 3;
+      min_code = 0x10000;
+      code = byte & 7;
+    } else {
+      return 0;
+    }
+    while (trail-- > 0) {
+      if (i == size)
+        return 1;
+      byte = p[i++];
+      if ((byte & 0xc0) != 0x80)
+        return 0;
+      code = (code << 6) | (byte & 63);
+    }
+    if (code < min_code || code > 0x10ffff ||
+        (code >= 0xd800 && code <= 0xdfff))
+      return 0;
+  }
+  *prefix = size;
+  return 1;
+}
+
+ailo_status ailo_tts_stream_push(ailo_tts_stream *stream, const char *text,
+                                 size_t bytes, ailo_error *error) {
+  size_t take, size, prefix;
+  char saved;
+  vox_status result;
+  ailo_status status;
+  if (!stream || stream->closed || (bytes && !text))
+    return ailo_error_set(error, AILO_INVALID_ARGUMENT, "Invalid TTS input");
+  while (bytes) {
+    take = sizeof(stream->input) - 1 - stream->tail;
+    if (take > bytes)
+      take = bytes;
+    memcpy(stream->input + stream->tail, text, take);
+    size = stream->tail + take;
+    if (!utf8_prefix(stream->input, size, &prefix)) {
+      stream->closed = 1;
+      return ailo_error_set(error, AILO_INVALID_ARGUMENT,
+                            "TTS input must be UTF-8 without NUL bytes");
+    }
+    if (prefix) {
+      stream->input[size] = '\0';
+      saved = stream->input[prefix];
+      stream->input[prefix] = '\0';
+      result = vox_session_feed_text(stream->session, stream->input);
+      stream->input[prefix] = saved;
+      status = result == VOX_OK ? drain(stream, VOX_AGAIN, error)
+                                : vox_error(result, error);
+      if (status != AILO_OK) {
+        stream->closed = 1;
+        return status;
+      }
+    }
+    stream->tail = size - prefix;
+    memmove(stream->input, stream->input + prefix, stream->tail);
+    text += take;
+    bytes -= take;
+  }
+  ailo_error_clear(error);
+  return AILO_OK;
+}
+
+ailo_status ailo_tts_stream_finish(ailo_tts_stream *stream, ailo_error *error) {
+  vox_status result;
+  ailo_status status;
+  if (!stream || stream->closed)
+    return ailo_error_set(error, AILO_INVALID_ARGUMENT, "TTS stream ended");
+  stream->closed = 1;
+  if (stream->tail)
+    return ailo_error_set(error, AILO_INVALID_ARGUMENT,
+                          "TTS input ends inside a UTF-8 character");
+  result = vox_session_end_text(stream->session);
+  if (result != VOX_OK)
+    return vox_error(result, error);
+  status = drain(stream, VOX_DONE, error);
+  if (status == AILO_OK)
+    ailo_error_clear(error);
+  return status;
+}

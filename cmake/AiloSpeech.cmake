@@ -71,14 +71,28 @@ target_compile_features(ailo-speech PRIVATE cxx_std_17)
 target_compile_options(ailo-speech PRIVATE -Wall -Wextra -Wpedantic -Werror)
 target_link_libraries(ailo-speech PRIVATE ggml llama MNN)
 
-add_library(ailo-tts OBJECT src/ailo_tts_wav.c src/ailo_vibevoice.c src/ailo_vibevoice_checkpoint.c
-  src/ailo_vibevoice_decoder.c src/ailo_vibevoice_diffusion.c src/ailo_vibevoice_graph.c)
+set(ailo_vox_source "${AILO_DEPENDENCY_BUILD_ROOT}/vox/source")
+if(NOT EXISTS "${ailo_vox_source}/CMakeLists.txt")
+  message(FATAL_ERROR "Prepare the pinned Vox dependency through scripts/build.sh")
+endif()
+set(VOX_KOKORO_ONLY ON)
+set(VOX_NATIVE OFF)
+set(VOX_PYTHON OFF)
+set(VOX_TESTS OFF)
+set(VOX_VULKAN OFF)
+add_subdirectory("${ailo_vox_source}" "${CMAKE_CURRENT_BINARY_DIR}/vendor/vox" EXCLUDE_FROM_ALL)
+add_library(ailo-vox ALIAS vox_core)
+set_target_properties(vox_core PROPERTIES OUTPUT_NAME ailo-vox)
+target_compile_options(vox_core PRIVATE "-ffile-prefix-map=${ailo_vox_source}=vox")
+if(AILO_TARGET_ID MATCHES "^x86_64-")
+  # Match the SDK's x86-64 inference baseline across glibc and musl.
+  target_compile_options(vox_core PRIVATE -mavx2 -mfma -mf16c)
+endif()
+
+add_library(ailo-tts OBJECT src/ailo_tts.c src/ailo_tts_wav.c)
 target_include_directories(ailo-tts PRIVATE include)
-# The graph uses the existing C ABI. Dependency headers use newer syntax.
-target_include_directories(ailo-tts SYSTEM PRIVATE
-  "${ailo_llama_source}/include" "${ailo_llama_source}/ggml/include")
 target_compile_definitions(ailo-tts PRIVATE _FILE_OFFSET_BITS=64)
-target_link_libraries(ailo-tts PRIVATE ggml llama)
+target_link_libraries(ailo-tts PRIVATE vox_core)
 ailo_c89_target(ailo-tts)
 
 target_include_directories(ailo-audio-capture PRIVATE include)

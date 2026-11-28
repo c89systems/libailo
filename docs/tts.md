@@ -24,10 +24,9 @@ Python.
 The build-only executable takes `MODEL.tmod SPEAKER [OUT.wav]` and reads
 stdin. The optional WAV path writes mono 24 kHz, signed 16-bit PCM.
 
-The SDK's `ailo/tts.h` also exposes VibeVoice Realtime 0.5B. Call
-`ailo_tts_stream_push` with UTF-8 text and `ailo_tts_stream_finish` at the
-end of a turn. The engine emits mono 24 kHz PCM on the caller's thread.
-Use a compatible model, Qwen2 vocabulary and preset voice from the
-[LocalAI model repository](https://huggingface.co/mudler/vibevoice.cpp-models).
-`scripts/convert_vibevoice_vocab.py` converts its tokenizer to the SDK's
-vocabulary format using llama.cpp's `gguf-py` and NumPy.
+The demo uses the SDK’s C89 API in `ailo/tts.h`. Set `model_path` to the
+prepared `.tmod`. The default speaker is `af_heart` and the default is four
+CPU threads. Call `ailo_tts_stream_push` with UTF-8 fragments and call
+`ailo_tts_stream_finish` to speak the final unfinished sentence. The sink
+receives mono 24 kHz PCM on the caller’s thread as each segment is synthesized.
+An unfinished suffix can hold up to 8 KiB of input.

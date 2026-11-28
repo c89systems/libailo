@@ -1,0 +1,19 @@
+Join partially started workers before propagating a thread creation failure.
+
+--- a/src/kernels.cpp
++++ b/src/kernels.cpp
+@@ -49,7 +49,13 @@
+         stop_workers();
+         stop_.store(false);
+         n_ = std::max(1, count);
+-        for (int i = 1; i < n_; ++i) workers_.emplace_back([this, i] { loop(i); });
++        try {
++            for (int i = 1; i < n_; ++i) workers_.emplace_back([this, i] { loop(i); });
++        } catch (...) {
++            stop_workers();
++            n_ = 1;
++            throw;
++        }
+     }
+ 
+     void run(int64_t total, int64_t grain, const std::function<void(int64_t, int64_t)> &fn) {

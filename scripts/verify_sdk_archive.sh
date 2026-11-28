@@ -50,8 +50,8 @@ while IFS= read -r -d '' file; do
   relative=${file#"$sdk/include/"}
   [[ "$relative" == ailo/* && "$relative" != *../* && ( -f "$root/include/$relative" || "$relative" == ailo/version.h ) ]] || { printf 'sdk-verify: unexpected public header\n' >&2; exit 1; }
 done < <(find "$sdk/include" -type f -print0)
-if [[ -n $(find "$sdk" -name ailo_transcribe_example -print -quit) ]]; then
-  printf 'sdk-verify: transcription example binary is build-only\n' >&2
+if [[ -n $(find "$sdk" \( -name ailo_transcribe_example -o -name ailo_synthesize_example \) -print -quit) ]]; then
+  printf 'sdk-verify: speech example binaries are build-only\n' >&2
   exit 1
 fi
 if [[ -e "$sdk/include/llama.h" || -e "$sdk/lib/libcurl.a" || -e "$sdk/lib/libcrypto.a" || -e "$sdk/.git" || -e "$sdk/build" || -e "$sdk/.cache" ]]; then
@@ -65,7 +65,8 @@ rg -q "^target=$target$" "$sdk/share/ailo/package.txt"
 rg -q "#define AILO_VERSION \"$version\"" "$sdk/include/ailo/version.h"
 for file in include/ailo/speech.h include/ailo/audio_capture.h include/ailo/speech_receiver.h \
     lib/ailo/native/libailo-parakeet.a share/ailo/licenses/parakeet.txt \
-    share/doc/ailo/examples/transcribe.c; do
+    share/doc/ailo/examples/transcribe.c include/ailo/tts.h include/ailo/audio_playback.h \
+    lib/ailo/native/libailo-vox.a share/ailo/licenses/vox.txt share/doc/ailo/examples/synthesize.c; do
   [[ -f "$sdk/$file" ]] || { printf 'sdk-verify: missing speech payload %s\n' "$file" >&2; exit 1; }
 done
 if [[ "$target" == arm64-apple-darwin ]]; then

@@ -13,21 +13,14 @@ extern "C" {
 typedef struct ailo_tts_model ailo_tts_model;
 typedef struct ailo_tts_stream ailo_tts_stream;
 
-/** Trusted local VibeVoice Realtime 0.5B checkpoint, Qwen2 vocabulary-only
- * GGUF and matching preset voice GGUF. Files must remain unchanged until
- * the model closes. Close all streams before closing the model. */
+/** Trusted local Kokoro .tmod with English lexicons and an embedded voice.
+ * Keep the file unchanged until the model closes. Close its streams first. */
 typedef struct ailo_tts_model_config {
   const char *model_path;
-  const char *vocab_path;
-  const char *voice_path;
+  /** NULL selects af_heart. */
+  const char *speaker;
   /** Zero selects four CPU threads. */
   int threads;
-  /** Zero selects the model's reference schedule of 20 steps. */
-  int diffusion_steps;
-  /** Zero selects 1.5; 1.0 runs without classifier-free guidance. */
-  float guidance;
-  /** Zero selects a fresh seed for each stream. */
-  ailo_u32 seed;
 } ailo_tts_model_config;
 
 /** Borrowed 24 kHz mono float PCM. Positive accepts the chunk, zero
@@ -44,9 +37,9 @@ void ailo_tts_model_close(ailo_tts_model *);
  * same stream. */
 ailo_status ailo_tts_stream_open(const ailo_tts_model *, ailo_tts_pcm_sink,
                                  void *, ailo_tts_stream **, ailo_error *);
-/** Supply UTF-8 in any fragmentation. Text and PCM committed to the model
- * are append-only. A short unresolved suffix may be retained for tokenization.
- * Closing alone discards pending text. */
+/** Supply UTF-8 in any fragmentation, excluding embedded NUL bytes. Vox
+ * commits at sentence boundaries and emits append-only PCM. An unfinished
+ * suffix longer than 8 KiB is rejected. Closing discards pending text. */
 ailo_status ailo_tts_stream_push(ailo_tts_stream *, const char *, size_t,
                                  ailo_error *);
 /** Flush the last text and let the model complete speech. After finish,

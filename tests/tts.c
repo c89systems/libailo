@@ -6,7 +6,6 @@
 #include <float.h>
 #include <pthread.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -14,7 +13,7 @@ typedef struct audio {
   size_t count, chunks;
   double sum_of_squares, first;
   ailo_u32 digest;
-  int cancel;
+  int reject;
 } audio;
 
 static double seconds(clockid_t clock) {
@@ -28,9 +27,9 @@ static int sink(void *user, const float *pcm, size_t count) {
   audio *out = user;
   size_t i;
   ailo_u32 bits;
-  if (out->cancel)
-    return 0;
-  if (count == 0 || count > 19200)
+  if (out->reject)
+    return out->reject > 0 ? 0 : -1;
+  if (count == 0 || count > 1024)
     return -1;
   if (out->chunks++ == 0) {
     out->first = seconds(CLOCK_MONOTONIC);
@@ -51,6 +50,43 @@ static int check(int condition, const char *message, const ailo_error *error) {
   if (!condition)
     fprintf(stderr, "%s (%s)\n", message, error ? error->message : "");
   return condition;
+}
+
+typedef struct synthesis {
+  const ailo_tts_model *model;
+  const char *text;
+  audio out;
+  int ok;
+} synthesis;
+
+static void *synthesize(void *user) {
+  synthesis *job = user;
+  ailo_tts_stream *stream = NULL;
+  ailo_error error;
+  job->ok = check(ailo_tts_stream_open(job->model, sink, &job->out, &stream,
+                                       &error) == AILO_OK &&
+                      ailo_tts_stream_push(stream, job->text, strlen(job->text),
+                                           &error) == AILO_OK &&
+                      ailo_tts_stream_finish(stream, &error) == AILO_OK,
+                  "Concurrent synthesis failed", &error);
+  ailo_tts_stream_close(stream);
+  return NULL;
+}
+
+static int concurrent_test(const ailo_tts_model *model, const char *text,
+                           const audio *expected) {
+  synthesis left = {0}, right = {0};
+  pthread_t thread;
+  left.model = right.model = model;
+  left.text = right.text = text;
+  if (pthread_create(&thread, NULL, synthesize, &left))
+    return 0;
+  synthesize(&right);
+  return pthread_join(thread, NULL) == 0 && left.ok && right.ok &&
+         left.out.count == expected->count &&
+         right.out.count == expected->count &&
+         left.out.digest == expected->digest &&
+         right.out.digest == expected->digest;
 }
 
 typedef struct recognized_speech {
@@ -172,8 +208,8 @@ typedef struct arguments {
 } arguments;
 
 static int run(int argc, char **argv) {
-  const char *first = "Good morning, this is a live test.\n";
-  const char *last = "The text is arriving in pieces for speech synthesis.";
+  const char *first = "Good morning. ";
+  const char *last = "The sky is blue today.";
   ailo_tts_model_config config;
   ailo_tts_model *model = NULL;
   ailo_tts_stream *stream = NULL;
@@ -181,8 +217,9 @@ static int run(int argc, char **argv) {
   ailo_status status;
   audio out, whole;
   char joined[160];
+  char unfinished[512];
   double start, elapsed, cpu, duration, setup;
-  size_t before;
+  size_t before, i;
   int ok = 0;
 
   memset(&config, 0, sizeof(config));
@@ -201,32 +238,30 @@ static int run(int argc, char **argv) {
   if (argc == 2)
     return !check(wav_test(argv[1]), "WAV did not preserve incremental PCM",
                   NULL);
-  if (argc < 4 || argc > 7)
+  if (argc != 3 && argc != 4)
     return 2;
   config.model_path = argv[1];
-  config.vocab_path = argv[2];
-  config.voice_path = argv[3];
-  config.seed = 503;
-  if (argc == 6 && strcmp(argv[4], "--recognize") == 0)
-    return intelligibility_test(&config, argv[5]);
-  if (argc > 4)
-    config.threads = atoi(argv[4]);
-  if (argc > 5)
-    config.diffusion_steps = atoi(argv[5]);
-  if (argc > 6)
-    config.guidance = (float)atof(argv[6]);
+  if (argc == 4 && strcmp(argv[2], "--recognize") == 0)
+    return intelligibility_test(&config, argv[3]);
+  if (argc != 3 || strcmp(argv[2], "--trained") != 0)
+    return 2;
   memset(&out, 0, sizeof(out));
   setup = seconds(CLOCK_MONOTONIC);
   if (!check(ailo_tts_model_open(&config, &model, &error) == AILO_OK,
-             "VibeVoice model open failed", &error) ||
+             "Kokoro model open failed", &error) ||
       !check(ailo_tts_stream_open(model, sink, &out, &stream, &error) ==
                  AILO_OK,
-             "VibeVoice stream open failed", &error))
+             "Kokoro stream open failed", &error))
     goto done;
   start = seconds(CLOCK_MONOTONIC);
   setup = start - setup;
   cpu = seconds(CLOCK_PROCESS_CPUTIME_ID);
-  status = ailo_tts_stream_push(stream, first, strlen(first), &error);
+  if (!check(ailo_tts_stream_push(stream, first, strlen(first) - 1, &error) ==
+                     AILO_OK &&
+                 out.count == 0,
+             "Unfinished sentence emitted PCM", &error))
+    goto done;
+  status = ailo_tts_stream_push(stream, " ", 1, &error);
   if (!check(status == AILO_OK, "Prefix synthesis failed", &error) ||
       !check(out.count > 0 && out.sum_of_squares > 1.0e-6,
              "Prefix produced no audible PCM before suffix", NULL))
@@ -235,6 +270,7 @@ static int run(int argc, char **argv) {
   if (!check(ailo_tts_stream_push(stream, last, strlen(last), &error) ==
                  AILO_OK,
              "Suffix synthesis failed", &error) ||
+      !check(out.count == before, "Unfinished suffix emitted PCM", NULL) ||
       !check(ailo_tts_stream_finish(stream, &error) == AILO_OK, "Finish failed",
              &error) ||
       !check(out.count > before, "Suffix produced no further audio", NULL))
@@ -266,16 +302,24 @@ static int run(int argc, char **argv) {
     goto done;
   ailo_tts_stream_close(stream);
   stream = NULL;
-  out.cancel = 1;
-  if (!check(ailo_tts_stream_open(model, sink, &out, &stream, &error) ==
-                 AILO_OK,
-             "Could not reopen stream for cancellation check", &error) ||
-      !check(ailo_tts_stream_push(stream, first, strlen(first), &error) ==
-                 AILO_CANCELLED,
-             "Sink cancellation was not propagated", &error))
+  if (!check(concurrent_test(model, joined, &whole),
+             "Shared model produced different concurrent PCM", NULL))
     goto done;
-  ailo_tts_stream_close(stream);
-  stream = NULL;
+  for (i = 0; i < 2; ++i) {
+    out.reject = i ? -1 : 1;
+    if (!check(ailo_tts_stream_open(model, sink, &out, &stream, &error) ==
+                   AILO_OK,
+               "Could not reopen stream for sink rejection check", &error) ||
+        !check(ailo_tts_stream_push(stream, first, strlen(first), &error) ==
+                       (i ? AILO_SINK_FAILED : AILO_CANCELLED) &&
+                   ailo_tts_stream_finish(stream, &error) ==
+                       AILO_INVALID_ARGUMENT,
+               "Sink did not terminate the stream", &error))
+      goto done;
+    ailo_tts_stream_close(stream);
+    stream = NULL;
+  }
+  memset(&out, 0, sizeof(out));
   if (!check(ailo_tts_stream_open(model, sink, &out, &stream, &error) ==
                  AILO_OK,
              "Could not reopen stream for UTF-8 check", &error) ||
@@ -285,6 +329,30 @@ static int run(int argc, char **argv) {
              "Rejects fragmented UTF-8 input", &error) ||
       !check(ailo_tts_stream_finish(stream, &error) == AILO_INVALID_ARGUMENT,
              "Accepted a truncated UTF-8 sequence", &error))
+    goto done;
+  ailo_tts_stream_close(stream);
+  stream = NULL;
+  if (!check(ailo_tts_stream_open(model, sink, &out, &stream, &error) ==
+                     AILO_OK &&
+                 ailo_tts_stream_push(stream, "a\0b", 3, &error) ==
+                     AILO_INVALID_ARGUMENT,
+             "Accepted an embedded NUL", &error))
+    goto done;
+  ailo_tts_stream_close(stream);
+  stream = NULL;
+  if (!check(ailo_tts_stream_open(model, sink, &out, &stream, &error) ==
+                 AILO_OK,
+             "Could not reopen stream for pending text check", &error))
+    goto done;
+  memset(unfinished, 'a', sizeof(unfinished));
+  for (i = 0; i < 8192 / sizeof(unfinished); ++i)
+    if (!check(ailo_tts_stream_push(stream, unfinished, sizeof(unfinished),
+                                    &error) == AILO_OK,
+               "Rejected text within the pending limit", &error))
+      goto done;
+  if (!check(out.count == 0 && ailo_tts_stream_push(stream, "a", 1, &error) ==
+                                   AILO_INVALID_ARGUMENT,
+             "Did not bound unfinished text", &error))
     goto done;
   ok = 1;
 done:
@@ -309,7 +377,7 @@ int main(int argc, char **argv) {
   if (pthread_attr_init(&attr))
     return 1;
 #ifdef __GLIBC__
-  /* Keep pthread-owned guards and constrain default nested GGML workers. */
+  /* Keep pthread-owned guards and constrain Vox's default worker stack. */
   if (pthread_attr_setstacksize(&attr, 128 * 1024) ||
       pthread_setattr_default_np(&attr)) {
     pthread_attr_destroy(&attr);

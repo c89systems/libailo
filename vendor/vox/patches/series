@@ -1,1 +1,4 @@
 0001-guard-glibc-cpu-dispatch.patch
+0002-embed-kokoro-only.patch
+0003-synchronize-kokoro-metrics.patch
+0004-join-workers-on-startup-failure.patch

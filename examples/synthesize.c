@@ -2,7 +2,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "ailo/audio_playback.h"
 #include "ailo/tts.h"
-#include "vox.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -36,27 +35,12 @@ static int failed(const char *message) {
   return 1;
 }
 
-static int play_ready(vox_session *session, output *out, vox_status end) {
-  float pcm[1024];
-  size_t frames;
-  vox_status status;
-  int written;
-
-  while (!stop) {
-    status =
-        vox_session_pull(session, pcm, sizeof(pcm) / sizeof(*pcm), &frames);
-    if (stop || status == end)
-      break;
-    if (status < 0)
-      return failed(vox_last_error());
-    if (status != VOX_OK || !frames)
-      return failed("Unexpected Kokoro stream status");
-    written = out->wav ? ailo_tts_wav_write(out->wav, pcm, frames)
-                       : ailo_audio_playback_write(out->playback, pcm, frames);
-    if (written <= 0)
-      return failed("Could not write synthesized audio");
-  }
-  return 0;
+static int samples(void *user, const float *pcm, size_t frames) {
+  output *out = user;
+  if (stop)
+    return 0;
+  return out->wav ? ailo_tts_wav_write(out->wav, pcm, frames)
+                  : ailo_audio_playback_write(out->playback, pcm, frames);
 }
 
 static int begin_typing(struct termios *saved) {
@@ -115,11 +99,10 @@ static void paste_mode(FILE *terminal, int enabled) {
 }
 
 int main(int argc, char **argv) {
-  vox_engine_opts config;
-  vox_gen_params params;
-  vox_engine *model = NULL;
-  vox_voice *voice = NULL;
-  vox_session *session = NULL;
+  ailo_tts_model_config config = {0};
+  ailo_tts_model *model = NULL;
+  ailo_tts_stream *stream = NULL;
+  ailo_status status = AILO_OK;
   ailo_error error;
   struct sigaction action;
   struct termios saved;
@@ -146,30 +129,15 @@ int main(int argc, char **argv) {
     perror("synthesize: sigaction");
     return 1;
   }
-  vox_engine_opts_default(&config);
-  config.device = "cpu";
-  config.n_threads = 4;
-  vox_gen_params_default(&params);
-  params.language = "en";
-  /* Kokoro needs a complete segment for prosody. Let Vox commit sentences
-   * without a timer that could interrupt a pause mid-word. */
-  params.extra_json =
-      "{\"markup\":\"off\",\"stream\":{\"commit\":\"sentence\",\"idle_ms\":0}}";
-  if (vox_engine_open(argv[1], &config, &model) != VOX_OK ||
-      vox_voice_from_speaker(model, argv[2], NULL, &voice) != VOX_OK) {
-    failed(vox_last_error());
+  config.model_path = argv[1];
+  config.speaker = argv[2];
+  status = ailo_tts_model_open(&config, &model, &error);
+  if (status != AILO_OK)
     goto done;
-  }
-  if (vox_engine_sample_rate(model) != AILO_TTS_SAMPLE_RATE) {
-    failed("Kokoro playback needs a 24 kHz model");
+  status = argc == 4 ? ailo_tts_wav_open(argv[3], &out.wav, &error)
+                     : ailo_audio_playback_open(&out.playback, &error);
+  if (status != AILO_OK)
     goto done;
-  }
-  if ((argc == 4
-           ? ailo_tts_wav_open(argv[3], &out.wav, &error)
-           : ailo_audio_playback_open(&out.playback, &error)) != AILO_OK) {
-    failed(error.message);
-    goto done;
-  }
   if (terminal) {
     if (begin_typing(&saved)) {
       perror("synthesize: terminal");
@@ -184,7 +152,7 @@ int main(int argc, char **argv) {
     fputs("Type to speak. Enter ends a turn. Ctrl+D exits.\n", stderr);
   }
   while (!stop) {
-    count = read(STDIN_FILENO, text, terminal ? 1 : sizeof(text) - 1);
+    count = read(STDIN_FILENO, text, terminal ? 1 : sizeof(text));
     if (count < 0 && errno == EINTR)
       continue;
     if (count < 0) {
@@ -197,15 +165,12 @@ int main(int argc, char **argv) {
     if (event == INPUT_IGNORE)
       continue;
     if (event == INPUT_TURN || event == INPUT_END) {
-      if (session) {
-        if (vox_session_end_text(session) != VOX_OK) {
-          failed(vox_last_error());
+      if (stream) {
+        status = ailo_tts_stream_finish(stream, &error);
+        if (status != AILO_OK)
           goto done;
-        }
-        if (play_ready(session, &out, VOX_DONE))
-          goto done;
-        vox_session_free(session);
-        session = NULL;
+        ailo_tts_stream_close(stream);
+        stream = NULL;
       }
       if (event == INPUT_END)
         break;
@@ -214,38 +179,35 @@ int main(int argc, char **argv) {
     /* Treat clipboard wraps as spaces so a sentence can span lines. */
     if (terminal && input.pasting && (text[0] == '\n' || text[0] == '\r'))
       text[0] = ' ';
-    if (memchr(text, 0, (size_t)count)) {
-      failed("Input must be UTF-8 text without NUL bytes");
-      goto done;
+    if (!stream) {
+      status = ailo_tts_stream_open(model, samples, &out, &stream, &error);
+      if (status != AILO_OK)
+        goto done;
     }
-    text[count] = '\0';
-    if ((!session &&
-         vox_session_create(model, voice, &params, &session) != VOX_OK) ||
-        vox_session_feed_text(session, text) != VOX_OK) {
-      failed(vox_last_error());
-      goto done;
-    }
-    if (play_ready(session, &out, VOX_AGAIN))
+    status = ailo_tts_stream_push(stream, text, (size_t)count, &error);
+    if (status != AILO_OK)
       goto done;
   }
-  if (!stop && out.playback &&
-      ailo_audio_playback_drain(out.playback, &error) != AILO_OK && !stop) {
-    failed(error.message);
+  if (!stop && out.playback)
+    status = ailo_audio_playback_drain(out.playback, &error);
+  if (status != AILO_OK && !stop)
     goto done;
-  }
   result = 0;
 
 done:
+  if (stop && status == AILO_CANCELLED)
+    result = 0;
+  else if (status != AILO_OK && result)
+    failed(error.message);
   paste_mode(controls, 0);
   if (typing && tcsetattr(STDIN_FILENO, TCSANOW, &saved)) {
     perror("synthesize: restore terminal");
     result = 1;
   }
-  vox_session_free(session);
+  ailo_tts_stream_close(stream);
   ailo_audio_playback_close(out.playback);
   if (out.wav && ailo_tts_wav_close(out.wav, &error) != AILO_OK)
     result = failed(error.message);
-  vox_voice_free(voice);
-  vox_engine_close(model);
+  ailo_tts_model_close(model);
   return result;
 }

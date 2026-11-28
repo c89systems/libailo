@@ -6,6 +6,7 @@
 #include "ailo/native.h"
 #include "ailo/roboflow.h"
 #include "ailo/speech.h"
+#include "ailo/tts.h"
 #include "ailo/version.h"
 #include "ailo/vision_rfdetr.h"
 #include "ailo/vision_yolo26.h"
@@ -159,6 +160,8 @@ int main(int argc, char **argv) {
   char *path = NULL;
   ailo_client *client = NULL;
   ailo_client_config config;
+  ailo_tts_model_config tts_config;
+  ailo_tts_model *tts = NULL;
   ailo_request request;
   ailo_item item;
   ailo_content content;
@@ -170,6 +173,14 @@ int main(int argc, char **argv) {
   if (ailo_speech_stream_finish(NULL, &error) != AILO_INVALID_ARGUMENT ||
       ailo_audio_capture_open(NULL, &error) != AILO_INVALID_ARGUMENT)
     return 1;
+  memset(&tts_config, 0, sizeof(tts_config));
+  tts_config.model_path = argv[1];
+  if (ailo_tts_model_open(&tts_config, &tts, &error) != AILO_MODEL_FAILED ||
+      tts) {
+    ailo_tts_model_close(tts);
+    fputs("Installed TTS runtime accepted a non-Kokoro model\n", stderr);
+    return 1;
+  }
   if (vision_contract(argv[1]) || halide_long_contract())
     return 1;
   if (ailo_mnn_get_version(&native_version, &error) != AILO_OK ||

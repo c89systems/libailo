@@ -34,17 +34,10 @@ parakeet.cpp authors, MIT, https://github.com/mudler/parakeet.cpp).
 The local PCM scheduling adapts its cache-aware streaming interface. The
 model weights are supplied by the application and keep their publisher's terms.
 
-The C89 VibeVoice Realtime TTS runtime in src/ailo_vibevoice*.c derives from
-LocalAI vibevoice.cpp, https://github.com/localai-org/vibevoice.cpp,
-revision 000e37282bc5bb09edc20f7047a47924122ba3a0.
-Copyright (c) 2026 Ettore Di Giacinto, MIT (vendor/licenses/vibevoice.txt).
-C89 port and incremental text integration copyright (c) 2026 C89 Systems AB.
-Microsoft VibeVoice model and preset voice files are separate inputs.
-
-The build-only TTS example links Vox v0.19.5 from https://github.com/dariumi/Vox
+The Kokoro CPU runtime uses Vox v0.19.5 from https://github.com/dariumi/Vox
 under the Apache License 2.0. Vox includes JSON for Modern C++ by Niels
 Lohmann, copyright 2013–2023, MIT (vendor/licenses/nlohmann-json.txt).
-The example prepares Hexgrad's Kokoro-82M v1.0 weights and af_heart voice
+The model setup prepares Hexgrad's Kokoro-82M v1.0 weights and af_heart voice
 from https://huggingface.co/hexgrad/Kokoro-82M and embeds English lexicons
 from Misaki 0.9.4, https://github.com/hexgrad/misaki. Both assets are
 published under the Apache License 2.0.
