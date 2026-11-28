@@ -1,0 +1,24 @@
+Guard GCC function multiversioning because the musl toolchain rejects IFUNC.
+
+--- a/src/kernels.cpp
++++ b/src/kernels.cpp
+@@ -177,7 +177,7 @@
+ #else
+ #  define VOX_INLINE inline
+ #endif
+-#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && defined(__linux__)
++#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && defined(__GLIBC__)
+ #  define VOX_MULTIVERSION __attribute__((target_clones("avx2,fma", "default")))
+ #else
+ #  define VOX_MULTIVERSION
+--- a/src/nn.cpp
++++ b/src/nn.cpp
+@@ -6,7 +6,7 @@
+ namespace vox {
+ namespace nn {
+ 
+-#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && defined(__linux__)
++#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && defined(__GLIBC__)
+ #  define NN_MULTIVERSION __attribute__((target_clones("avx2,fma", "default")))
+ #else
+ #  define NN_MULTIVERSION

@@ -148,6 +148,13 @@
     "url": "https://codeload.github.com/mudler/parakeet.cpp/tar.gz/refs/tags/v0.6.1",
     "sha256": "3d37ec52c7a8d2772221bb8699371a189d1edbfc44723bb55979ba65816032e5"
   },
+  "vox": {
+    "version": "v0.19.5",
+    "revision": "4314095151428f029c5bac36916508a1166a7518",
+    "upstream": "https://github.com/dariumi/Vox",
+    "url": "https://codeload.github.com/dariumi/Vox/tar.gz/4314095151428f029c5bac36916508a1166a7518",
+    "sha256": "f374f78f6d0486ce56674864843e45e02f31db9c05e1d6f9b2f702937476b3aa"
+  },
   "pipewire": {
     "version": "1.6.11",
     "upstream": "https://gitlab.freedesktop.org/pipewire/pipewire",

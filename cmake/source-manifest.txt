@@ -52,6 +52,8 @@ vendor/parakeet/patches/0003-expose-live-speaker-inputs.patch
 vendor/parakeet/patches/series
 vendor/pipewire/patches/0001-builtin-capture-client.patch
 vendor/pipewire/patches/series
+vendor/vox/patches/0001-guard-glibc-cpu-dispatch.patch
+vendor/vox/patches/series
 vendor/licenses/pipewire-chromiumos.txt
 vendor/licenses/pipewire-webkit.txt
 vendor/licenses/vibevoice.txt

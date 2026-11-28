@@ -2,7 +2,7 @@
 # Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT.
 set -euo pipefail
 example=$1
-models=$2
+model=$2
 work=$(mktemp -d "$3/tts-pipewire.XXXXXXXX")
 mode=$4
 server= manager= recorder= speaker=
@@ -46,8 +46,7 @@ for ((i=0; i<80; ++i)); do
 done
 pw-link -l | grep -F 'tts-fixture-recorder:'
 
-assets=("$models/vibevoice-realtime-0.5B-q8_0.gguf" "$models/qwen2-vocab.gguf"
-        "$models/voice-en-Carter_man.gguf")
+assets=("$model" af_heart)
 if [[ "$mode" == tty ]]; then
   mkfifo "$work/keys"
   exec 3<>"$work/keys"
@@ -68,13 +67,12 @@ if [[ "$mode" == tty ]]; then
   od -An -v -t d2 "$work/monitor.pcm" |
     awk '{ for (i=1; i<=NF; ++i) if ($i > 128 || $i < -128) exit 1 }' ||
     { printf 'Pasted newline finished a turn\n' >&2; exit 1; }
-  prefix='morning. I hope you can hear every word I am '
+  prefix='morning. '
   for ((i=0; i<${#prefix}; ++i)); do
     printf '%s' "${prefix:i:1}" >&3
     sleep 0.10
   done
-  # Give the open turn more than one native text window, since the first
-  # synthesized window can include a quiet lead-in.
+  # A complete sentence must play while the terminal is still open.
   heard=false
   for ((i=0; i<40; ++i)); do
     if od -An -v -t d2 "$work/monitor.pcm" |
@@ -87,7 +85,7 @@ if [[ "$mode" == tty ]]; then
     sleep 0.10
   done
   "$heard" || { printf 'No speech before Enter\n' >&2; cat "$work/example.log" >&2; exit 1; }
-  printf 'saying.\033[201~\nThis is the next turn.\004' >&3
+  printf 'I hope you can hear every word I am saying.\033[201~\nThis is the next turn.\004' >&3
   exec 3>&-
   wait "$speaker" || { cat "$work/example.log" >&2; exit 1; }
   speaker=

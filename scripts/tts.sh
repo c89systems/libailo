@@ -4,72 +4,69 @@ set -euo pipefail
 
 mode=$1
 build="build/$PRESET"
-model=vibevoice-realtime-0.5B-q8_0.gguf
-case "${TTS_VOICE:-carter}" in
-  carter) voice=voice-en-Carter_man.gguf
-          voice_sha=b15cd8b9cae6ee2c3d20b0ee6e7bfe93f13489f8b63b6834e9bbf0dfabf6505a ;;
-  emma) voice=voice-en-Emma.gguf
-        voice_sha=8c96a15786835d73d0e3e7e37af668de6f93392e04de0ada33512ff83f6cc4ba ;;
-  *) printf 'tts: choose TTS_VOICE=carter or TTS_VOICE=emma\n' >&2; exit 2 ;;
-esac
+cache_root=${TTS_CACHE_DIR:-${XDG_CACHE_HOME:-${HOME:?}/.cache}/ailo}
+prepared="$cache_root/derived/kokoro-v1.0-vox-v0.19.5-misaki-0.9.4"
+default_model="$prepared/af_heart-bf16.tmod"
+
+fail() {
+  printf 'tts: %s\n' "$1" >&2
+  exit 1
+}
 
 require_example() {
-  if [[ ! -x "$1" ]]; then
-    printf 'tts: build the examples with make build PRESET=%s\n' "$PRESET" >&2
-    exit 1
-  fi
+  [[ -x "$1" ]] || fail "build the examples with make build PRESET=$PRESET"
 }
 
 acquire() {
-  "$cache" --artifact --repo mudler/vibevoice.cpp-models \
-    --revision a67807e65e3002e187179a856e96043f75060bc9 \
-    --file "$1" --sha256 "$2" "${options[@]}"
+  "$build/ailo_model_cache_example" --artifact --repo hexgrad/Kokoro-82M \
+    --revision f3ff3571791e39611d31c381e3a41a3af07b4987 \
+    --file "$1" --sha256 "$2" --cache "$cache_root" --download
 }
 
-example="$build/ailo_synthesize_example"
-cache="$build/ailo_model_cache_example"
-vocab="$build/tts-qwen2-vocab.gguf"
-dir=${TTS_MODEL_DIR:-}
-if [[ "$mode" == tts ]]; then
-  require_example "$example"
-  if [[ -z "$dir" ]]; then
-    for candidate in build/tts-models build/vibevoice-reference/models; do
-      if [[ -r "$candidate/$model" && -r "$candidate/$voice" && -r "$candidate/qwen2-vocab.gguf" ]]; then
-        dir=$candidate
-        break
-      fi
-    done
-  fi
-fi
-
-if [[ "$mode" == tts && -n "$dir" ]]; then
-  model="$dir/$model"
-  voice="$dir/$voice"
-  vocab="$dir/qwen2-vocab.gguf"
-else
-  require_example "$cache"
-  options=()
-  [[ -z ${TTS_CACHE_DIR:-} ]] || options+=(--cache "$TTS_CACHE_DIR")
-  [[ "$mode" != tts-download ]] || options+=(--download)
-  if ! model=$(acquire "$model" 5251e3f0386d1056a90c61b6c7359a4775da44dd19402499bef1989c4b5c653a) ||
-     ! voice=$(acquire "$voice" "$voice_sha"); then
-    [[ "$mode" != tts ]] || printf 'tts: fetch missing assets with make tts-download TTS_VOICE=%s\n' "${TTS_VOICE:-carter}" >&2
-    exit 1
-  fi
-fi
-
 if [[ "$mode" == tts-download ]]; then
-  printf '%s\n' "$model" "$voice"
+  if [[ -s "$default_model" ]]; then
+    printf '%s\n' "$default_model"
+    exit
+  fi
+  require_example "$build/ailo_model_cache_example"
+  [[ -r "$build/tts-converter.path" ]] || fail "build the examples with make build PRESET=$PRESET"
+  read -r converter < "$build/tts-converter.path"
+  python=${TTS_PYTHON:-python3}
+  "$python" -c 'import numpy, torch' ||
+    fail "preparing Kokoro requires a Python 3.10+ environment with NumPy and PyTorch. Set TTS_PYTHON to its interpreter."
+  weights=$(acquire kokoro-v1_0.pth 496dba118d1a58f5f3db2efc88dbdc216e0483fc89fe6e47ee1f2c53f18ad1e4)
+  config=$(acquire config.json 5abb01e2403b072bf03d04fde160443e209d7a0dad49a423be15196b9b43c17f)
+  voice=$(acquire voices/af_heart.pt 0ab5709b8ffab19bfd849cd11d98f75b60af7733253ad0d67b12382a102cb4ff)
+
+  mkdir -p "$prepared"
+  work=$(mktemp -d "$prepared/.prepare.XXXXXXXX")
+  trap 'rm -rf -- "$work"' EXIT
+  trap 'exit 1' HUP INT TERM
+  mkdir "$work/lexicons" "$work/voices"
+  ln -s "$voice" "$work/voices/af_heart.pt"
+  curl -fsSL --retry 3 -o "$work/misaki.whl" \
+    https://files.pythonhosted.org/packages/82/ec/0ee4110ddb54278b8f21c40a140370ae8f687036c4edf578316602697c56/misaki-0.9.4-py3-none-any.whl
+  (cd "$work" && printf '%s  misaki.whl\n' 90e2eeb169786c014c429e5058d2ea6bcd02d651f2a24450ba6c9ffc0f8da15a | sha256sum -c >&2)
+  unzip -jq "$work/misaki.whl" misaki/data/us_gold.json misaki/data/us_silver.json \
+    misaki/data/gb_gold.json misaki/data/gb_silver.json -d "$work/lexicons"
+  # Publish only after conversion succeeds so playback sees a complete model.
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$converter" "$python" -m vox.build_kokoro \
+    --config "$config" --ckpt "$weights" --voices "$work/voices" --dtype bf16 \
+    --lexicons "$work/lexicons" -o "$work/model.tmod"
+  mv -f -- "$work/model.tmod" "$default_model"
+  printf '%s\n' "$default_model"
   exit
 fi
-for asset in "$model" "$vocab" "$voice"; do
-  if [[ ! -f "$asset" || ! -r "$asset" ]]; then
-    printf 'tts: cannot read %s. See docs/tts.md for model setup.\n' "$asset" >&2
-    exit 1
-  fi
-done
+
+example="$build/ailo_synthesize_example"
+require_example "$example"
+model=${TTS_MODEL:-$default_model}
+if [[ ! -s "$model" || ! -r "$model" ]]; then
+  fail "cannot read $model. Run make tts-download or set TTS_MODEL to a prepared Kokoro .tmod."
+fi
+voice=${TTS_VOICE:-af_heart}
 if [[ -n ${TTS_TEXT:-} ]]; then
-  printf '%s\n' "$TTS_TEXT" | "$example" "$model" "$vocab" "$voice"
+  printf '%s\n' "$TTS_TEXT" | "$example" "$model" "$voice"
 else
-  exec "$example" "$model" "$vocab" "$voice"
+  exec "$example" "$model" "$voice"
 fi

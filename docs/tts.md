@@ -1,40 +1,33 @@
 # Text to speech
 
-`ailo/tts.h` exposes local CPU synthesis with VibeVoice Realtime 0.5B.
-Feed UTF-8 text with `ailo_tts_stream_push`. PCM arrives on the push or
-finish caller's thread as mono 24 kHz floats. Call `ailo_tts_stream_finish`
-at the end of a turn. An open turn can pause for further text and resume
-the same model state. A model context limit ends an overlong turn.
-
 ```sh
+make build PRESET=cpu-release
+make tts-download
 make tts
 make tts TTS_TEXT='Tell me what you hear.'
-make tts-download TTS_VOICE=emma
-make tts TTS_VOICE=emma
 ```
 
-Run `make tts` in a terminal and type. Speech starts when VibeVoice has
-enough text for a native input window. Enter finishes the current turn
-and lets you start another. Ctrl+D finishes and exits. Ctrl+C cancels.
-At keyboard pace, playback can run out of audio mid-word while the model
-waits for the next text window.
-Line breaks in bracketed pastes stay in the current turn. Piped text
-stays in one model turn until EOF.
+The demo runs Kokoro-82M on CPU with the `af_heart` English voice and plays
+through the selected PipeWire output. Vox synthesizes each complete sentence
+as soon as you type its ending punctuation and a space. Line wraps in pasted
+text count as spaces. Enter finishes the current turn. Ctrl+D finishes and
+exits. Ctrl+C cancels playback.
 
-The demo uses the selected PipeWire output device and defaults to Carter.
-On a fresh checkout, build the examples with `make build PRESET=cpu-release`
-and fetch the assets with `make tts-download`. The download uses libailo's
-shared cache and verifies the pinned GGUF checksums. Set `TTS_MODEL_DIR`
-to use a prepared local bundle or `TTS_CACHE_DIR` to override the cache.
+`make tts-download` verifies and converts the pinned Kokoro weights and voice
+and the English Misaki lexicons in the shared libailo model cache. This
+one-time preparation requires Python 3.10+, NumPy, and PyTorch 2.6+. Set
+`TTS_PYTHON` to select a Python environment, `TTS_CACHE_DIR` to override the
+cache location, or `TTS_MODEL` to use a prepared Vox Kokoro `.tmod`. Set
+`TTS_VOICE` to select a speaker included in that model. Playback runs without
+Python.
 
-Supply a trusted Realtime 0.5B model and matching preset voice GGUF. The
-[LocalAI model repository](https://huggingface.co/mudler/vibevoice.cpp-models)
-provides compatible examples. The included `scripts/convert_vibevoice_vocab.py`
-converts its `tokenizer.gguf` to the expected Qwen2 vocab-only GGUF. The
-script uses the pinned llama.cpp `gguf-py` module and NumPy. See the
-[publisher's model card](https://huggingface.co/microsoft/VibeVoice-Realtime-0.5B)
-for model terms.
+The build-only executable takes `MODEL.tmod SPEAKER [OUT.wav]` and reads
+stdin. The optional WAV path writes mono 24 kHz, signed 16-bit PCM.
 
-Run the build-only example with text on stdin and the model, vocab and voice
-paths as arguments. The default output is PipeWire. An optional fourth path
-selects a seekable signed 16-bit PCM WAV. Ctrl+C cancels playback.
+The SDK's `ailo/tts.h` also exposes VibeVoice Realtime 0.5B. Call
+`ailo_tts_stream_push` with UTF-8 text and `ailo_tts_stream_finish` at the
+end of a turn. The engine emits mono 24 kHz PCM on the caller's thread.
+Use a compatible model, Qwen2 vocabulary and preset voice from the
+[LocalAI model repository](https://huggingface.co/mudler/vibevoice.cpp-models).
+`scripts/convert_vibevoice_vocab.py` converts its tokenizer to the SDK's
+vocabulary format using llama.cpp's `gguf-py` and NumPy.

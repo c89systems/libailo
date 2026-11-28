@@ -253,9 +253,24 @@ if(AILO_BUILD_SHARED)
 endif()
 if(AILO_BUILD_EXAMPLES)
   add_executable(ailo_infer_example examples/infer.c)
+  set(ailo_vox_source "${AILO_DEPENDENCY_BUILD_ROOT}/vox/source")
+  if(NOT EXISTS "${ailo_vox_source}/CMakeLists.txt")
+    message(FATAL_ERROR "Vox sources missing. Run scripts/deps.sh --target ${AILO_TARGET_ID} --component vox.")
+  endif()
+  set(VOX_NATIVE OFF)
+  set(VOX_PYTHON OFF)
+  set(VOX_TESTS OFF)
+  set(VOX_VULKAN OFF)
+  add_subdirectory("${ailo_vox_source}" "${CMAKE_CURRENT_BINARY_DIR}/vendor/vox" EXCLUDE_FROM_ALL)
+  target_compile_options(vox_core PRIVATE "-ffile-prefix-map=${ailo_vox_source}=vox")
+  if(AILO_TARGET_ID MATCHES "^x86_64-")
+    # Match the SDK's x86-64 inference baseline across glibc and musl.
+    target_compile_options(vox_core PRIVATE -mavx2 -mfma -mf16c)
+  endif()
+  file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/tts-converter.path"
+    CONTENT "${ailo_vox_source}/python\n")
   add_executable(ailo_synthesize_example examples/synthesize.c)
-  configure_file("${ailo_llama_source}/models/ggml-vocab-qwen2.gguf"
-    "${CMAKE_CURRENT_BINARY_DIR}/tts-qwen2-vocab.gguf" COPYONLY)
+  target_link_libraries(ailo_synthesize_example PRIVATE vox_core)
   target_link_libraries(ailo_infer_example PRIVATE lonejson::lonejson_static)
   add_executable(ailo_model_cache_example examples/model_cache.c)
   if(AILO_BUILD_STATIC)
@@ -295,6 +310,7 @@ endif()
 include(cmake/AiloInstall.cmake)
 if(AILO_BUILD_TESTS)
   set(AILO_TTS_TEST_FIXTURES "" CACHE PATH "Optional VibeVoice CPU test model, vocabulary and preset")
+  set(AILO_KOKORO_TEST_MODEL "" CACHE FILEPATH "Optional Kokoro model for the PipeWire playback tests")
   if(TARGET ailo_static)
     add_executable(ailo_tts_upsampling_test tests/tts_upsampling.c)
     target_include_directories(ailo_tts_upsampling_test PRIVATE src)
@@ -344,28 +360,28 @@ if(AILO_BUILD_TESTS)
       set_tests_properties(tts-recognizable-speech PROPERTIES TIMEOUT 60 LABELS "tts;trained"
         RUN_SERIAL true ENVIRONMENT "GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0")
     endif()
-    if(NOT APPLE AND NOT CMAKE_CROSSCOMPILING AND TARGET ailo_synthesize_example)
-      find_program(AILO_TTS_PIPEWIRE pipewire)
-      find_program(AILO_TTS_WIREPLUMBER wireplumber)
-      find_program(AILO_TTS_PW_RECORD pw-record)
-      find_program(AILO_TTS_PW_CLI pw-cli)
-      find_program(AILO_TTS_PW_LINK pw-link)
-      if(AILO_TTS_PIPEWIRE AND AILO_TTS_WIREPLUMBER AND AILO_TTS_PW_RECORD AND AILO_TTS_PW_CLI AND AILO_TTS_PW_LINK)
-        add_test(NAME tts-pipewire-playback
+  endif()
+  if(AILO_KOKORO_TEST_MODEL AND NOT APPLE AND NOT CMAKE_CROSSCOMPILING AND TARGET ailo_synthesize_example)
+    find_program(AILO_TTS_PIPEWIRE pipewire)
+    find_program(AILO_TTS_WIREPLUMBER wireplumber)
+    find_program(AILO_TTS_PW_RECORD pw-record)
+    find_program(AILO_TTS_PW_CLI pw-cli)
+    find_program(AILO_TTS_PW_LINK pw-link)
+    if(AILO_TTS_PIPEWIRE AND AILO_TTS_WIREPLUMBER AND AILO_TTS_PW_RECORD AND AILO_TTS_PW_CLI AND AILO_TTS_PW_LINK)
+      add_test(NAME tts-pipewire-playback
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tts_playback.sh"
+        $<TARGET_FILE:ailo_synthesize_example> "${AILO_KOKORO_TEST_MODEL}"
+        "${CMAKE_CURRENT_BINARY_DIR}" "$<IF:$<CONFIG:Release>,realtime,pipe>")
+      set_tests_properties(tts-pipewire-playback PROPERTIES TIMEOUT 60
+        LABELS "tts;trained;pipewire" RUN_SERIAL true)
+      find_program(AILO_TTS_SCRIPT script)
+      if(AILO_TTS_SCRIPT AND CMAKE_BUILD_TYPE STREQUAL "Release")
+        add_test(NAME tts-pipewire-terminal
           COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tts_playback.sh"
-          $<TARGET_FILE:ailo_synthesize_example> "${AILO_TTS_TEST_FIXTURES}"
-          "${CMAKE_CURRENT_BINARY_DIR}" "$<IF:$<CONFIG:Release>,realtime,pipe>")
-        set_tests_properties(tts-pipewire-playback PROPERTIES TIMEOUT 60
+          $<TARGET_FILE:ailo_synthesize_example> "${AILO_KOKORO_TEST_MODEL}"
+          "${CMAKE_CURRENT_BINARY_DIR}" tty)
+        set_tests_properties(tts-pipewire-terminal PROPERTIES TIMEOUT 30
           LABELS "tts;trained;pipewire" RUN_SERIAL true)
-        find_program(AILO_TTS_SCRIPT script)
-        if(AILO_TTS_SCRIPT AND CMAKE_BUILD_TYPE STREQUAL "Release")
-          add_test(NAME tts-pipewire-terminal
-            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tts_playback.sh"
-            $<TARGET_FILE:ailo_synthesize_example> "${AILO_TTS_TEST_FIXTURES}"
-            "${CMAKE_CURRENT_BINARY_DIR}" tty)
-          set_tests_properties(tts-pipewire-terminal PROPERTIES TIMEOUT 30
-            LABELS "tts;trained;pipewire" RUN_SERIAL true)
-        endif()
       endif()
     endif()
   endif()

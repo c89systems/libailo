@@ -18,8 +18,9 @@ result="$root/build/presets/$preset.txt"
 cmake -DAILO_PRESET="$preset" -DAILO_PRESET_RESULT="$result" -P "$root/cmake/AiloPreset.cmake"
 target=x86_64-linux-gnu
 vulkan=ON
+examples=ON
 while IFS='=' read -r key value; do
-  case "$key" in target) target=$value ;; vulkan) vulkan=$value ;; esac
+  case "$key" in target) target=$value ;; vulkan) vulkan=$value ;; examples) examples=$value ;; esac
 done < "$result"
 cd -- "$root"
 if [[ "$target" != arm64-apple-darwin || $(uname -s) != Darwin ]]; then
@@ -32,6 +33,9 @@ if [[ "$vulkan" == ON ]]; then
 fi
 dependencies=(--component cpkt --component cpktmisc --component lonejson --component pslog
   --component liblql --component lockdc --component llama --component mnn --component parakeet)
+if [[ "$examples" == ON ]]; then
+  dependencies+=(--component vox)
+fi
 if [[ "$target" != arm64-apple-darwin ]]; then
   dependencies+=(--component pipewire)
 fi

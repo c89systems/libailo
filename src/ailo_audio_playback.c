@@ -10,7 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PLAYBACK_FRAMES AILO_TTS_SAMPLE_RATE
+/* Queue enough PCM to synthesize the next sentence during playback.
+ * The PipeWire callback can start playing as soon as frames arrive. */
+#define PLAYBACK_FRAMES (4U * AILO_TTS_SAMPLE_RATE)
 #define PLAYBACK_TIMEOUT_NS (8 * SPA_NSEC_PER_SEC)
 
 struct ailo_audio_playback {
