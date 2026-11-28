@@ -15,6 +15,14 @@ typedef struct output {
   ailo_audio_playback *playback;
 } output;
 
+enum input_event { INPUT_IGNORE, INPUT_TEXT, INPUT_TURN, INPUT_END };
+
+typedef struct terminal_input {
+  enum { KEY_TEXT, KEY_ESCAPE, KEY_CSI } state;
+  int pasting, length;
+  unsigned char parameters[3];
+} terminal_input;
+
 static volatile sig_atomic_t stop;
 
 static void interrupt(int signal_number) {
@@ -43,6 +51,49 @@ static int begin_typing(struct termios *saved) {
   return tcsetattr(STDIN_FILENO, TCSANOW, &input);
 }
 
+static enum input_event terminal_key(terminal_input *input,
+                                     unsigned char byte) {
+  if (byte == '\033') {
+    input->state = KEY_ESCAPE;
+    input->length = 0;
+    return INPUT_IGNORE;
+  }
+  if (input->state == KEY_ESCAPE) {
+    input->state = byte == '[' ? KEY_CSI : KEY_TEXT;
+    if (input->state == KEY_CSI)
+      return INPUT_IGNORE;
+  }
+  if (input->state == KEY_CSI) {
+    if (byte >= '@' && byte <= '~') {
+      /* Terminals mark a clipboard paste with CSI 200~ and CSI 201~. */
+      if (byte == '~' && input->length == 3 && input->parameters[0] == '2' &&
+          input->parameters[1] == '0' &&
+          (input->parameters[2] == '0' || input->parameters[2] == '1'))
+        input->pasting = input->parameters[2] == '0';
+      input->state = KEY_TEXT;
+    } else if (input->length < 3) {
+      input->parameters[input->length++] = byte;
+    } else {
+      input->length = 4;
+    }
+    return INPUT_IGNORE;
+  }
+  if (byte == '\004' && !input->pasting)
+    return INPUT_END;
+  if (byte == '\n' || byte == '\r')
+    return input->pasting ? INPUT_TEXT : INPUT_TURN;
+  if ((byte < ' ' && byte != '\t') || byte == '\177')
+    return INPUT_IGNORE;
+  return INPUT_TEXT;
+}
+
+static void paste_mode(FILE *terminal, int enabled) {
+  if (!terminal)
+    return;
+  fputs(enabled ? "\033[?2004h" : "\033[?2004l", terminal);
+  fflush(terminal);
+}
+
 int main(int argc, char **argv) {
   ailo_tts_model_config config;
   ailo_tts_model *model = NULL;
@@ -55,7 +106,9 @@ int main(int argc, char **argv) {
   char text[1024];
   ssize_t count;
   const int terminal = isatty(STDIN_FILENO);
-  int eof, end_turn;
+  FILE *controls = NULL;
+  terminal_input input = {0};
+  enum input_event event;
   int result = 1;
 
   if (argc != 4 && argc != 5) {
@@ -78,6 +131,11 @@ int main(int argc, char **argv) {
       perror("synthesize: terminal");
       return 1;
     }
+    if (isatty(STDOUT_FILENO))
+      controls = stdout;
+    else if (isatty(STDERR_FILENO))
+      controls = stderr;
+    paste_mode(controls, 1);
     fputs("Type to speak. Enter ends a turn. Ctrl+D exits.\n", stderr);
   }
   config.model_path = argv[1];
@@ -98,21 +156,21 @@ int main(int argc, char **argv) {
       perror("synthesize: stdin");
       goto done;
     }
-    eof = !count || (terminal && text[0] == '\004');
-    end_turn = eof || (terminal && (text[0] == '\n' || text[0] == '\r'));
-    if (end_turn) {
+    event = count ? INPUT_TEXT : INPUT_END;
+    if (count && terminal)
+      event = terminal_key(&input, (unsigned char)text[0]);
+    if (event == INPUT_IGNORE)
+      continue;
+    if (event == INPUT_TURN || event == INPUT_END) {
       if (stream) {
         status = ailo_tts_stream_finish(stream, &error);
         ailo_tts_stream_close(stream);
         stream = NULL;
       }
-      if (eof || status != AILO_OK)
+      if (event == INPUT_END || status != AILO_OK)
         break;
       continue;
     }
-    if (terminal && (((unsigned char)text[0] < ' ' && text[0] != '\t') ||
-                     text[0] == '\177'))
-      continue;
     if (!stream) {
       status = ailo_tts_stream_open(model, samples, &out, &stream, &error);
       if (status != AILO_OK)
@@ -127,6 +185,7 @@ int main(int argc, char **argv) {
   result = status != AILO_OK && !(stop && status == AILO_CANCELLED);
 
 done:
+  paste_mode(controls, 0);
   if (terminal && tcsetattr(STDIN_FILENO, TCSANOW, &saved)) {
     perror("synthesize: restore terminal");
     result = 1;

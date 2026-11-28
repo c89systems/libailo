@@ -16,7 +16,10 @@ make tts TTS_VOICE=emma
 Run `make tts` in a terminal and type. Speech starts when VibeVoice has
 enough text for a native input window. Enter finishes the current turn
 and lets you start another. Ctrl+D finishes and exits. Ctrl+C cancels.
-Piped text stays in one model turn until EOF.
+At keyboard pace, playback can run out of audio mid-word while the model
+waits for the next text window.
+Line breaks in bracketed pastes stay in the current turn. Piped text
+stays in one model turn until EOF.
 
 The demo uses the selected PipeWire output device and defaults to Carter.
 On a fresh checkout, build the examples with `make build PRESET=cpu-release`

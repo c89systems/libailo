@@ -61,7 +61,14 @@ if [[ "$mode" == tty ]]; then
     sleep 0.05
   done
   grep -Fq 'Type to speak.' "$work/example.log"
-  prefix='Good morning. I hope you can hear every word I am '
+  rg -qF $'\033[?2004h' "$work/example.log"
+  # A newline in a short pasted prefix must leave the model turn open.
+  printf '\033[200~Good\n' >&3
+  sleep 1.5
+  od -An -v -t d2 "$work/monitor.pcm" |
+    awk '{ for (i=1; i<=NF; ++i) if ($i > 128 || $i < -128) exit 1 }' ||
+    { printf 'Pasted newline finished a turn\n' >&2; exit 1; }
+  prefix='morning. I hope you can hear every word I am '
   for ((i=0; i<${#prefix}; ++i)); do
     printf '%s' "${prefix:i:1}" >&3
     sleep 0.10
@@ -80,10 +87,11 @@ if [[ "$mode" == tty ]]; then
     sleep 0.10
   done
   "$heard" || { printf 'No speech before Enter\n' >&2; cat "$work/example.log" >&2; exit 1; }
-  printf 'saying.\nThis is the next turn.\004' >&3
+  printf 'saying.\033[201~\nThis is the next turn.\004' >&3
   exec 3>&-
   wait "$speaker" || { cat "$work/example.log" >&2; exit 1; }
   speaker=
+  rg -qF $'\033[?2004l' "$work/example.log"
 else
   {
     printf '%s' "Good morning. This is a playback test for"
