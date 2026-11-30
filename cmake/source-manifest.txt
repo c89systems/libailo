@@ -14,9 +14,16 @@ TODO.md
 cmake/AiloSpeech.cmake
 cmake/AiloAudioCodecs.cmake
 cmake/AiloKnurlTests.cmake
+cmake/AiloServer.cmake
+server/main.cpp
+server/http.cpp
+server/server.hpp
+server/README.md
 cmake/server-dependencies.json
 tests/knurl_bearer_fixture.c
 tests/test_knurl_bearer.sh
+tests/tls_fixture.sh
+tests/test_ailo_server.sh
 docs/speech.md
 docs/tts.md
 examples/transcribe.c
@@ -287,6 +294,7 @@ scripts/upstream_inventory.py
 scripts/verify_exports.sh
 scripts/verify_install_privacy.sh
 scripts/verify_release_artifacts.sh
+scripts/verify_server_archive.sh
 scripts/verify_sdk_archive.sh
 scripts/verify_source_archive.sh
 scripts/valgrind-libffi.supp
@@ -398,6 +406,7 @@ vendor/licenses/gcc-COPYING3
 vendor/licenses/miniaudio.txt
 vendor/licenses/nlohmann-json.txt
 vendor/licenses/sources.json
+vendor/licenses/musl.txt
 vendor/licenses/stb.txt
 vendor/llama/README.md
 vendor/llama/patches/0001-pinned-shader-toolchain.patch

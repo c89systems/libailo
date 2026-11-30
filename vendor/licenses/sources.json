@@ -7,6 +7,10 @@
     "url": "https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-15.3.0/COPYING.RUNTIME",
     "sha256": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74"
   },
+  "musl.txt": {
+    "url": "https://toolchains.bootlin.com/downloads/releases/licenses/musl-1.2.6/COPYRIGHT",
+    "sha256": "b870108ec5e7790e9f9919064f1b9421d62d5f9b0e6c230c6adf7ea2da62e97b"
+  },
   "miniaudio.txt": {
     "url": "https://github.com/ggml-org/llama.cpp/blob/b11430/vendor/miniaudio/miniaudio.h",
     "sha256": "8ee059f719506d610d0e11e15a36d5c6fd9a55801931b80215f9d26ed019e0d1"

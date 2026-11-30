@@ -1,0 +1,25 @@
+# ailo server
+
+The x86-64 Linux musl archive contains the static `bin/ailo` server. Run
+`ailo --help` for model, listener, TLS, and optional OAuth2 settings.
+
+```sh
+ailo key init ./auth-state
+ailo key issue ./auth-state example-client
+ailo serve --auth-store ./auth-state --tls-cert ./cert.pem --tls-key ./key.pem
+```
+
+Save the token printed by `issue` and send it as `Authorization: Bearer TOKEN`.
+Use `ailo key rotate` or `ailo key revoke` with the same store and client ID.
+Changes apply to subsequent requests without a restart. Rotation preserves the
+client's conversation namespace.
+
+The HTTPS listener defaults to `localhost:8443`. Use a certificate valid for
+the configured TLS name and trusted by your clients. `/v1/models`,
+`/v1/chat/completions`, and the conversation routes use the configured LLM.
+Set `--tts-model` to a local Kokoro model to enable `/v1/audio/speech`.
+
+Build and package locally with `scripts/package.sh --server --development
+--output-directory build/server-artifacts`. The archive records the SDK build
+inputs in `sdk-dependencies.json` and the libknurl pin in
+`server-dependencies.json`.

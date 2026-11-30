@@ -4,12 +4,14 @@ root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 preset=debug
 configure_only=false
 test_knurl=OFF
+build_server=OFF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --preset) [[ $# -ge 2 ]] || { printf 'build: --preset requires a value\n' >&2; exit 2; }; preset=$2; shift 2 ;;
     --configure-only) configure_only=true; shift ;;
     --test-knurl) test_knurl=ON; shift ;;
-    *) printf 'Usage: scripts/build.sh [--preset name] [--configure-only] [--test-knurl]\n' >&2; exit 2 ;;
+    --server) build_server=ON; shift ;;
+    *) printf 'Usage: scripts/build.sh [--preset name] [--configure-only] [--test-knurl] [--server]\n' >&2; exit 2 ;;
   esac
 done
 jobs=${AILO_JOBS:-2}
@@ -23,8 +25,8 @@ vulkan=ON
 while IFS='=' read -r key value; do
   case "$key" in target) target=$value ;; vulkan) vulkan=$value ;; esac
 done < "$result"
-if [[ "$test_knurl" == ON && "$target" != x86_64-linux-musl ]]; then
-  printf 'build: --test-knurl requires the x86_64-linux-musl target\n' >&2
+if [[ ( "$test_knurl" == ON || "$build_server" == ON ) && "$target" != x86_64-linux-musl ]]; then
+  printf 'build: --server and --test-knurl require the x86_64-linux-musl target\n' >&2
   exit 2
 fi
 cd -- "$root"
@@ -44,7 +46,7 @@ if [[ "$target" != arm64-apple-darwin ]]; then
   dependencies+=(--component pipewire)
 fi
 "$root/scripts/deps.sh" --target "$target" "${dependencies[@]}"
-if [[ "$test_knurl" == ON ]]; then
+if [[ "$test_knurl" == ON || "$build_server" == ON ]]; then
   knurl_args=("-DAILO_TARGET_ID=$target" -DAILO_DEPENDENCY=libknurl
     "-DAILO_DEPENDENCY_LOCK=$root/cmake/server-dependencies.json")
   if [[ -n "${CPKT_DEPENDENCY_CACHE:-}" ]]; then
@@ -65,7 +67,7 @@ if [[ "$vulkan" == ON ]]; then
   "$root/scripts/build-gpu-deps.sh" --target "$target" --component vulkan-loader
 fi
 cmake --preset "$preset" "-DAILO_VERSION_OVERRIDE:STRING=${AILO_VERSION_OVERRIDE:-}" \
-  "-DAILO_TEST_KNURL:BOOL=$test_knurl"
+  "-DAILO_TEST_KNURL:BOOL=$test_knurl" "-DAILO_BUILD_SERVER:BOOL=$build_server"
 if ! "$configure_only"; then
   cmake --build --preset "$preset" --parallel "$jobs"
 fi

@@ -1,0 +1,50 @@
+/* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
+#ifndef AILO_SERVER_HPP
+#define AILO_SERVER_HPP
+#include "ailo/tts_http.h"
+
+#include <knurl/knurl.h>
+#include <memory>
+#include <mutex>
+
+namespace ailo::server {
+inline constexpr const char *auth_policy = "ailo";
+
+struct settings {
+  const char *bind = "127.0.0.1";
+  const char *tls_name = "localhost";
+  const char *cert = nullptr;
+  const char *key = nullptr;
+  const char *auth_store = nullptr;
+  const char *issuer = nullptr;
+  const char *audience = nullptr;
+  const char *jwks = nullptr;
+  const char *oauth_ca = nullptr;
+  const char *oauth_scope = nullptr;
+  const char *model = nullptr;
+  const char *model_id = "ailo";
+  const char *tts_model = nullptr;
+  const char *speaker = nullptr;
+  const char *state_dir = nullptr;
+  const char *store_key = nullptr;
+  unsigned short port = 8443;
+  bool offline = false;
+};
+
+struct runtime {
+  explicit runtime(const settings &options) : options(options) {}
+  const settings options;
+  knurl_task_pool *pool = nullptr; // Owner loop only, owned by libknurl.
+  std::mutex tts_mutex;
+  std::unique_ptr<ailo_tts_model, decltype(&ailo_tts_model_close)> voice{
+      nullptr, ailo_tts_model_close};
+  std::unique_ptr<ailo_tts_http_handler,
+                  decltype(&ailo_tts_http_handler_destroy)>
+      speech{nullptr, ailo_tts_http_handler_destroy};
+  ailo_status open_speech(ailo_error *);
+};
+
+knurl_status register_http(knurl_router *, knurl_auth *, runtime &,
+                           knurl_error *);
+} // namespace ailo::server
+#endif

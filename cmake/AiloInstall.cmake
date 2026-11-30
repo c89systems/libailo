@@ -10,6 +10,12 @@ endif()
 if(NOT CMAKE_INSTALL_LIBDIR STREQUAL "lib" OR NOT CMAKE_INSTALL_INCLUDEDIR STREQUAL "include")
   message(FATAL_ERROR "Ailo SDK layout requires lib/ and include/ for every target")
 endif()
+function(ailo_install_notice)
+  install(${ARGN} COMPONENT ailo)
+  if(AILO_BUILD_SERVER)
+    install(${ARGN} COMPONENT ailo-server)
+  endif()
+endfunction()
 set(ailo_native_targets ailo-templates ailo-media-codecs ailo-rfdetr ailo-parakeet opus ${ailo_codec_targets} ailo-vox ${ailo_capture_link} llama ggml ggml-base ggml-cpu mtmd vendor-hash MNN)
 if(AILO_VULKAN)
   list(APPEND ailo_native_targets ggml-vulkan)
@@ -62,25 +68,25 @@ foreach(name IN LISTS AILO_RUNTIME_NAMES)
 endforeach()
 if(AILO_VULKAN)
   install(FILES ${AILO_GPU_ARCHIVES} DESTINATION lib/ailo/native COMPONENT ailo)
-  install(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/vulkan-loader/source/LICENSE.txt" DESTINATION share/ailo/licenses RENAME vulkan-loader.txt COMPONENT ailo)
-  install(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/vulkan-headers/source/LICENSE.md"
-    DESTINATION share/ailo/licenses RENAME vulkan-headers.txt COMPONENT ailo)
-  install(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/spirv-headers/source/LICENSE"
-    DESTINATION share/ailo/licenses RENAME spirv-headers.txt COMPONENT ailo)
+  ailo_install_notice(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/vulkan-loader/source/LICENSE.txt" DESTINATION share/ailo/licenses RENAME vulkan-loader.txt)
+  ailo_install_notice(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/vulkan-headers/source/LICENSE.md"
+    DESTINATION share/ailo/licenses RENAME vulkan-headers.txt)
+  ailo_install_notice(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/spirv-headers/source/LICENSE"
+    DESTINATION share/ailo/licenses RENAME spirv-headers.txt)
   foreach(license MIT Apache-2.0 BSL-1.0 SGI-B-2.0)
-    install(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/mesa/source/licenses/${license}"
-      DESTINATION share/ailo/licenses/mesa COMPONENT ailo)
+    ailo_install_notice(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/mesa/source/licenses/${license}"
+      DESTINATION share/ailo/licenses/mesa)
   endforeach()
-  install(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/mesa/source/docs/license.rst"
-    DESTINATION share/ailo/licenses/mesa COMPONENT ailo)
+  ailo_install_notice(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/mesa/source/docs/license.rst"
+    DESTINATION share/ailo/licenses/mesa)
   # UAPI declarations used for kernel ioctls retain their syscall exception;
   # these are not additional copyleft userspace libraries.
   foreach(license GPL-1.0-or-later GPL-2.0-only)
-    install(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/mesa/source/licenses/${license}"
-      DESTINATION share/ailo/licenses/kernel-uapi COMPONENT ailo)
+    ailo_install_notice(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/mesa/source/licenses/${license}"
+      DESTINATION share/ailo/licenses/kernel-uapi)
   endforeach()
-  install(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/mesa/source/licenses/exceptions/Linux-Syscall-Note"
-    DESTINATION share/ailo/licenses/kernel-uapi COMPONENT ailo)
+  ailo_install_notice(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/mesa/source/licenses/exceptions/Linux-Syscall-Note"
+    DESTINATION share/ailo/licenses/kernel-uapi)
   set(gpu_notices "${CMAKE_CURRENT_BINARY_DIR}/generated/gpu-notices")
   add_custom_command(OUTPUT "${gpu_notices}/mesa-notices.txt" "${gpu_notices}/libdrm-notices.txt"
     COMMAND "${CMAKE_COMMAND}" "-DAILO_GPU_BUILD_ROOT=${AILO_DEPENDENCY_BUILD_ROOT}"
@@ -93,8 +99,8 @@ if(AILO_VULKAN)
       "${AILO_DEPENDENCY_BUILD_ROOT}/libdrm/build/build.ninja"
     VERBATIM)
   add_custom_target(ailo-gpu-notices ALL DEPENDS "${gpu_notices}/mesa-notices.txt" "${gpu_notices}/libdrm-notices.txt")
-  install(FILES "${gpu_notices}/mesa-notices.txt" "${gpu_notices}/libdrm-notices.txt"
-    DESTINATION share/ailo/licenses COMPONENT ailo)
+  ailo_install_notice(FILES "${gpu_notices}/mesa-notices.txt" "${gpu_notices}/libdrm-notices.txt"
+    DESTINATION share/ailo/licenses)
 endif()
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/ailo" DESTINATION include COMPONENT ailo FILES_MATCHING PATTERN "*.h")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/include/ailo/version.h" DESTINATION include/ailo COMPONENT ailo)
@@ -103,11 +109,11 @@ install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/docs/" DESTINATION share/doc/ailo
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/docs/roboflow.openapi.json"
   "${CMAKE_CURRENT_SOURCE_DIR}/docs/mnn-upstream-api.json" DESTINATION share/doc/ailo/docs COMPONENT ailo)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/examples/scalars.c" "${CMAKE_CURRENT_SOURCE_DIR}/examples/model_cache.c" "${CMAKE_CURRENT_SOURCE_DIR}/examples/infer.c" "${CMAKE_CURRENT_SOURCE_DIR}/examples/transcribe.c" "${CMAKE_CURRENT_SOURCE_DIR}/examples/synthesize.c" DESTINATION share/doc/ailo/examples COMPONENT ailo)
-install(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/llama/source/LICENSE" DESTINATION share/ailo/licenses RENAME llama.txt COMPONENT ailo)
-install(FILES "${ailo_parakeet}/LICENSE" DESTINATION share/ailo/licenses RENAME parakeet.txt COMPONENT ailo)
-install(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/opus/source/COPYING" DESTINATION share/ailo/licenses RENAME opus.txt COMPONENT ailo)
-install(FILES "${ailo_glint}/LICENSE" DESTINATION share/ailo/licenses RENAME glint.txt COMPONENT ailo)
-install(FILES "${ailo_flac}/COPYING.Xiph" DESTINATION share/ailo/licenses RENAME flac.txt COMPONENT ailo)
+ailo_install_notice(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/llama/source/LICENSE" DESTINATION share/ailo/licenses RENAME llama.txt)
+ailo_install_notice(FILES "${ailo_parakeet}/LICENSE" DESTINATION share/ailo/licenses RENAME parakeet.txt)
+ailo_install_notice(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/opus/source/COPYING" DESTINATION share/ailo/licenses RENAME opus.txt)
+ailo_install_notice(FILES "${ailo_glint}/LICENSE" DESTINATION share/ailo/licenses RENAME glint.txt)
+ailo_install_notice(FILES "${ailo_flac}/COPYING.Xiph" DESTINATION share/ailo/licenses RENAME flac.txt)
 file(READ "${ailo_opusenc}/COPYING" opusenc_notices)
 # Retain the per-file notices for the bundled resampler and other sources
 # whose copyright or redistribution terms differ from the top-level file.
@@ -119,16 +125,16 @@ foreach(source IN LISTS opusenc_sources)
   string(APPEND opusenc_notices "\nlibopusenc ${source}\n\n${notice}")
 endforeach()
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/libopusenc-notices.txt" "${opusenc_notices}")
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/libopusenc-notices.txt" DESTINATION share/ailo/licenses COMPONENT ailo)
-install(FILES "${ailo_vox_source}/LICENSE" DESTINATION share/ailo/licenses RENAME vox.txt COMPONENT ailo)
+ailo_install_notice(FILES "${CMAKE_CURRENT_BINARY_DIR}/libopusenc-notices.txt" DESTINATION share/ailo/licenses)
+ailo_install_notice(FILES "${ailo_vox_source}/LICENSE" DESTINATION share/ailo/licenses RENAME vox.txt)
 if(ailo_capture_link)
-  install(FILES "${ailo_pipewire}/source/COPYING" DESTINATION share/ailo/licenses RENAME pipewire.txt COMPONENT ailo)
+  ailo_install_notice(FILES "${ailo_pipewire}/source/COPYING" DESTINATION share/ailo/licenses RENAME pipewire.txt)
 endif()
-install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/NOTICES" DESTINATION share/ailo/licenses COMPONENT ailo)
-install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/vendor/rfdetr/IMPORT.md" DESTINATION share/ailo/licenses RENAME rfdetr-import.md COMPONENT ailo)
-install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/vendor/rfdetr/origin.json" DESTINATION share/ailo/licenses RENAME rfdetr-origin.json COMPONENT ailo)
-install(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/llama/source/vendor/hash/xxhash/LICENSE" DESTINATION share/ailo/licenses RENAME xxhash.txt COMPONENT ailo)
-install(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/llama/source/vendor/hash/sha256/LICENSE" DESTINATION share/ailo/licenses RENAME sha256.txt COMPONENT ailo)
+ailo_install_notice(FILES "${CMAKE_CURRENT_SOURCE_DIR}/NOTICES" DESTINATION share/ailo/licenses)
+ailo_install_notice(FILES "${CMAKE_CURRENT_SOURCE_DIR}/vendor/rfdetr/IMPORT.md" DESTINATION share/ailo/licenses RENAME rfdetr-import.md)
+ailo_install_notice(FILES "${CMAKE_CURRENT_SOURCE_DIR}/vendor/rfdetr/origin.json" DESTINATION share/ailo/licenses RENAME rfdetr-origin.json)
+ailo_install_notice(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/llama/source/vendor/hash/xxhash/LICENSE" DESTINATION share/ailo/licenses RENAME xxhash.txt)
+ailo_install_notice(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/llama/source/vendor/hash/sha256/LICENSE" DESTINATION share/ailo/licenses RENAME sha256.txt)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/vendor/licenses/sources.json" license_sources)
 string(JSON count LENGTH "${license_sources}")
 math(EXPR last "${count} - 1")
@@ -140,7 +146,14 @@ foreach(index RANGE 0 ${last})
     message(FATAL_ERROR "SDK license snapshot differs from its recorded source: ${name}")
   endif()
 endforeach()
-install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/vendor/licenses/" DESTINATION share/ailo/licenses COMPONENT ailo FILES_MATCHING PATTERN "*.txt" PATTERN "gcc-COPYING*" PATTERN "sources.json")
+set(license_components ailo)
+if(AILO_BUILD_SERVER)
+  list(APPEND license_components ailo-server)
+endif()
+foreach(component IN LISTS license_components)
+  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/vendor/licenses/" DESTINATION share/ailo/licenses COMPONENT ${component}
+    FILES_MATCHING PATTERN "*.txt" PATTERN "gcc-COPYING*" PATTERN "sources.json")
+endforeach()
 
 configure_package_config_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ailoConfig.cmake.in"
   "${CMAKE_CURRENT_BINARY_DIR}/install/ailoConfig.cmake" INSTALL_DESTINATION lib/cmake/ailo)

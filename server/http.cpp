@@ -1,0 +1,400 @@
+/* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
+#include "server.hpp"
+
+#include "ailo/handler.h"
+#include <openssl/sha.h>
+
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+namespace ailo::server {
+namespace {
+constexpr unsigned api_body_limit = 8U * 1024 * 1024;
+constexpr unsigned speech_body_limit = 64U * 1024;
+constexpr unsigned target_limit = 16384;
+
+const ailo_tts_model *resolve_voice(void *user, const char *model,
+                                    const char *voice) {
+  const auto &app = *static_cast<const runtime *>(user);
+  const char *speaker = app.options.speaker ? app.options.speaker : "af_heart";
+  return (!std::strcmp(model, "kokoro") || !std::strcmp(model, "tts-1")) &&
+                 (!std::strcmp(voice, speaker) || !std::strcmp(voice, "alloy"))
+             ? app.voice.get()
+             : nullptr;
+}
+
+std::string copy(knurl_bytes bytes) {
+  return bytes.length
+             ? std::string(static_cast<const char *>(bytes.data), bytes.length)
+             : std::string();
+}
+
+std::string header(const knurl_request *request, const char *name) {
+  knurl_bytes bytes{};
+  knurl_request_header_first(request, name, &bytes, nullptr);
+  return copy(bytes);
+}
+
+std::string tenant(const knurl_auth_identity &identity,
+                   const settings &options) {
+  std::string input =
+      identity.method == KNURL_AUTH_BEARER ? "bearer" : "oauth2";
+  input.push_back('\0');
+  if (options.issuer)
+    input.append(options.issuer);
+  input.push_back('\0');
+  input.append(identity.subject);
+  unsigned char digest[SHA256_DIGEST_LENGTH];
+  if (!SHA256(reinterpret_cast<const unsigned char *>(input.data()),
+              input.size(), digest))
+    return {};
+  const char hex[] = "0123456789abcdef";
+  std::string name;
+  for (const auto byte : digest) {
+    name += hex[byte >> 4];
+    name += hex[byte & 15];
+  }
+  return name;
+}
+
+knurl_status unavailable(knurl_response *response, int code,
+                         knurl_error *error) {
+  const char *message =
+      code == 503 ? "{\"error\":{\"message\":\"Inference workers are "
+                    "busy.\",\"type\":\"server_error\"}}"
+                  : "{\"error\":{\"message\":\"The server could not complete "
+                    "the request.\",\"type\":\"server_error\"}}";
+  return knurl_response_bytes(response, code, "application/json",
+                              {message, std::strlen(message)}, error);
+}
+
+struct job {
+  explicit job(runtime &app) : app(app) {}
+  runtime &app;
+  // Only the owner loop reads, clears or releases these handles.
+  knurl_response *response = nullptr;
+  knurl_task *admitted = nullptr;
+  knurl_task *native = nullptr; // Used exclusively by the work callback.
+  std::string method, target, type, encoding, identity, body;
+  bool tts = false;
+  std::mutex mutex;
+  std::condition_variable changed;
+  unsigned capacity = 0;
+  bool disconnected = false;
+  ailo_client *client = nullptr; // Published under mutex for cancellation.
+
+  void notify(bool closed) {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      ++capacity;
+      if (closed) {
+        disconnected = true;
+        if (client)
+          ailo_client_cancel(client);
+      }
+    }
+    changed.notify_all();
+  }
+
+  template <class Action> knurl_status call(Action action) {
+    // knurl_task_call keeps this stack record alive until the loop has
+    // consumed it. No borrowed request handle reaches the worker.
+    struct operation {
+      job &self;
+      Action &run;
+    } op{*this, action};
+    return knurl_task_call(
+        native,
+        [](void *opaque, knurl_error *error) -> knurl_status {
+          auto &op = *static_cast<operation *>(opaque);
+          return op.self.response ? op.run(op.self.response, error)
+                                  : KNURL_CANCELLED;
+        },
+        &op, nullptr);
+  }
+
+  template <class Action> knurl_status wait_for_output(Action action) {
+    for (;;) {
+      unsigned observed;
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (disconnected || knurl_task_cancelled(native))
+          return KNURL_CANCELLED;
+        observed = capacity;
+      }
+      const auto status = call(action);
+      if (status != KNURL_AGAIN)
+        return status;
+      std::unique_lock<std::mutex> lock(mutex);
+      while (!disconnected && observed == capacity &&
+             !knurl_task_cancelled(native))
+        changed.wait_for(lock, std::chrono::seconds(1));
+    }
+  }
+
+  static int accepted(knurl_status status) {
+    return status == KNURL_OK ? 1 : status == KNURL_CANCELLED ? 0 : -1;
+  }
+  static int begin(void *opaque, const ailo_http_response *head) {
+    auto &self = *static_cast<job *>(opaque);
+    return accepted(
+        self.call([&](knurl_response *response, knurl_error *error) {
+          auto status = knurl_response_status(response, head->status, error);
+          const struct {
+            const char *name;
+            const char *value;
+          } fields[] = {
+              {"Content-Type", head->content_type},
+              {"Allow", head->allow},
+              {"Cache-Control", head->cache_control},
+              {"X-Request-ID", head->request_id},
+              {"Retry-After", head->retry_after},
+          };
+          for (const auto &field : fields)
+            if (status == KNURL_OK && field.value)
+              status = knurl_response_header_set(response, field.name,
+                                                 field.value, error);
+          return status == KNURL_OK ? knurl_response_begin(response, error)
+                                    : status;
+        }));
+  }
+
+  static int write(void *opaque, const void *data, size_t size) {
+    auto &self = *static_cast<job *>(opaque);
+    const auto *bytes = static_cast<const char *>(data);
+    while (size) {
+      size_t consumed = 0;
+      const auto status = self.wait_for_output([&](knurl_response *response,
+                                                   knurl_error *error) {
+        return knurl_response_write(response, bytes, size, &consumed, error);
+      });
+      if (status != KNURL_OK)
+        return accepted(status);
+      if (!consumed || consumed > size)
+        return -1;
+      bytes += consumed;
+      size -= consumed;
+    }
+    return 1;
+  }
+
+  static int finish(void *opaque) {
+    return accepted(static_cast<job *>(opaque)->wait_for_output(
+        [](knurl_response *response, knurl_error *error) {
+          return knurl_response_end(response, nullptr, 0, error);
+        }));
+  }
+
+  static void abort(void *opaque) {
+    static_cast<job *>(opaque)->call(
+        [](knurl_response *response, knurl_error *error) {
+          return knurl_response_abort(response, KNURL_IO, error);
+        });
+  }
+
+  knurl_status run() {
+    ailo_error diagnostic{};
+    ailo_handler_info info{};
+    const ailo_http_request request{method.c_str(), target.c_str(),
+                                    type.c_str(),   encoding.c_str(),
+                                    body.data(),    body.size()};
+    const ailo_http_transport transport{this, begin, write, finish, abort};
+    ailo_status status;
+    if (tts) {
+      status = app.open_speech(&diagnostic);
+      if (status == AILO_OK)
+        status = app.speech->handle(app.speech.get(), &request, &transport,
+                                    &info, &diagnostic);
+    } else {
+      ailo_openai_config config = ailo_openai_default_config();
+      config.namespace_id = identity.c_str();
+      config.state_directory = app.options.state_dir;
+      config.encryption_key_file = app.options.store_key;
+      ailo_client_config model{};
+      model.source.local_path = app.options.model;
+      model.source.offline = app.options.offline;
+      model.model_id = app.options.model_id;
+      model.backend = AILO_BACKEND_CPU;
+      model.lazy = 1;
+      model.openai = &config;
+      ailo_client *raw = nullptr;
+      status = ailo_client_new(&model, &raw, &diagnostic);
+      const std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> owner(
+          raw, ailo_client_destroy);
+      if (status == AILO_OK) {
+        const ailo_handler_config limits{raw, api_body_limit, target_limit};
+        ailo_handler *handler = nullptr;
+        status = ailo_handler_new(&limits, &handler, &diagnostic);
+        const std::unique_ptr<ailo_handler, decltype(&ailo_handler_destroy)>
+            receiver(handler, ailo_handler_destroy);
+        if (status == AILO_OK) {
+          {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (disconnected)
+              return KNURL_CANCELLED;
+            client = raw;
+          }
+          status = handler->handle(handler, &request, &transport, &info,
+                                   &diagnostic);
+          std::lock_guard<std::mutex> lock(mutex);
+          client = nullptr;
+        }
+      }
+    }
+    if (status == AILO_CANCELLED)
+      return KNURL_CANCELLED;
+    if (info.started)
+      return KNURL_OK; // The SDK finished the exchange or already aborted it.
+    return KNURL_IO;
+  }
+};
+
+knurl_status run(knurl_task *task, void *opaque, knurl_error *) {
+  auto &self = *static_cast<job *>(opaque);
+  self.native = task;
+  try {
+    return self.run();
+  } catch (const std::bad_alloc &) {
+    return KNURL_NOMEM;
+  } catch (...) {
+    return KNURL_IO;
+  }
+}
+
+void retire(knurl_task *, knurl_status status, const knurl_error *,
+            void *opaque) {
+  auto *self = static_cast<job *>(opaque);
+  self->admitted = nullptr;
+  if (!self->response) {
+    delete self;
+    return;
+  }
+  if (status != KNURL_OK) {
+    if (knurl_response_is_committed(self->response) ||
+        status == KNURL_CANCELLED)
+      knurl_response_abort(self->response, status, nullptr);
+    else if (unavailable(self->response, 500, nullptr) != KNURL_OK)
+      knurl_response_abort(self->response, status, nullptr);
+  }
+}
+
+knurl_status body(knurl_request *, const void *bytes, size_t size,
+                  size_t *consumed, void *opaque, knurl_error *) {
+  auto &self = *static_cast<job *>(opaque);
+  try {
+    self.body.append(static_cast<const char *>(bytes), size);
+    *consumed = size;
+    return KNURL_OK;
+  } catch (const std::bad_alloc &) {
+    return KNURL_NOMEM;
+  }
+}
+
+knurl_status complete(knurl_request *, void *opaque, knurl_error *error) {
+  auto &self = *static_cast<job *>(opaque);
+  knurl_task_config config;
+  knurl_task_config_init(&config);
+  config.work = run;
+  config.retired = retire;
+  config.userdata = &self;
+  config.timeout_disabled = 1;
+  const auto status =
+      knurl_task_pool_submit(self.app.pool, &config, &self.admitted, error);
+  return status == KNURL_AGAIN ? unavailable(self.response, 503, error)
+                               : status;
+}
+
+void writable(knurl_request *, void *opaque) {
+  static_cast<job *>(opaque)->notify(false);
+}
+
+void close(knurl_request *, const knurl_request_outcome *, void *opaque) {
+  auto *self = static_cast<job *>(opaque);
+  self->response = nullptr;
+  self->notify(true);
+  if (self->admitted)
+    knurl_task_cancel(self->admitted, nullptr);
+  else
+    delete self;
+}
+
+knurl_status headers(knurl_request *request, knurl_request_plan *plan,
+                     void *opaque, knurl_error *error) {
+  auto &app = *static_cast<runtime *>(opaque);
+  const auto *identity = knurl_request_auth(request);
+  const auto expected =
+      app.options.issuer ? KNURL_AUTH_MACHINE : KNURL_AUTH_BEARER;
+  if (!identity || identity->method != expected || !identity->subject[0])
+    return KNURL_STATE;
+  if (knurl_request_target(request).length > target_limit) {
+    plan->disposition = KNURL_REQUEST_REPLY;
+    const char message[] = "Request target is too long";
+    return knurl_response_bytes(knurl_request_response(request), 414,
+                                "text/plain", {message, sizeof(message) - 1},
+                                error);
+  }
+  try {
+    auto state = std::make_unique<job>(app);
+    state->response = knurl_request_response(request);
+    state->method = copy(knurl_request_method_token(request));
+    state->target = copy(knurl_request_target(request));
+    state->type = header(request, "Content-Type");
+    state->encoding = header(request, "Content-Encoding");
+    state->identity = tenant(*identity, app.options);
+    if (state->identity.empty())
+      return KNURL_IO;
+    state->tts = copy(knurl_request_path(request)) == AILO_TTS_HTTP_PATH;
+    knurl_body_policy_init_stream(&plan->body);
+    plan->body.max_bytes.low = state->tts ? speech_body_limit : api_body_limit;
+    plan->on_body = body;
+    plan->on_body_end = complete;
+    plan->on_writable = writable;
+    plan->on_close = close;
+    plan->userdata = state.release();
+    return KNURL_OK;
+  } catch (const std::bad_alloc &) {
+    return KNURL_NOMEM;
+  }
+}
+} // namespace
+
+ailo_status runtime::open_speech(ailo_error *error) {
+  std::lock_guard<std::mutex> lock(tts_mutex);
+  if (speech)
+    return AILO_OK;
+  if (!voice) {
+    ailo_tts_model_config config{};
+    config.source.local_path = options.tts_model;
+    config.source.offline = options.offline;
+    config.speaker = options.speaker;
+    ailo_tts_model *raw = nullptr;
+    const auto status = ailo_tts_model_open(&config, &raw, error);
+    if (status != AILO_OK)
+      return status;
+    voice.reset(raw);
+  }
+  const ailo_tts_http_config config{resolve_voice, this};
+  ailo_tts_http_handler *raw = nullptr;
+  const auto status = ailo_tts_http_handler_new(&config, &raw, error);
+  if (status == AILO_OK)
+    speech.reset(raw);
+  return status;
+}
+
+knurl_status register_http(knurl_router *router, knurl_auth *auth, runtime &app,
+                           knurl_error *error) {
+  knurl_route_config config;
+  knurl_route_config_init(&config);
+  config.path = "^/v1(/.*)?$";
+  config.path_kind = KNURL_PATH_REGEX;
+  config.methods = KNURL_HTTP_METHODS_ALL;
+  config.on_headers = headers;
+  config.userdata = &app;
+  knurl_route *route = nullptr;
+  const auto status = knurl_router_route(router, &config, &route, error);
+  return status == KNURL_OK ? knurl_route_set_auth(route, auth, error) : status;
+}
+} // namespace ailo::server
