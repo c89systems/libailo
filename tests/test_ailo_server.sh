@@ -6,10 +6,21 @@ work=$(mktemp -d "$2/ailo-server.XXXXXXXX")
 readelf=$3
 model=$4
 tts_model=${5:-}
+audio_fixture=${6:-}
+asr_model=${7:-}
+asr_vad=${8:-}
+asr_diarization=${9:-}
+asr_punctuation=${10:-}
+asr_pcm=${11:-}
 server=
 reader=
+listener=
 cleanup() {
   local status=$?
+  if [[ -n "$listener" ]]; then
+    kill -TERM "$listener" 2>/dev/null || :
+    wait "$listener" || :
+  fi
   if [[ -n "$reader" ]]; then
     kill -TERM "$reader" 2>/dev/null || :
     wait "$reader" || :
@@ -20,6 +31,7 @@ cleanup() {
   fi
   if ((status != 0)); then
     tail -45 "$work/server.log" >&2 || :
+    if [[ -f "$work/listen.log" ]]; then cat "$work/listen.log" >&2; fi
     if [[ -s "$work/body" ]]; then head -c 1024 "$work/body" >&2; fi
   fi
   rm -rf -- "$work"
@@ -40,6 +52,13 @@ bob=$("$binary" key issue "$store" bob)
 [[ "$alice" && "$bob" && "$alice" != "$bob" ]]
 opts=()
 if [[ -n "$tts_model" ]]; then opts+=(--tts-model "$tts_model"); fi
+if [[ -n "$audio_fixture" && -n "$asr_model" && -n "$asr_vad" &&
+      -n "$asr_diarization" && -n "$asr_punctuation" && -n "$asr_pcm" ]]; then
+  opts+=(--asr-model "$asr_model" --asr-vad-model "$asr_vad"
+    --asr-diarization-model "$asr_diarization" --asr-punctuation "$asr_punctuation")
+else
+  asr_pcm=
+fi
 "$binary" serve --port 0 --tls-cert "$work/cert.pem" --tls-key "$work/key.pem" \
   --auth-store "$store" --state-dir "$work/state" --store-key "$work/pouch.key" \
   --model "$model" --offline "${opts[@]}" >"$work/port" 2>"$work/server.log" &
@@ -53,14 +72,14 @@ read -r name listening on port_label port <"$work/port"
 [[ "$name $listening $on $port_label" == 'ailo listening on port' &&
   "$port" =~ ^[0-9]+$ ]]
 
+curl_options=(--noproxy '*' --cacert "$work/ca.pem" --max-time 30 --no-buffer
+  --resolve "localhost:$port:127.0.0.1" --silent --show-error)
 request() {
   local expected=$1 token=$2 path=$3 status
   shift 3
   local output="$work/body"
   if [[ "$path" == /v1/audio/speech ]]; then output="$work/speech.pcm"; fi
-  local options=(--noproxy '*' --cacert "$work/ca.pem" --max-time 30 --no-buffer
-    --resolve "localhost:$port:127.0.0.1" --silent --show-error
-    --output "$output" --write-out '%{http_code}')
+  local options=("${curl_options[@]}" --output "$output" --write-out '%{http_code}')
   if [[ -n "$token" ]]; then
     status=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
       curl "${options[@]}" --config - "$@" "https://localhost:$port$path")
@@ -78,6 +97,14 @@ jq -e '.object == "list" and .data[0].id == "ailo"' "$work/body" >/dev/null
 request 200 "$bob" /v1/models
 request 404 "$alice" /v1/unknown
 request 405 "$alice" /v1/models --data ''
+upgrade=(--http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket'
+  -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==')
+for route in /v1/listen /v1/speak; do
+  request 401 '' "$route" "${upgrade[@]}"
+  request 401 invalid "$route" "${upgrade[@]}"
+  request 400 "$alice" "$route"
+  rg -q 'Invalid WebSocket handshake' "$work/body"
+done
 
 request 200 "$alice" /v1/conversations --json '{}'
 conversation=$(jq -er '.id' "$work/body")
@@ -93,8 +120,10 @@ if [[ -n "$tts_model" ]]; then
   sentence="The window is open. Please take a moment to listen carefully."
   tts_request=$(jq -nc --arg s "$sentence $sentence $sentence $sentence" \
     '{model:"kokoro", voice:"alloy", input:$s, response_format:"pcm"}')
-  request 200 "$next_alice" /v1/audio/speech --json "$tts_request" \
-    --limit-rate 48k &
+  printf 'header = "Authorization: Bearer %s"\n' "$next_alice" >"$work/voice.curl"
+  curl "${curl_options[@]}" --config "$work/voice.curl" --limit-rate 48k \
+    --json "$tts_request" --output "$work/speech.pcm" --write-out '%{http_code}' \
+    "https://localhost:$port/v1/audio/speech" >"$work/voice.status" &
   reader=$!
   for ((attempt=0; attempt<400; ++attempt)); do
     [[ ! -s "$work/speech.pcm" ]] || break
@@ -104,20 +133,50 @@ if [[ -n "$tts_model" ]]; then
   [[ -s "$work/speech.pcm" ]]
 fi
 
-request 200 "$bob" /v1/chat/completions --json \
+chatter=$bob
+if [[ -n "$asr_pcm" ]]; then
+  printf '%s\n' "$bob" >"$work/listen.key"
+  "$audio_fixture" listen "wss://localhost:$port/v1/listen" "$work/ca.pem" \
+    "$asr_pcm" <"$work/listen.key" >"$work/listen.log" 2>&1 &
+  listener=$!
+  for ((attempt=0; attempt<500; ++attempt)); do
+    if rg -q '^live transcript$' "$work/listen.log"; then break; fi
+    kill -0 "$listener" || break
+    sleep 0.05
+  done
+  rg -q '^live transcript$' "$work/listen.log"
+  chatter=$("$binary" key issue "$store" carol)
+fi
+request 200 "$chatter" /v1/chat/completions --json \
   '{"model":"ailo","messages":[{"role":"user","content":"Hello"}],"stream":true,"max_tokens":8,"temperature":0}'
 rg -q '^data: \[DONE\]' "$work/body"
 rg -q '"object":"chat\.completion\.chunk"' "$work/body"
 if [[ -n "$reader" ]]; then
   kill -0 "$reader"
+fi
+if [[ -n "$listener" ]]; then
+  kill -0 "$listener"
+fi
+if [[ -n "$tts_model" && -n "$audio_fixture" ]]; then
+  "$audio_fixture" speak "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$next_alice"
+  "$audio_fixture" invalid "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$next_alice"
+  "$audio_fixture" drop "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$next_alice"
+fi
+if [[ -n "$listener" ]]; then
+  wait "$listener"
+  listener=
+fi
+if [[ -n "$reader" ]]; then
   wait "$reader"
   reader=
+  [[ $(<"$work/voice.status") == 200 ]]
   size=$(wc -c <"$work/speech.pcm")
   [[ "$size" -gt 48000 && $((size % 2)) == 0 ]]
 fi
 
 "$binary" key revoke "$store" alice
 request 401 "$next_alice" /v1/models
+request 401 "$next_alice" /v1/speak "${upgrade[@]}"
 request 200 "$bob" /v1/models
 kill -TERM "$server"
 wait "$server"

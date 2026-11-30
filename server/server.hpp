@@ -9,6 +9,7 @@
 
 namespace ailo::server {
 inline constexpr const char *auth_policy = "ailo";
+inline constexpr unsigned audio_sessions = 6;
 
 struct settings {
   const char *bind = "127.0.0.1";
@@ -25,16 +26,25 @@ struct settings {
   const char *model_id = "ailo";
   const char *tts_model = nullptr;
   const char *speaker = nullptr;
+  const char *asr_model = nullptr;
+  const char *asr_language = nullptr;
+  const char *asr_vad = nullptr;
+  const char *asr_diarization = nullptr;
+  const char *asr_punctuation = nullptr;
   const char *state_dir = nullptr;
   const char *store_key = nullptr;
   unsigned short port = 8443;
   bool offline = false;
+  bool diarize = false;
 };
 
 struct runtime {
   explicit runtime(const settings &options) : options(options) {}
   const settings options;
   knurl_task_pool *pool = nullptr; // Owner loop only, owned by libknurl.
+  // An idle live stream holds a worker. Reserve HTTP capacity independently.
+  knurl_task_pool *audio_pool = nullptr;
+  unsigned active_audio = 0;
   std::mutex tts_mutex;
   std::unique_ptr<ailo_tts_model, decltype(&ailo_tts_model_close)> voice{
       nullptr, ailo_tts_model_close};
@@ -46,5 +56,7 @@ struct runtime {
 
 knurl_status register_http(knurl_router *, knurl_auth *, runtime &,
                            knurl_error *);
+knurl_status register_audio(knurl_router *, knurl_auth *, runtime &,
+                            knurl_error *);
 } // namespace ailo::server
 #endif

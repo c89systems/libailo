@@ -1,4 +1,5 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
+#include "ailo/audio_ws.h"
 #include "ailo/version.h"
 #include "server.hpp"
 
@@ -21,6 +22,9 @@ void usage(FILE *output) {
       "  --oauth-issuer HTTPS_URL --oauth-audience AUDIENCE\n"
       "  --oauth-jwks-uri HTTPS_URL --oauth-ca-file FILE --oauth-scope SCOPE\n"
       "  --model GGUF --model-id NAME --tts-model TMOD --tts-voice SPEAKER\n"
+      "  --asr-model GGUF --asr-language LANGUAGE --asr-vad-model GGUF\n"
+      "  --asr-diarization [--asr-diarization-model GGUF]\n"
+      "  --asr-punctuation DIRECTORY (punctuation.mnn and vocab.gguf)\n"
       "  --state-dir ABSOLUTE_DIRECTORY --store-key ABSOLUTE_FILE --offline\n",
       output);
 }
@@ -45,6 +49,11 @@ bool parse(int argc, char **argv, settings &options) {
       {"--model-id", &settings::model_id},
       {"--tts-model", &settings::tts_model},
       {"--tts-voice", &settings::speaker},
+      {"--asr-model", &settings::asr_model},
+      {"--asr-language", &settings::asr_language},
+      {"--asr-vad-model", &settings::asr_vad},
+      {"--asr-diarization-model", &settings::asr_diarization},
+      {"--asr-punctuation", &settings::asr_punctuation},
       {"--state-dir", &settings::state_dir},
       {"--store-key", &settings::store_key},
   };
@@ -52,6 +61,10 @@ bool parse(int argc, char **argv, settings &options) {
     const std::string_view flag(argv[i]);
     if (flag == "--offline") {
       options.offline = true;
+      continue;
+    }
+    if (flag == "--asr-diarization") {
+      options.diarize = true;
       continue;
     }
     if (++i == argc || !*argv[i] ||
@@ -104,8 +117,13 @@ knurl_status start_worker(knurl_server *server, const knurl_process_context *,
   knurl_task_pool_config_init(&config);
   config.threads = 6;
   config.max_tasks = 16;
-  return knurl_task_pool_new(server, &config,
-                             &static_cast<runtime *>(opaque)->pool, error);
+  auto &app = *static_cast<runtime *>(opaque);
+  const auto status = knurl_task_pool_new(server, &config, &app.pool, error);
+  if (status != KNURL_OK)
+    return status;
+  config.threads = audio_sessions;
+  config.max_tasks = audio_sessions;
+  return knurl_task_pool_new(server, &config, &app.audio_pool, error);
 }
 
 knurl_status serve(const settings &options, knurl_error *error) {
@@ -163,6 +181,7 @@ knurl_status serve(const settings &options, knurl_error *error) {
   config.workers.count = 1;
   config.workers.affinity_disabled = 1;
   config.http.backend_quiet = 1;
+  config.limits.websocket_max_frame_bytes = AILO_AUDIO_WS_MAX_EVENT_BYTES;
   config.signals.mode = KNURL_SIGNALS_LIBRARY;
   config.callbacks.on_parent_ready = ready;
   config.callbacks.on_worker_start = start_worker;
@@ -170,6 +189,9 @@ knurl_status serve(const settings &options, knurl_error *error) {
 
   knurl_server *server = nullptr;
   status = knurl_server_new(&config, &server, error);
+  if (status == KNURL_OK)
+    status =
+        register_audio(knurl_server_router(server), auth.get(), app, error);
   if (status == KNURL_OK)
     status = register_http(knurl_server_router(server), auth.get(), app, error);
   if (status == KNURL_OK) {

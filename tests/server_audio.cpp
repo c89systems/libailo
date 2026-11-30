@@ -1,0 +1,319 @@
+/* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
+#include "ailo/audio_ws.h"
+
+#include <curl/curl.h>
+#include <opus.h>
+#include <poll.h>
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+
+namespace {
+using namespace std::chrono_literals;
+using clock_type = std::chrono::steady_clock;
+
+#define CHECK(condition)                                                       \
+  do {                                                                         \
+    if (!(condition))                                                          \
+      throw std::runtime_error(std::to_string(__LINE__) + ": " #condition);    \
+  } while (0)
+
+void check_curl(CURLcode code) {
+  if (code != CURLE_OK)
+    throw std::runtime_error(curl_easy_strerror(code));
+}
+
+struct frame {
+  unsigned flags = 0;
+  std::string bytes;
+};
+
+struct websocket {
+  std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers{
+      nullptr, curl_slist_free_all};
+  std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl{curl_easy_init(),
+                                                           curl_easy_cleanup};
+  curl_socket_t fd = CURL_SOCKET_BAD;
+  frame partial;
+
+  websocket(const char *url, const char *ca, const std::string &token) {
+    CHECK(curl);
+    headers.reset(
+        curl_slist_append(nullptr, ("Authorization: Bearer " + token).c_str()));
+    CHECK(headers);
+    check_curl(curl_easy_setopt(curl.get(), CURLOPT_URL, url));
+    check_curl(curl_easy_setopt(curl.get(), CURLOPT_CAINFO, ca));
+    check_curl(curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, headers.get()));
+    check_curl(curl_easy_setopt(curl.get(), CURLOPT_NOPROXY, "*"));
+    check_curl(curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, 8000L));
+    check_curl(curl_easy_setopt(curl.get(), CURLOPT_CONNECT_ONLY, 2L));
+    check_curl(curl_easy_perform(curl.get()));
+    check_curl(curl_easy_getinfo(curl.get(), CURLINFO_ACTIVESOCKET, &fd));
+    CHECK(fd != CURL_SOCKET_BAD);
+  }
+
+  bool ready(short events, clock_type::time_point deadline) const {
+    for (;;) {
+      const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
+          deadline - clock_type::now());
+      if (remaining <= 0ms)
+        return false;
+      pollfd poller{fd, events, 0};
+      const auto n = poll(&poller, 1, static_cast<int>(remaining.count()));
+      if (n >= 0)
+        return n > 0;
+      CHECK(errno == EINTR);
+    }
+  }
+
+  void send(std::string_view bytes, unsigned flags) {
+    const auto deadline = clock_type::now() + 10s;
+    do {
+      size_t sent = 0;
+      const auto code =
+          curl_ws_send(curl.get(), bytes.data(), bytes.size(), &sent, 0, flags);
+      CHECK(sent <= bytes.size());
+      bytes.remove_prefix(sent);
+      if (code == CURLE_AGAIN) {
+        CHECK(ready(POLLOUT, deadline));
+      } else {
+        check_curl(code);
+        if (bytes.empty())
+          return;
+      }
+    } while (clock_type::now() < deadline);
+    throw std::runtime_error("WebSocket send timed out");
+  }
+
+  void text(std::string_view bytes) { send(bytes, CURLWS_TEXT); }
+
+  std::optional<frame> receive(clock_type::time_point deadline) {
+    std::array<char, 1024> bytes;
+    for (;;) {
+      size_t size = 0;
+      const curl_ws_frame *meta = nullptr;
+      const auto code =
+          curl_ws_recv(curl.get(), bytes.data(), bytes.size(), &size, &meta);
+      if (code == CURLE_AGAIN) {
+        if (!ready(POLLIN, deadline))
+          return std::nullopt;
+        continue;
+      }
+      check_curl(code);
+      CHECK(meta &&
+            meta->offset == static_cast<curl_off_t>(partial.bytes.size()));
+      CHECK(!(meta->flags & CURLWS_CONT));
+      partial.flags = static_cast<unsigned>(meta->flags);
+      partial.bytes.append(bytes.data(), size);
+      CHECK(partial.bytes.size() <= AILO_AUDIO_WS_MAX_EVENT_BYTES);
+      if (!meta->bytesleft)
+        return std::exchange(partial, {});
+    }
+  }
+
+  frame receive() {
+    auto incoming = receive(clock_type::now() + 25s);
+    CHECK(incoming);
+    return std::move(*incoming);
+  }
+
+  void close(const frame &incoming, unsigned code) {
+    CHECK((incoming.flags & CURLWS_CLOSE) && incoming.bytes.size() >= 2 &&
+          unsigned(static_cast<unsigned char>(incoming.bytes[0])) * 256 +
+                  static_cast<unsigned char>(incoming.bytes[1]) ==
+              code);
+    send(incoming.bytes, CURLWS_CLOSE);
+  }
+};
+
+bool has(const frame &message, std::string_view field) {
+  return (message.flags & CURLWS_TEXT) &&
+         message.bytes.find(field) != std::string::npos;
+}
+
+void speak(websocket &voice) {
+  auto message = voice.receive();
+  CHECK(has(message, R"("type":"Metadata")") &&
+        has(message, R"("sample_rate":24000)") &&
+        has(message, R"("encoding":"linear16")"));
+  voice.send(R"({"type":"Speak","te)", CURLWS_TEXT | CURLWS_CONT);
+  voice.text(
+      R"(xt":"The window is open. Please take a moment to listen carefully. "})");
+  message = voice.receive();
+  CHECK((message.flags & CURLWS_BINARY) && !message.bytes.empty() &&
+        message.bytes.size() % 2 == 0);
+  for (unsigned i = 0; i < 80; ++i)
+    voice.text(R"({"type":"Speak","text":""})");
+  voice.text(R"({"type":"Cl\u0065ar"})");
+  do {
+    message = voice.receive();
+    CHECK((message.flags & CURLWS_BINARY) ||
+          has(message, R"("type":"Cleared")"));
+  } while (message.flags & CURLWS_BINARY);
+  CHECK(has(message, R"("sequence_id":0)"));
+  voice.text(R"({"type":"Flush"})");
+  CHECK(has(voice.receive(), R"("type":"Flushed","sequence_id":1)"));
+
+  voice.text(R"({"type":"Speak","text":"Ready again"})");
+  voice.text(R"({"type":"Flush"})");
+  size_t pcm_bytes = 0;
+  bool nonzero = false;
+  for (;;) {
+    message = voice.receive();
+    if (!(message.flags & CURLWS_BINARY))
+      break;
+    CHECK(message.bytes.size() % 2 == 0);
+    pcm_bytes += message.bytes.size();
+    nonzero = nonzero || std::any_of(message.bytes.begin(), message.bytes.end(),
+                                     [](char value) { return value != 0; });
+  }
+  CHECK(nonzero && pcm_bytes > 1024 &&
+        has(message, R"("type":"Flushed","sequence_id":2)"));
+  voice.text(R"({"type":"Close"})");
+  voice.close(voice.receive(), 1000);
+}
+
+void listen(websocket &speech, const char *path) {
+  auto metadata = speech.receive();
+  CHECK(has(metadata, R"("type":"Metadata")") &&
+        has(metadata, R"("encoding":"opus")") &&
+        has(metadata, R"("sample_rate":16000)"));
+  speech.text(R"({"type":"KeepAlive"})");
+  const std::unique_ptr<FILE, decltype(&fclose)> audio(std::fopen(path, "rb"),
+                                                       fclose);
+  CHECK(audio);
+  int result;
+  const std::unique_ptr<OpusEncoder, decltype(&opus_encoder_destroy)> encoder(
+      opus_encoder_create(AILO_SPEECH_SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP,
+                          &result),
+      opus_encoder_destroy);
+  CHECK(encoder && result == OPUS_OK);
+  CHECK(opus_encoder_ctl(encoder.get(), OPUS_SET_BITRATE(24000)) == OPUS_OK);
+  std::array<float, AILO_TRANSCRIPTION_FRAME_SAMPLES> samples;
+  std::array<unsigned char, AILO_TRANSCRIPTION_MAX_PACKET_BYTES> packet;
+  unsigned sent = 0, first = 0, turn = 1, speakers = 0, fragments = 0;
+  std::string transcript;
+  const auto event = [&](const frame &message) {
+    const std::string id = "\"turn_id\":" + std::to_string(turn) + ",";
+    CHECK(has(message, id) || has(message, id.substr(0, id.size() - 1) + "}"));
+    if (has(message, R"("type":"Transcript")")) {
+      CHECK(!has(message, R"("speaker":)"));
+      auto begin = message.bytes.find(R"("text":")");
+      CHECK(begin != std::string::npos);
+      begin += 8;
+      const auto end = message.bytes.find(R"(","turn_id":)", begin);
+      CHECK(end != std::string::npos && end > begin);
+      transcript.append(" ").append(message.bytes, begin, end - begin);
+      ++fragments;
+      if (!first) {
+        first = sent;
+        std::puts("live transcript");
+        std::fflush(stdout);
+      }
+    } else if (has(message, R"("type":"Diarization")")) {
+      CHECK(!has(message, R"("text":)") && has(message, R"("overlap":)"));
+      if (has(message, R"("speaker":1,)"))
+        speakers |= 1U;
+      if (has(message, R"("speaker":2,)"))
+        speakers |= 2U;
+    } else {
+      CHECK(has(message, R"("type":"TurnEnd")"));
+      ++turn;
+    }
+  };
+  size_t count;
+  while ((count = fread(samples.data(), sizeof(float), samples.size(),
+                        audio.get())) != 0) {
+    std::fill(samples.begin() + count, samples.end(), 0.0f);
+    const auto length =
+        opus_encode_float(encoder.get(), samples.data(), samples.size(),
+                          packet.data(), packet.size());
+    CHECK(length > 1);
+    const std::string_view encoded(
+        reinterpret_cast<const char *>(packet.data()),
+        static_cast<size_t>(length));
+    if (sent == 0) {
+      speech.send(encoded.substr(0, 1), CURLWS_BINARY | CURLWS_CONT);
+      speech.send(encoded.substr(1), CURLWS_BINARY);
+    } else {
+      speech.send(encoded, CURLWS_BINARY);
+    }
+    ++sent;
+    const auto deadline = clock_type::now() + 20ms;
+    while (auto message = speech.receive(deadline))
+      event(*message);
+  }
+  CHECK(!ferror(audio.get()));
+  CHECK(first && first < sent / 2 && fragments > 4);
+  speech.text(R"({"type":"CloseStream"})");
+  for (;;) {
+    auto message = speech.receive();
+    if (message.flags & CURLWS_CLOSE) {
+      speech.close(message, 1000);
+      break;
+    }
+    event(message);
+  }
+  std::transform(transcript.begin(), transcript.end(), transcript.begin(),
+                 [](unsigned char ch) { return std::tolower(ch); });
+  CHECK(speakers == 3 && turn > 2 &&
+        transcript.find('.') != std::string::npos &&
+        transcript.find("quilter") != std::string::npos &&
+        transcript.find("phoebe") != std::string::npos);
+}
+} // namespace
+
+int main(int argc, char **argv) {
+  try {
+    CHECK(argc == 4 || argc == 5);
+    check_curl(curl_global_init(CURL_GLOBAL_DEFAULT));
+    std::string token;
+    CHECK(std::getline(std::cin, token) && !token.empty());
+    const std::string_view mode(argv[1]);
+    if (mode == "drop") {
+      // Exceed the server's admission bound over time. Each peer drops
+      // without sending a close frame, including one active synthesis.
+      for (unsigned i = 0; i < 9; ++i) {
+        {
+          websocket wire(argv[2], argv[3], token);
+          CHECK(has(wire.receive(), R"("type":"Metadata")"));
+          if (i == 0) {
+            wire.text(
+                R"({"type":"Speak","text":"The window is open. Please take a moment to listen carefully. "})");
+            CHECK(wire.receive().flags & CURLWS_BINARY);
+          }
+        }
+        std::this_thread::sleep_for(75ms);
+      }
+    } else {
+      websocket wire(argv[2], argv[3], token);
+      if (mode == "speak") {
+        speak(wire);
+      } else if (mode == "invalid") {
+        CHECK(has(wire.receive(), R"("type":"Metadata")"));
+        wire.text("{");
+        wire.close(wire.receive(), 1007);
+      } else {
+        CHECK(mode == "listen" && argc == 5);
+        listen(wire, argv[4]);
+      }
+    }
+    curl_global_cleanup();
+    return 0;
+  } catch (const std::exception &error) {
+    std::fprintf(stderr, "server audio fixture: %s\n", error.what());
+    return 1;
+  }
+}

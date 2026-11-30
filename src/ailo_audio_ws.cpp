@@ -1,5 +1,6 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #include "ailo/audio_ws.h"
+#include "ailo_audio_ws_internal.hpp"
 #include "ailo_bounded_json_internal.hpp"
 #include "ailo_error_internal.h"
 #include "ailo_integer_bridge.hpp"
@@ -312,6 +313,18 @@ ailo_status open(const ailo_audio_ws_transport *transport, ailo_audio_ws **out,
   }
 }
 } // namespace
+
+bool ailo::audio_ws::interrupts(std::string_view bytes) noexcept {
+  try {
+    const auto parsed = command(bytes.data(), bytes.size());
+    if (parsed.fields.size() != 1)
+      return false;
+    const auto &type = field(parsed, "type");
+    return type == "Clear" || type == "Close";
+  } catch (...) {
+    return false;
+  }
+}
 
 AILO_PUBLIC ailo_status ailo_speak_ws_new(const ailo_speak_ws_config *config,
                                           const ailo_audio_ws_transport *wire,

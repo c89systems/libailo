@@ -17,7 +17,18 @@ client's conversation namespace.
 The HTTPS listener defaults to `localhost:8443`. Use a certificate valid for
 the configured TLS name and trusted by your clients. `/v1/models`,
 `/v1/chat/completions`, and the conversation routes use the configured LLM.
-Set `--tts-model` to a local Kokoro model to enable `/v1/audio/speech`.
+Set `--tts-model` to a local Kokoro model for `/v1/audio/speech` and
+`wss://HOST/v1/speak`. Speak accepts `Speak`, `Flush`, `Clear`, and `Close`
+JSON controls and sends mono 24 kHz signed 16-bit little-endian PCM.
+
+`wss://HOST/v1/listen` accepts one raw mono Opus packet per binary message
+with 20 ms of audio at a 16 kHz input rate. Wait for `Metadata`, then send
+audio and read events concurrently. Append `Transcript.text` within each
+`turn_id`. `Diarization` reports speaker and overlap separately, and
+`TurnEnd` marks the boundary. Send `CloseStream` to flush and close.
+Enable speakers with `--asr-diarization` and punctuation with
+`--asr-punctuation DIRECTORY`. Both WebSocket routes require the same
+Bearer authentication as HTTPS.
 
 Build and package locally with `scripts/package.sh --server --development
 --output-directory build/server-artifacts`. The archive records the SDK build

@@ -820,10 +820,19 @@ if(AILO_BUILD_TESTS AND NOT APPLE)
     add_test(NAME model-fixture COMMAND "${CMAKE_COMMAND}" "-DAILO_FIXTURE_WRITER=$<TARGET_FILE:ailo_model_fixture>" "-DAILO_FIXTURE_RUNNER=$<TARGET_PROPERTY:ailo_model_fixture,CROSSCOMPILING_EMULATOR>" "-DAILO_MODEL_FIXTURE=${AILO_MODEL_FIXTURE}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_model_fixture.cmake")
     set_tests_properties(model-fixture PROPERTIES TIMEOUT 30 LABELS "unit;local;contract" FIXTURES_SETUP model-gguf)
     if(AILO_BUILD_SERVER)
+      add_executable(ailo_server_audio_fixture tests/server_audio.cpp)
+      target_compile_features(ailo_server_audio_fixture PRIVATE cxx_std_17)
+      target_compile_options(ailo_server_audio_fixture PRIVATE -Wall -Wextra -Wpedantic -Werror)
+      target_include_directories(ailo_server_audio_fixture PRIVATE include)
+      target_link_libraries(ailo_server_audio_fixture PRIVATE CURL::libcurl opus)
+      target_link_options(ailo_server_audio_fixture PRIVATE -static)
       add_test(NAME ailo-server-http COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ailo_server.sh"
         $<TARGET_FILE:ailo_server> "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_READELF}"
-        "${AILO_MODEL_FIXTURE}" "${AILO_KOKORO_TEST_MODEL}")
-      set_tests_properties(ailo-server-http PROPERTIES TIMEOUT 75
+        "${AILO_MODEL_FIXTURE}" "${AILO_KOKORO_TEST_MODEL}"
+        $<TARGET_FILE:ailo_server_audio_fixture> "${AILO_SPEECH_TEST_EOU_MODEL}"
+        "${AILO_SPEECH_TEST_VAD}" "${AILO_SPEECH_TEST_DIARIZATION}"
+        "${AILO_SPEECH_TEST_PUNCTUATION}" "${AILO_SPEECH_TEST_TURNS_PCM}")
+      set_tests_properties(ailo-server-http PROPERTIES TIMEOUT 100
         LABELS "server;integration" RUN_SERIAL true FIXTURES_REQUIRED model-gguf)
     endif()
     foreach(kind static shared)

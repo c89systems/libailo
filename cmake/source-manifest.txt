@@ -17,6 +17,7 @@ cmake/AiloKnurlTests.cmake
 cmake/AiloServer.cmake
 server/main.cpp
 server/http.cpp
+server/audio.cpp
 server/server.hpp
 server/README.md
 cmake/server-dependencies.json
@@ -24,6 +25,7 @@ tests/knurl_bearer_fixture.c
 tests/test_knurl_bearer.sh
 tests/tls_fixture.sh
 tests/test_ailo_server.sh
+tests/server_audio.cpp
 docs/speech.md
 docs/tts.md
 examples/transcribe.c
@@ -44,6 +46,7 @@ src/ailo_tts_encode.cpp
 src/ailo_tts_encode_internal.hpp
 src/ailo_tts_http.cpp
 src/ailo_audio_ws.cpp
+src/ailo_audio_ws_internal.hpp
 src/ailo_tts_stream_internal.h
 src/ailo_http_exchange_internal.h
 src/ailo_tts_pcm_internal.h
