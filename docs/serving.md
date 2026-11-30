@@ -150,6 +150,10 @@ downloader. Text weights stay in `build/inference-models/`; media pairs reuse
 `build/media-model-cache/` and the verified speech sample in
 `build/media-fixtures/`. All are owned build caches.
 
+Native macOS diagnostics enable the separate speech-file tests with
+`AILO_TEST_DARWIN_TRAINED=1 make test PRESET=arm64-apple-darwin-release`.
+That opt-in can download two trained speech models and a recorded WAV.
+
 The default backend is CPU. `INFERENCE_BACKEND=vulkan` requires a Vulkan-enabled
 native preset and real hardware. Each native model-card observation must report
 the requested backend; Vulkan additionally requires every repeating layer and

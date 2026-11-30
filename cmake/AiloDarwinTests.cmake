@@ -49,7 +49,7 @@ if(AILO_BUILD_STATIC)
   set_tests_properties(model-download PROPERTIES TIMEOUT 120 FIXTURES_REQUIRED model-gguf)
 endif()
 
-if(NOT CMAKE_CROSSCOMPILING)
+if(NOT CMAKE_CROSSCOMPILING AND "$ENV{AILO_TEST_DARWIN_TRAINED}" STREQUAL "1")
   set(audio "${CMAKE_CURRENT_BINARY_DIR}/speech-files")
   add_test(NAME speech-file-fixtures COMMAND "${CMAKE_COMMAND}"
     "-DAILO_TEST_AUDIO_DIR=${audio}" "-DAILO_TEST_PYTHON=${Python3_EXECUTABLE}"
@@ -66,11 +66,12 @@ if(NOT CMAKE_CROSSCOMPILING)
     "${audio}/nemotron.gguf" "${audio}/jfk.f32" cpu)
   set_tests_properties(speech-file-parakeet speech-file-nemotron
     PROPERTIES TIMEOUT 180 LABELS "speech;trained" FIXTURES_REQUIRED speech-files)
-  if(AILO_INSTALL AND AILO_BUILD_STATIC AND AILO_BUILD_SHARED)
-    get_filename_component(preset "${CMAKE_CURRENT_BINARY_DIR}" NAME)
-    add_test(NAME install-tree COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_install_tree.sh" "${preset}")
-    set_tests_properties(install-tree PROPERTIES TIMEOUT 180 FIXTURES_REQUIRED model-gguf)
-  endif()
+endif()
+
+if(NOT CMAKE_CROSSCOMPILING AND AILO_INSTALL AND AILO_BUILD_STATIC AND AILO_BUILD_SHARED)
+  get_filename_component(preset "${CMAKE_CURRENT_BINARY_DIR}" NAME)
+  add_test(NAME install-tree COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_install_tree.sh" "${preset}")
+  set_tests_properties(install-tree PROPERTIES TIMEOUT 180 FIXTURES_REQUIRED model-gguf)
 endif()
 
 get_property(tests DIRECTORY PROPERTY TESTS)
