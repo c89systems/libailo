@@ -215,6 +215,9 @@ knurl_status serve(const settings &options, knurl_error *error) {
   config.workers.count = 1;
   config.workers.affinity_disabled = 1;
   config.http.backend_quiet = 1;
+  // Cold model preparation and non-streaming inference can run for longer
+  // than the generic HTTP deadline. Transport progress limits still apply.
+  config.timeouts.deferred_response.disabled = 1;
   // Receive a full TLS plaintext record in one HTTP body callback.
   config.io.chunk_bytes = 16 * 1024;
   config.limits.websocket_max_frame_bytes = AILO_AUDIO_WS_MAX_EVENT_BYTES;

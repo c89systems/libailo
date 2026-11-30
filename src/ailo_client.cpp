@@ -5,6 +5,7 @@
 #include "ailo_logging_internal.hpp"
 #include "ailo_media_internal.hpp"
 #include "ailo_model_defaults.hpp"
+#include "ailo_model_internal.hpp"
 #include "ailo_openai_internal.hpp"
 #include "ailo_serving_internal.hpp"
 #include "ailo_store_internal.hpp"
@@ -71,6 +72,43 @@ ailo_model_source default_client_source(const ailo_client_config &config) {
   if (matches_pin(projector, audio_projector_default))
     return with_default(config.source, audio_language_default);
   return config.source;
+}
+
+std::string resolve_local_path(const std::string &path) {
+  std::unique_ptr<char, decltype(&std::free)> resolved(
+      realpath(path.c_str(), nullptr), std::free);
+  if (!resolved)
+    throw failure(AILO_IO_FAILED, "Cannot resolve caller-owned local model");
+  return resolved.get();
+}
+
+std::vector<std::string> resolve_local_shards(const std::string &path) {
+  auto primary = resolve_local_path(path);
+  const std::unique_ptr<gguf_context, decltype(&gguf_free)> header(
+      gguf_init_from_file(primary.c_str(), {true, nullptr}), gguf_free);
+  if (!header)
+    throw failure(AILO_MODEL_FAILED, "Cannot read local GGUF metadata");
+  const auto key = gguf_find_key(header.get(), "split.count");
+  const auto count =
+      key >= 0 && gguf_get_kv_type(header.get(), key) == GGUF_TYPE_UINT16
+          ? gguf_get_val_u16(header.get(), key)
+          : 1;
+  std::vector<std::string> paths{std::move(primary)};
+  if (count > 1) {
+    // Resolve each caller-owned alias independently. Canonical shard names
+    // do not have to share the filename pattern used to select the input.
+    ailo_model_source local{};
+    local.local_path = path.c_str();
+    local.split_shards = 1;
+    try {
+      const auto files = model::make_plan(&local).files;
+      for (size_t i = 1; i < files.size(); ++i)
+        paths.push_back(resolve_local_path(files[i].path));
+    } catch (const model::failure &error) {
+      throw failure(error.status, error.what());
+    }
+  }
+  return paths;
 }
 } // namespace
 
@@ -307,6 +345,7 @@ void state::ensure_loaded() {
   selected.push_back(nullptr);
   if (shared_model && shared_model->weights) {
     path = shared_model->path;
+    local_shards = shared_model->local_shards;
     model = shared_model->weights;
     model_lock.unlock();
     initialize_context();
@@ -332,6 +371,8 @@ void state::ensure_loaded() {
                     "Acquisition progress callback raised an exception");
     if (status != AILO_OK)
       throw failure(status, error.message);
+    if (source.value.local_path && *source.value.local_path)
+      local_shards = resolve_local_shards(acquired);
     path = acquired;
   }
   for (;;) {
@@ -347,8 +388,16 @@ void state::ensure_loaded() {
         gpu.tensor_split.empty() ? nullptr : gpu.tensor_split.data();
     mp.progress_callback = load_progress;
     mp.progress_callback_user_data = this;
-    model = std::shared_ptr<llama_model>(
-        llama_model_load_from_file(path.c_str(), mp), llama_model_free);
+    llama_model *raw = nullptr;
+    if (local_shards.size() > 1) {
+      std::vector<const char *> paths;
+      for (const auto &shard : local_shards)
+        paths.push_back(shard.c_str());
+      raw = llama_model_load_from_splits(paths.data(), paths.size(), mp);
+    } else
+      raw = llama_model_load_from_file(
+          local_shards.empty() ? path.c_str() : local_shards[0].c_str(), mp);
+    model = std::shared_ptr<llama_model>(raw, llama_model_free);
     if (model && !is_cancelled()) {
       try {
         std::vector<ggml_backend_dev_t> assignments;
@@ -373,6 +422,7 @@ void state::ensure_loaded() {
     if (context) {
       if (shared_model) {
         shared_model->path = path;
+        shared_model->local_shards = local_shards;
         detail::backend_acquire();
         shared_model->weights = model;
       }

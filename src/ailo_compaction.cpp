@@ -238,6 +238,7 @@ std::string summarize(state &parent, const ailo_request &input,
   worker.compactor = parent.compactor;
   worker.model = parent.model;
   worker.path = parent.path;
+  worker.local_shards = parent.local_shards;
   worker.actual = parent.actual;
   worker.selected = parent.selected;
   worker.selected_info = parent.selected_info;

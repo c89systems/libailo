@@ -389,10 +389,15 @@ knurl_status headers(knurl_request *request, knurl_request_plan *plan,
       return knurl_response_bytes(response, 413, "text/plain",
                                   {message, sizeof(message) - 1}, error);
     }
-    // Reserve capacity before reading any body bytes. Unframed bodies are
-    // charged the route maximum. A disconnected worker keeps its reservation
-    // until it retires and its request storage can be freed.
-    const unsigned reservation = length_present ? length.low : body_limit;
+    // Knurl validates transfer framing before admitting request headers.
+    knurl_bytes transfer{};
+    knurl_request_header_first(request, "Transfer-Encoding", &transfer,
+                               nullptr);
+    // Chunked uploads reserve their route maximum. Keep the reservation until
+    // a disconnected worker retires and its request storage can be freed.
+    const unsigned reservation = length_present    ? length.low
+                                 : transfer.length ? body_limit
+                                                   : 0;
     if (app.active_http == http_requests ||
         reservation > aggregate_body_limit - app.reserved_body_bytes) {
       plan->disposition = KNURL_REQUEST_REPLY;

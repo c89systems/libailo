@@ -355,7 +355,7 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     rows.end_array();
     rows.finish();
   }
-  tx.commit();
+  tx.commit(self);
   info.stored = 1;
   wire_json out(api_sink(self, sink, user, info), owner.record_limit);
   if (action == AILO_CONVERSATION_DELETE) {

@@ -139,8 +139,10 @@ void parser_contract() {
               r.classes == std::vector<std::string>{"dog"},
           "JSON request fields");
   const std::string multipart =
-      "--ailo\r\nContent-Disposition: form-data; name=\"file\"; "
-      "filename=\"x.png\"\r\nContent-Type: "
+      "--ailo\r\nContent-Disposition: form-data; name=notes; filename=\"file\""
+      "\r\n\r\nIGNORED\r\n"
+      "--ailo\r\ncontent-disposition: form-data; filename=\"x;image.png\"; "
+      "NAME = file\r\nContent-Type: "
       "image/png\r\n\r\nPNG-BYTES\r\n--ailo--\r\n";
   const ailo_http_request upload{
       "POST",  "/dog/1",         "multipart/form-data; boundary=ailo",

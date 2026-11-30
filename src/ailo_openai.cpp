@@ -180,7 +180,10 @@ byte_sink record_transaction::section(ailo_record_section section) {
     bytes += size;
   };
 }
-void record_transaction::commit() {
+void record_transaction::commit(const state &self) {
+  if (self.is_cancelled())
+    throw failure(AILO_CANCELLED,
+                  "Cancelled before retained record publication");
   ailo_error error{};
   api_check(
       owner.repository.commit(owner.repository.user_data, transaction, &error),

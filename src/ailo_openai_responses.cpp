@@ -777,7 +777,7 @@ class response_writer {
         rows.end_array();
         rows.finish();
       }
-      record->commit();
+      record->commit(self);
       info.stored = store;
       record.reset();
     }

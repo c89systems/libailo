@@ -54,7 +54,7 @@ using curl_handle = std::unique_ptr<CURL, decltype(&curl_easy_cleanup)>;
 
 curl_handle expect_upload(const char *url, const char *ca,
                           const std::string &token, unsigned bytes,
-                          unsigned expected) {
+                          unsigned expected, bool chunked = false) {
   curl_handle curl(curl_easy_init(), curl_easy_cleanup);
   CHECK(curl);
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_URL, url));
@@ -69,11 +69,16 @@ curl_handle expect_upload(const char *url, const char *ca,
   check_curl(curl_easy_getinfo(curl.get(), CURLINFO_ACTIVESOCKET, &fd));
   CHECK(fd != CURL_SOCKET_BAD);
 
-  const std::string headers =
-      "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n"
-      "Expect: 100-continue\r\nAuthorization: Bearer " +
-      token + "\r\nContent-Type: application/json\r\nContent-Length: " +
-      std::to_string(bytes) + "\r\n\r\n";
+  std::string headers =
+      bytes || chunked ? "POST /v1/chat/completions" : "GET /v1/models";
+  headers +=
+      " HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " + token + "\r\n";
+  if (bytes || chunked) {
+    headers += "Expect: 100-continue\r\nContent-Type: application/json\r\n";
+    headers += chunked ? "Transfer-Encoding: chunked\r\n"
+                       : "Content-Length: " + std::to_string(bytes) + "\r\n";
+  }
+  headers += "\r\n";
   const auto deadline = clock_type::now() + 5s;
   std::string_view remaining(headers);
   while (!remaining.empty()) {
@@ -115,9 +120,11 @@ void upload_admission(const char *url, const char *ca,
   constexpr unsigned max_bytes = 8U * 1024 * 1024;
   expect_upload(url, ca, token, max_bytes + 1, 413);
   std::vector<curl_handle> active;
-  for (unsigned i = 0; i < 8; ++i)
+  active.push_back(expect_upload(url, ca, token, 0, 100, true));
+  for (unsigned i = 0; i < 7; ++i)
     active.push_back(expect_upload(url, ca, token, max_bytes, 100));
   expect_upload(url, ca, token, 1, 503);
+  expect_upload(url, ca, token, 0, 200);
   active.clear();
   for (unsigned i = 0; i < 16; ++i)
     active.push_back(expect_upload(url, ca, token, 1, 100));

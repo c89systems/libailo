@@ -98,16 +98,19 @@ void identify_cache(state &self, bool required) {
     const auto split_count = metadata(self.model.get(), "split.count");
     if (!split_count.empty() && split_count != "1")
       source.split_shards = 1;
-    const auto files = model::make_plan(&source).files;
+    auto paths = self.local_shards;
+    if (paths.empty())
+      for (const auto &file : model::make_plan(&source).files)
+        paths.push_back(file.path);
     auto add_semantic = [&](const std::string &value) {
       canonical += std::to_string(value.size()) + ':' + value;
       add(value);
     };
-    for (size_t i = 0; i < files.size(); ++i) {
-      const bool verified = files.size() == self.source.digests.size() &&
+    for (size_t i = 0; i < paths.size(); ++i) {
+      const bool verified = paths.size() == self.source.digests.size() &&
                             !self.source.digests[i].empty();
       auto digest =
-          verified ? self.source.digests[i] : file_digest(self, files[i].path);
+          verified ? self.source.digests[i] : file_digest(self, paths[i]);
       for (char &ch : digest)
         if (ch >= 'A' && ch <= 'F')
           ch = static_cast<char>(ch - 'A' + 'a');

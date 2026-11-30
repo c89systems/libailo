@@ -28,6 +28,8 @@ is scoped to the authenticated client ID and the configured model.
 The server loads CPU weights on the first inference request and reuses them
 until restart. Requests use independent inference contexts, with prompt-cache
 reuse scoped to the authenticated client ID.
+Cold inference may defer the first HTTP byte. Upload and response-write
+progress limits apply independently.
 `/v1/audio/speech` and `wss://HOST/v1/speak` prepare and cache the default
 Kokoro model on first use. Supply `--tts-model` for a prepared local model.
 Speak accepts `Speak`, `Flush`, `Clear`, and `Close`

@@ -53,7 +53,8 @@ source "$(dirname "$0")/tls_fixture.sh"
 ailo_test_tls "$work"
 store="$work/auth"
 configured_model="$work/configured.gguf"
-cp -- "$model" "$configured_model"
+cp -- "$model" "$work/weights.gguf"
+ln -s weights.gguf "$configured_model"
 "$binary" key init "$store"
 alice=$("$binary" key issue "$store" alice)
 bob=$("$binary" key issue "$store" bob)

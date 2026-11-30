@@ -142,6 +142,7 @@ struct repository {
   std::map<std::string, record> records;
   unsigned reserves = 0, commits = 0, aborts = 0, opens = 0, closes = 0;
   int fail = 0;
+  ailo_client *cancel_during_output = nullptr;
   bool ignore_rejection = false;
   bool fail_output_read = false;
   ailo_record_repository api{};
@@ -164,6 +165,8 @@ struct repository {
         return AILO_IO_FAILED;
       static_cast<record *>(tx)->parts[part].append(
           static_cast<const char *>(p), n);
+      if (part == AILO_RECORD_OUTPUT && s.cancel_during_output)
+        ailo_client_cancel(s.cancel_during_output);
       return AILO_OK;
     };
     api.commit = [](void *u, void *tx, ailo_error *) {
@@ -514,6 +517,16 @@ int main(int argc, char **argv) {
                                      &error) == AILO_CANCELLED &&
           !info.stored && repo.aborts == aborted + 1 &&
           repo.commits == committed);
+    aborted = repo.aborts;
+    seen = {};
+    repo.cancel_during_output = retained.get();
+    CHECK(retained->chat_completions(retained.get(), stored.data(),
+                                     stored.size(), output::send, &seen, &info,
+                                     &error) == AILO_CANCELLED &&
+          !info.stored && repo.aborts == aborted + 1 &&
+          repo.commits == committed &&
+          seen.bytes.find("[DONE]") == std::string::npos);
+    repo.cancel_during_output = nullptr;
     seen = {};
     seen.info = &info;
     seen.cancel_after_commit = true;
@@ -751,6 +764,17 @@ int main(int argc, char **argv) {
             seen.bytes.find("event: response.incomplete") == std::string::npos);
     }
     repo.fail = 0;
+    const auto prior_responses_commits = repo.commits;
+    const auto prior_responses_aborts = repo.aborts;
+    seen = {};
+    repo.cancel_during_output = responses.get();
+    CHECK(responses->responses(responses.get(), stored_response.data(),
+                               stored_response.size(), output::send, &seen,
+                               &info, &error) == AILO_CANCELLED &&
+          !info.stored && repo.aborts == prior_responses_aborts + 1 &&
+          repo.commits == prior_responses_commits &&
+          seen.bytes.find("event: response.incomplete") == std::string::npos);
+    repo.cancel_during_output = nullptr;
     seen = {};
     seen.info = &info;
     seen.cancel_after_commit = true;

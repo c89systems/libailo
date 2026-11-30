@@ -442,7 +442,7 @@ class chat_writer {
   void completed() {
     if (record) {
       result_json(record->section(AILO_RECORD_OUTPUT));
-      record->commit();
+      record->commit(self);
       info.stored = 1;
     }
     if (!request.streaming)

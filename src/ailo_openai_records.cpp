@@ -258,9 +258,7 @@ void update(state &self, const char *id, openai_request &request,
   wire_json saved(tx.section(AILO_RECORD_OUTPUT), self.openai->record_limit);
   object_projection patch{saved, request, id};
   patch.copy(*self.openai, reader);
-  if (self.is_cancelled())
-    throw failure(AILO_CANCELLED, "Metadata update cancelled");
-  tx.commit();
+  tx.commit(self);
   info.stored = 1;
   wire_json result(api_sink(self, sink, user, info), self.openai->record_limit);
   object_projection response{result, request, id};

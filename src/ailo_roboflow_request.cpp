@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <openssl/rand.h>
+#include <optional>
 
 namespace ailo {
 namespace roboflow {
@@ -73,18 +74,92 @@ std::map<std::string, std::string> query(std::string_view s) {
   }
   return result;
 }
-std::string media_type(const char *input) {
-  std::string_view v(input ? input : "");
-  v = v.substr(0, v.find(';'));
+namespace {
+std::string_view trim(std::string_view v) {
   while (!v.empty() && (v.front() == ' ' || v.front() == '\t'))
     v.remove_prefix(1);
   while (!v.empty() && (v.back() == ' ' || v.back() == '\t'))
     v.remove_suffix(1);
+  return v;
+}
+
+std::string lowercase(std::string_view v) {
   std::string result(v);
   for (char &c : result)
     if (c >= 'A' && c <= 'Z')
       c = char(c - 'A' + 'a');
   return result;
+}
+
+std::optional<std::string> parameter(std::string_view value,
+                                     std::string_view name) {
+  std::optional<std::string> found;
+  auto separator = value.find(';');
+  while (separator != std::string_view::npos) {
+    value = trim(value.substr(separator + 1));
+    const auto end = value.find_first_of("=;");
+    if (end == std::string_view::npos || value[end] != '=')
+      invalid("Invalid multipart header parameter");
+    const auto key = lowercase(trim(value.substr(0, end)));
+    value = trim(value.substr(end + 1));
+    std::string decoded;
+    if (!value.empty() && value.front() == '"') {
+      value.remove_prefix(1);
+      while (!value.empty() && value.front() != '"') {
+        if (value.front() == '\\')
+          value.remove_prefix(1);
+        if (value.empty())
+          invalid("Invalid multipart quoted parameter");
+        decoded += value.front();
+        value.remove_prefix(1);
+      }
+      if (value.empty())
+        invalid("Unterminated multipart quoted parameter");
+      value = trim(value.substr(1));
+      if (!value.empty() && value.front() != ';')
+        invalid("Invalid multipart header parameter separator");
+      separator = value.empty() ? std::string_view::npos : 0;
+    } else {
+      separator = value.find(';');
+      decoded = trim(value.substr(0, separator));
+    }
+    if (key == name) {
+      if (found)
+        invalid("Duplicate multipart header parameter");
+      found = std::move(decoded);
+    }
+  }
+  return found;
+}
+
+bool multipart_file(std::string_view headers) {
+  bool seen = false, file = false;
+  while (!headers.empty()) {
+    const auto end = headers.find("\r\n");
+    const auto line = headers.substr(0, end);
+    const auto colon = line.find(':');
+    if (colon == std::string_view::npos)
+      invalid("Invalid multipart part header");
+    if (lowercase(trim(line.substr(0, colon))) == "content-disposition") {
+      if (seen)
+        invalid("Duplicate multipart Content-Disposition");
+      seen = true;
+      const auto disposition = trim(line.substr(colon + 1));
+      if (lowercase(trim(disposition.substr(0, disposition.find(';')))) ==
+          "form-data")
+        file = parameter(disposition, "name") == "file";
+    }
+    if (end == std::string_view::npos)
+      break;
+    headers.remove_prefix(end + 2);
+  }
+  return file;
+}
+} // namespace
+
+std::string media_type(const char *input) {
+  const std::string_view value(input ? input : "");
+  return lowercase(trim(value.substr(0, value.find(';'))));
 }
 value parse(const void *data, size_t size, size_t limit) {
   if (!data || !size)
@@ -330,19 +405,14 @@ inference_request request_legacy(const ailo_http_request &input,
     throw rejection(501, AILO_UNSUPPORTED, "Legacy image_type must be base64");
   std::string_view body(static_cast<const char *>(input.body), input.body_size);
   const auto mime = media_type(input.content_type);
-  const std::string type = input.content_type ? input.content_type : "";
   if (mime == "multipart/form-data") {
-    const auto b = type.find("boundary=");
-    if (b == std::string::npos)
+    const auto boundary = parameter(input.content_type, "boundary");
+    if (!boundary)
       invalid("Multipart boundary is required");
-    auto boundary = type.substr(b + 9);
-    if (boundary.size() >= 2 && boundary.front() == '"' &&
-        boundary.back() == '"')
-      boundary = boundary.substr(1, boundary.size() - 2);
-    if (boundary.empty() || boundary.size() > 70 ||
-        boundary.find_first_of("\r\n;") != std::string::npos)
+    if (boundary->empty() || boundary->size() > 70 ||
+        boundary->find_first_of("\r\n;") != std::string::npos)
       invalid("Invalid multipart boundary");
-    const std::string delimiter = "--" + boundary;
+    const std::string delimiter = "--" + *boundary;
     size_t pos = 0;
     bool found = false;
     while (pos < body.size()) {
@@ -361,8 +431,7 @@ inference_request request_legacy(const ailo_http_request &input,
       const auto end = body.find("\r\n" + delimiter, start);
       if (end == std::string_view::npos)
         invalid("Unterminated multipart file");
-      if (body.substr(pos, headers - pos).find("name=\"file\"") !=
-          std::string_view::npos) {
+      if (multipart_file(body.substr(pos, headers - pos))) {
         if (found)
           invalid("Duplicate multipart file");
         found = true;
