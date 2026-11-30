@@ -22,6 +22,14 @@ audio per push. The session emits append-only text, speaker and overlap
 metadata, and turn boundaries as separate events. The caller supplies
 transport framing and calls `finish` to flush pending text.
 
+Bind `ailo_listen_ws_new` from `ailo/audio_ws.h` after upgrading
+`GET /v1/listen`. Send one raw mono Opus packet carrying 20 ms of audio
+per binary message. The handler sends JSON `Transcript` fragments,
+`Diarization` changes, and `TurnEnd` boundaries with a shared `turn_id`.
+Append transcript fragments with a space. Diarization reports `speaker`
+and `overlap` separately. `KeepAlive` leaves the stream open and
+`CloseStream` flushes pending text before normal closure.
+
 The receiver uses the shared model cache. `ailo/artifact.h` provides the same
 download and cache operations for other file formats, with SHA-256 required
 for remote artifacts. For punctuation, supply `punctuation_model` (MNN) and

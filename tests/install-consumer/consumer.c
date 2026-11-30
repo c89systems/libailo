@@ -1,4 +1,5 @@
 #include "ailo/audio_capture.h"
+#include "ailo/audio_ws.h"
 #include "ailo/base.h"
 #include "ailo/client.h"
 #include "ailo/mnn.h"
@@ -172,6 +173,7 @@ int main(int argc, char **argv) {
   if (argc != 2)
     return 2;
   ailo_tts_http_handler_destroy(NULL);
+  ailo_audio_ws_destroy(NULL);
   if (ailo_speech_stream_finish(NULL, &error) != AILO_INVALID_ARGUMENT ||
       ailo_transcription_finish(NULL, &error) != AILO_INVALID_ARGUMENT ||
       ailo_audio_capture_open(NULL, &error) != AILO_INVALID_ARGUMENT)

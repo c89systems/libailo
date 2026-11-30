@@ -28,6 +28,7 @@ include/ailo/speech_receiver.h
 include/ailo/transcription.h
 include/ailo/tts.h
 include/ailo/tts_http.h
+include/ailo/audio_ws.h
 scripts/build-pipewire.sh
 src/ailo_audio_capture.c
 src/ailo_audio_playback.c
@@ -35,6 +36,8 @@ src/ailo_tts.c
 src/ailo_tts_encode.cpp
 src/ailo_tts_encode_internal.hpp
 src/ailo_tts_http.cpp
+src/ailo_audio_ws.cpp
+src/ailo_tts_stream_internal.h
 src/ailo_http_exchange_internal.h
 src/ailo_tts_pcm_internal.h
 src/ailo_model_defaults.hpp
@@ -52,6 +55,7 @@ tests/transcription.c
 tests/tts.c
 tests/tts_encode.cpp
 tests/tts_http.c
+tests/audio_ws.c
 tests/test_tts_encode.sh
 tests/tts_worker_failure.c
 scripts/tts.sh

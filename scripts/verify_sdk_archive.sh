@@ -64,7 +64,7 @@ rg -q "^version=$version$" "$sdk/share/ailo/package.txt"
 rg -q "^target=$target$" "$sdk/share/ailo/package.txt"
 rg -q "#define AILO_VERSION \"$version\"" "$sdk/include/ailo/version.h"
 for file in include/ailo/speech.h include/ailo/audio_capture.h include/ailo/speech_receiver.h \
-    include/ailo/transcription.h lib/ailo/native/libopus.a share/ailo/licenses/opus.txt \
+    include/ailo/transcription.h include/ailo/audio_ws.h lib/ailo/native/libopus.a share/ailo/licenses/opus.txt \
     lib/ailo/native/libailo-glint.a share/ailo/licenses/glint.txt \
     lib/ailo/native/libailo-opusenc.a share/ailo/licenses/libopusenc-notices.txt \
     lib/ailo/native/libFLAC.a share/ailo/licenses/flac.txt \

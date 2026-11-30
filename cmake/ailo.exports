@@ -109,6 +109,11 @@ ailo_tts_stream_close
 ailo_tts_http_handler_new
 ailo_tts_http_handler_handle
 ailo_tts_http_handler_destroy
+ailo_speak_ws_new
+ailo_listen_ws_new
+ailo_audio_ws_receive
+ailo_audio_ws_interrupt
+ailo_audio_ws_destroy
 ailo_tts_wav_open
 ailo_tts_wav_write
 ailo_tts_wav_close

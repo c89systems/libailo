@@ -1,6 +1,7 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #include "ailo/tts.h"
 #include "ailo_error_internal.h"
+#include "ailo_tts_stream_internal.h"
 #include "vox.h"
 
 #include <lonejson.h>
@@ -27,6 +28,9 @@ struct tts_stream_state {
 static ailo_status vox_error(vox_status status, ailo_error *error) {
   ailo_status code;
   switch (status) {
+  case VOX_ERR_CANCELLED:
+    code = AILO_CANCELLED;
+    break;
   case VOX_ERR_IO:
     code = AILO_IO_FAILED;
     break;
@@ -201,6 +205,12 @@ void ailo_tts_stream_close(ailo_tts_stream *self) {
     vox_session_free(stream->session);
     free(stream);
   }
+}
+
+void ailo_tts_stream_interrupt(ailo_tts_stream *self) {
+  struct tts_stream_state *stream = self ? self->state : NULL;
+  if (stream)
+    vox_session_cancel(stream->session);
 }
 
 static ailo_status drain(struct tts_stream_state *stream, vox_status end,

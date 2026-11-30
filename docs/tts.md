@@ -51,3 +51,15 @@ requires an EOF-aware reader. An Opus decoder reports the Ogg timebase
 of 48 kHz. With `stream_format: "sse"`, each delta contains base64 for the
 next bytes of the selected format. The final event reports zero billable
 tokens. Kokoro accepts an empty `instructions` field.
+
+## WebSocket synthesis
+
+Bind `ailo_speak_ws_new` from `ailo/audio_ws.h` after upgrading
+`GET /v1/speak`. Supply a loaded voice and run `receive` on an
+inference worker. Send successive `Speak` JSON messages with a `text`
+field. The handler emits binary 24 kHz mono linear16 when Kokoro commits
+a sentence. `Flush` plays pending text before `Flushed`. `Clear`
+discards it before `Cleared`. `Close` discards pending text and
+requests normal socket closure. The transport can interrupt the current
+worker before dispatching `Clear` or `Close` in order.
+[Deepgram Speak protocol](https://developers.deepgram.com/reference/text-to-speech/speak-streaming)
