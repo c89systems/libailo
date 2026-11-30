@@ -4,6 +4,8 @@ set -euo pipefail
 example=$1
 model=$2
 wav=$3
+diarization=${9:-}
+mode=${11:-}
 work=$(mktemp -d "$4/pipewire-example.XXXXXXXX")
 server= manager= loopback= listener= player=
 cleanup() {
@@ -116,6 +118,16 @@ if [[ -n ${9:-} ]]; then
   sentence='\[Person 1\] [^[]*quilter[^[]* \[Person 2\] [^[]*phoebe[^[]* \[Person 1\] [^[]*quilter[^[]* \[Person 2\] [^[]*phoebe[^[]*(\[Unknown speaker\] [^[]+)?'
   first_fragment='^\[Person 1\] [^[]'
 fi
+matches_transcript() {
+  if [[ "$mode" == remote && -n "$diarization" ]]; then
+    # Capture timing can introduce an unassigned speaker marker between
+    # words. Check the known speakers and text in order and compare the
+    # original bytes separately for append-only delivery.
+    sed 's/\[Unknown speaker\] //g' "$work/transcript" | grep -qixE "$expected"
+  else
+    grep -qixE "$expected" "$work/transcript"
+  fi
+}
 for ((utterance=1; utterance<=utterances; ++utterance)); do
   expected+="${expected:+ }$sentence"
   # Overdrive the raw capture test. Exercise punctuation on clean speech.
@@ -151,7 +163,7 @@ for ((utterance=1; utterance<=utterances; ++utterance)); do
   player=
   for ((i=0; i<40; ++i)); do
     if [[ -n ${6:-} ]]; then
-      grep -qixE "$expected" "$work/transcript" && break
+      matches_transcript && break
     elif grep -qi 'what you can do for your country' "$work/transcript"; then
       break
     fi
@@ -159,7 +171,7 @@ for ((utterance=1; utterance<=utterances; ++utterance)); do
     sleep 0.1
   done
   if [[ -n ${6:-} ]]; then
-    grep -qixE "$expected" "$work/transcript" ||
+    matches_transcript ||
       fail_transcript "Expected $utterance punctuated utterances before shutdown"
   fi
 done
@@ -170,7 +182,7 @@ cmp -s "$work/transcript" <(tr -d '\r\n' <"$work/transcript") ||
   fail_transcript 'Expected transcript without line breaks'
 printf '%s\n' "$(cat "$work/transcript")"
 if [[ -n ${6:-} ]]; then
-  grep -qixE "$expected" "$work/transcript" ||
+  matches_transcript ||
     fail_transcript 'Expected space-separated utterances on stdout'
   cmp -n "$first_size" "$work/first-prefix" "$work/transcript" &&
     cmp -n "$second_size" "$work/second-prefix" "$work/transcript" ||

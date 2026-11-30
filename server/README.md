@@ -14,6 +14,11 @@ Use `ailo key rotate` or `ailo key revoke` with the same store and client ID.
 Changes apply to subsequent requests without a restart. Rotation preserves the
 client's conversation namespace.
 
+For OAuth2 clients, set `--oauth-issuer`, `--oauth-audience`, and
+`--oauth-scope` in place of `--auth-store`. Use the issuer's JWT access
+token as the Bearer token. `--oauth-jwks-uri` and `--oauth-ca-file` override
+key discovery and the issuer's trust file when needed.
+
 The HTTPS listener defaults to `localhost:8443`. Use a certificate valid for
 the configured TLS name and trusted by your clients. `/v1/models`,
 `/v1/chat/completions`, and the conversation routes use the configured LLM.
@@ -30,6 +35,15 @@ audio and read events concurrently. Append `Transcript.text` within each
 Enable speakers with `--asr-diarization` and punctuation with
 `--asr-punctuation DIRECTORY`. Both WebSocket routes require the same
 Bearer authentication as HTTPS.
+
+Enable the Roboflow routes with `--rfdetr-model GGUF` or `--yolo26-model MNN`.
+The aliases are `rfdetr/1` and `yolo26/1`. Authenticated callers share this
+vision model registry, including its load and unload operations. The
+route schema is available at `/openapi.json` when vision is enabled.
+
+Applications embedding the SDK can use `ailo/routes.h` to match HTTP and
+WebSocket paths, dispatch to their configured handlers, and open audio
+sessions through their own transport.
 
 Build and package locally with `scripts/package.sh --server --development
 --output-directory build/server-artifacts`. The archive records the SDK build

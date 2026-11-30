@@ -15,6 +15,9 @@ asr_pcm=${11:-}
 remote_sdk=${12:-}
 remote_example=${13:-}
 asr_wav=${14:-}
+rfdetr=${15:-}
+yolo26=${16:-}
+vision_image=${17:-}
 server=
 reader=
 listener=
@@ -54,6 +57,9 @@ alice=$("$binary" key issue "$store" alice)
 bob=$("$binary" key issue "$store" bob)
 [[ "$alice" && "$bob" && "$alice" != "$bob" ]]
 opts=()
+vision_models=()
+if [[ -n "$rfdetr" ]]; then opts+=(--rfdetr-model "$rfdetr"); vision_models+=(rfdetr/1); fi
+if [[ -n "$yolo26" ]]; then opts+=(--yolo26-model "$yolo26"); vision_models+=(yolo26/1); fi
 if [[ -n "$tts_model" ]]; then opts+=(--tts-model "$tts_model"); fi
 if [[ -n "$audio_fixture" && -n "$asr_model" && -n "$asr_vad" &&
       -n "$asr_diarization" && -n "$asr_punctuation" && -n "$asr_pcm" ]]; then
@@ -108,6 +114,29 @@ for route in /v1/listen /v1/speak; do
   request 400 "$alice" "$route"
   rg -q 'Invalid WebSocket handshake' "$work/body"
 done
+
+if ((${#vision_models[@]})); then
+  request 401 '' /info
+  request 200 "$alice" /info
+  jq -e '.name == "libailo"' "$work/body" >/dev/null
+  request 200 "$alice" /openapi.json
+  jq -e '.paths["/infer/object_detection"].post' "$work/body" >/dev/null
+  request 200 "$alice" /model/registry
+  jq -e '.models | length == 0' "$work/body" >/dev/null
+  base64 -w0 -- "$vision_image" >"$work/image.b64"
+  for vision_model in "${vision_models[@]}"; do
+    jq -n --arg model "$vision_model" --rawfile image "$work/image.b64" \
+      '{model_id:$model,image:{type:"base64",value:$image},confidence:0.25}' >"$work/image.json"
+    request 200 "$alice" /infer/object_detection --json "@$work/image.json"
+    jq -e '.image.width > 0 and (.predictions | length > 0)' "$work/body" >/dev/null
+    request 200 "$bob" /model/registry
+    jq -e --arg model "$vision_model" 'any(.models[]; .model_id == $model)' "$work/body" >/dev/null
+  done
+  request 200 "$alice" /model/clear --json '{}'
+  jq -e '.models | length == 0' "$work/body" >/dev/null
+else
+  request 404 "$alice" /info
+fi
 
 request 200 "$alice" /v1/conversations --json '{}'
 conversation=$(jq -er '.id' "$work/body")

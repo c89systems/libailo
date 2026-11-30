@@ -150,7 +150,10 @@ struct connection {
       config.punctuation_model = &punctuation;
       config.punctuation_vocabulary = &vocabulary;
     }
-    return ailo_listen_ws_new(&config, &wire, session, error);
+    ailo_routes routes{};
+    routes.listen = &config;
+    return ailo_routes_audio_open(&routes, AILO_LISTEN_WS_PATH, &wire, session,
+                                  error);
   }
 
   ailo_status open(ailo_audio_ws **session, ailo_error *error) {
@@ -162,7 +165,10 @@ struct connection {
       return status;
     ailo_speak_ws_config config{};
     config.model = app.voice.get();
-    return ailo_speak_ws_new(&config, &transport, session, error);
+    ailo_routes routes{};
+    routes.speak = &config;
+    return ailo_routes_audio_open(&routes, AILO_SPEAK_WS_PATH, &transport,
+                                  session, error);
   }
 
   knurl_status run() {

@@ -14,6 +14,12 @@ static knurl_status identify(knurl_request *request, knurl_reply *reply,
   return knurl_reply_text(reply, 200, "text/plain", identity->subject, error);
 }
 
+static knurl_status keys(knurl_request *request, knurl_reply *reply, void *user,
+                         knurl_error *error) {
+  (void)request;
+  return knurl_reply_text(reply, 200, "application/json", user, error);
+}
+
 static knurl_status websocket_headers(knurl_request *request,
                                       knurl_websocket_config *config,
                                       knurl_request_plan *plan, void *user,
@@ -52,7 +58,7 @@ static knurl_status ready(knurl_server *server,
 }
 
 static knurl_status serve(knurl_auth_json *store, const char *cert,
-                          const char *key, knurl_error *error) {
+                          const char *key, char *jwks, knurl_error *error) {
   static const char *hosts[] = {"localhost"};
   knurl_server_config config;
   knurl_listener_config listener;
@@ -66,13 +72,15 @@ static knurl_status serve(knurl_auth_json *store, const char *cert,
   knurl_run_result result;
   knurl_status status;
 
-  knurl_auth_config_init(&auth_config);
-  auth_config.name = policy_name;
-  auth_config.method = KNURL_AUTH_BEARER;
-  auth_config.json = store;
-  status = knurl_auth_new(&auth_config, &auth, error);
-  if (status != KNURL_OK)
-    return status;
+  if (!jwks) {
+    knurl_auth_config_init(&auth_config);
+    auth_config.name = policy_name;
+    auth_config.method = KNURL_AUTH_BEARER;
+    auth_config.json = store;
+    status = knurl_auth_new(&auth_config, &auth, error);
+    if (status != KNURL_OK)
+      return status;
+  }
 
   knurl_server_config_init(&config);
   knurl_listener_config_init(&listener);
@@ -99,14 +107,15 @@ static knurl_status serve(knurl_auth_json *store, const char *cert,
   status = knurl_server_new(&config, &server, error);
   if (status == KNURL_OK) {
     knurl_route_config_init(&route_config);
-    route_config.path = "/identity";
-    route_config.handler = identify;
+    route_config.path = jwks ? "/jwks" : "/identity";
+    route_config.handler = jwks ? keys : identify;
+    route_config.userdata = jwks;
     status = knurl_router_route(knurl_server_router(server), &route_config,
                                 &route, error);
   }
-  if (status == KNURL_OK)
+  if (status == KNURL_OK && auth)
     status = knurl_route_set_auth(route, auth, error);
-  if (status == KNURL_OK) {
+  if (status == KNURL_OK && auth) {
     knurl_websocket_route_config_init(&websocket);
     websocket.path = "/identity/ws";
     websocket.on_headers = websocket_headers;
@@ -115,7 +124,7 @@ static knurl_status serve(knurl_auth_json *store, const char *cert,
     status = knurl_router_websocket(knurl_server_router(server), &websocket,
                                     &route, error);
   }
-  if (status == KNURL_OK)
+  if (status == KNURL_OK && auth)
     status = knurl_route_set_auth(route, auth, error);
   if (status == KNURL_OK)
     status = knurl_server_run(server, &result, error);
@@ -134,6 +143,8 @@ int main(int argc, char **argv) {
 
   if (argc == 3 && !strcmp(argv[1], "init")) {
     status = knurl_auth_json_init(argv[2], &error);
+  } else if (argc == 5 && !strcmp(argv[1], "jwks")) {
+    status = serve(NULL, argv[2], argv[3], argv[4], &error);
   } else {
     if (!((argc == 5 && !strcmp(argv[1], "serve")) ||
           (argc == 4 &&
@@ -142,7 +153,7 @@ int main(int argc, char **argv) {
     status = knurl_auth_json_open(argv[2], &store, &error);
     if (status == KNURL_OK) {
       if (!strcmp(argv[1], "serve"))
-        status = serve(store, argv[3], argv[4], &error);
+        status = serve(store, argv[3], argv[4], NULL, &error);
       else if (!strcmp(argv[1], "issue")) {
         status = knurl_auth_json_issue_bearer(store, policy_name, argv[3],
                                               token, &error);

@@ -1,7 +1,7 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #ifndef AILO_SERVER_HPP
 #define AILO_SERVER_HPP
-#include "ailo/tts_http.h"
+#include "ailo/routes.h"
 
 #include <knurl/knurl.h>
 #include <memory>
@@ -31,11 +31,14 @@ struct settings {
   const char *asr_vad = nullptr;
   const char *asr_diarization = nullptr;
   const char *asr_punctuation = nullptr;
+  const char *rfdetr_model = nullptr;
+  const char *yolo26_model = nullptr;
   const char *state_dir = nullptr;
   const char *store_key = nullptr;
   unsigned short port = 8443;
   bool offline = false;
   bool diarize = false;
+  bool has_vision() const { return rfdetr_model || yolo26_model; }
 };
 
 struct runtime {
@@ -52,6 +55,15 @@ struct runtime {
                   decltype(&ailo_tts_http_handler_destroy)>
       speech{nullptr, ailo_tts_http_handler_destroy};
   ailo_status open_speech(ailo_error *);
+  std::mutex vision_mutex;
+  std::unique_ptr<ailo_vision_rfdetr, decltype(&ailo_vision_rfdetr_destroy)>
+      rfdetr{nullptr, ailo_vision_rfdetr_destroy};
+  std::unique_ptr<ailo_vision_yolo26, decltype(&ailo_vision_yolo26_destroy)>
+      yolo26{nullptr, ailo_vision_yolo26_destroy};
+  std::unique_ptr<ailo_roboflow_handler,
+                  decltype(&ailo_roboflow_handler_destroy)>
+      vision{nullptr, ailo_roboflow_handler_destroy};
+  ailo_status open_vision(ailo_error *);
 };
 
 knurl_status register_http(knurl_router *, knurl_auth *, runtime &,

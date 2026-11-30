@@ -115,6 +115,9 @@ ailo_listen_ws_new
 ailo_audio_ws_receive
 ailo_audio_ws_interrupt
 ailo_audio_ws_destroy
+ailo_route_for_target
+ailo_routes_handle
+ailo_routes_audio_open
 ailo_tts_wav_open
 ailo_tts_wav_write
 ailo_tts_wav_close

@@ -19,12 +19,14 @@ void usage(FILE *output) {
       "Serve options:\n"
       "  --bind ADDRESS --port PORT --tls-name DOMAIN\n"
       "  --auth-store DIRECTORY (default ./auth-state)\n"
-      "  --oauth-issuer HTTPS_URL --oauth-audience AUDIENCE\n"
-      "  --oauth-jwks-uri HTTPS_URL --oauth-ca-file FILE --oauth-scope SCOPE\n"
+      "  --oauth-issuer HTTPS_URL --oauth-audience AUDIENCE --oauth-scope "
+      "SCOPE\n"
+      "  --oauth-jwks-uri HTTPS_URL --oauth-ca-file FILE\n"
       "  --model GGUF --model-id NAME --tts-model TMOD --tts-voice SPEAKER\n"
       "  --asr-model GGUF --asr-language LANGUAGE --asr-vad-model GGUF\n"
       "  --asr-diarization [--asr-diarization-model GGUF]\n"
       "  --asr-punctuation DIRECTORY (punctuation.mnn and vocab.gguf)\n"
+      "  --rfdetr-model GGUF --yolo26-model MNN\n"
       "  --state-dir ABSOLUTE_DIRECTORY --store-key ABSOLUTE_FILE --offline\n",
       output);
 }
@@ -54,6 +56,8 @@ bool parse(int argc, char **argv, settings &options) {
       {"--asr-vad-model", &settings::asr_vad},
       {"--asr-diarization-model", &settings::asr_diarization},
       {"--asr-punctuation", &settings::asr_punctuation},
+      {"--rfdetr-model", &settings::rfdetr_model},
+      {"--yolo26-model", &settings::yolo26_model},
       {"--state-dir", &settings::state_dir},
       {"--store-key", &settings::store_key},
   };
@@ -93,9 +97,10 @@ bool parse(int argc, char **argv, settings &options) {
   }
   if (!options.cert || !options.key)
     return false;
-  return options.issuer ? options.audience && !options.auth_store
-                        : !options.audience && !options.jwks &&
-                              !options.oauth_ca && !options.oauth_scope;
+  return options.issuer
+             ? options.audience && options.oauth_scope && !options.auth_store
+             : !options.audience && !options.jwks && !options.oauth_ca &&
+                   !options.oauth_scope;
 }
 
 knurl_status ready(knurl_server *server, const knurl_process_context *, void *,
@@ -118,6 +123,14 @@ knurl_status start_worker(knurl_server *server, const knurl_process_context *,
   config.threads = 6;
   config.max_tasks = 16;
   auto &app = *static_cast<runtime *>(opaque);
+  if (app.options.has_vision()) {
+    ailo_error diagnostic{};
+    if (app.open_vision(&diagnostic) != AILO_OK) {
+      std::fprintf(stderr, "ailo: vision setup failed: %s\n",
+                   diagnostic.message);
+      return KNURL_STATE;
+    }
+  }
   const auto status = knurl_task_pool_new(server, &config, &app.pool, error);
   if (status != KNURL_OK)
     return status;
@@ -181,6 +194,8 @@ knurl_status serve(const settings &options, knurl_error *error) {
   config.workers.count = 1;
   config.workers.affinity_disabled = 1;
   config.http.backend_quiet = 1;
+  // Receive a full TLS plaintext record in one HTTP body callback.
+  config.io.chunk_bytes = 16 * 1024;
   config.limits.websocket_max_frame_bytes = AILO_AUDIO_WS_MAX_EVENT_BYTES;
   config.signals.mode = KNURL_SIGNALS_LIBRARY;
   config.callbacks.on_parent_ready = ready;

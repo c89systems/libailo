@@ -1,7 +1,6 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #include "server.hpp"
 
-#include "ailo/handler.h"
 #include <openssl/sha.h>
 
 #include <chrono>
@@ -14,6 +13,7 @@ namespace ailo::server {
 namespace {
 constexpr unsigned api_body_limit = 8U * 1024 * 1024;
 constexpr unsigned speech_body_limit = 64U * 1024;
+constexpr unsigned vision_body_limit = 32U * 1024 * 1024;
 constexpr unsigned target_limit = 16384;
 
 const ailo_tts_model *resolve_voice(void *user, const char *model,
@@ -79,12 +79,13 @@ struct job {
   knurl_task *admitted = nullptr;
   knurl_task *native = nullptr; // Used exclusively by the work callback.
   std::string method, target, type, encoding, identity, body;
-  bool tts = false;
+  ailo_route route = AILO_ROUTE_UNMATCHED;
   std::mutex mutex;
   std::condition_variable changed;
   unsigned capacity = 0;
   bool disconnected = false;
   ailo_client *client = nullptr; // Published under mutex for cancellation.
+  ailo_roboflow_handler *vision = nullptr;
 
   void notify(bool closed) {
     {
@@ -94,6 +95,8 @@ struct job {
         disconnected = true;
         if (client)
           ailo_client_cancel(client);
+        if (vision)
+          ailo_roboflow_handler_cancel(vision);
       }
     }
     changed.notify_all();
@@ -202,12 +205,34 @@ struct job {
                                     type.c_str(),   encoding.c_str(),
                                     body.data(),    body.size()};
     const ailo_http_transport transport{this, begin, write, finish, abort};
+    ailo_routes mounted{};
+    const auto dispatch = [&] {
+      return ailo_routes_handle(&mounted, &request, &transport, &info,
+                                &diagnostic);
+    };
     ailo_status status;
-    if (tts) {
+    if (route == AILO_ROUTE_SPEECH) {
       status = app.open_speech(&diagnostic);
-      if (status == AILO_OK)
-        status = app.speech->handle(app.speech.get(), &request, &transport,
-                                    &info, &diagnostic);
+      if (status == AILO_OK) {
+        mounted.speech = app.speech.get();
+        status = dispatch();
+      }
+    } else if (route == AILO_ROUTE_ROBOFLOW) {
+      // Only the active vision request publishes the shared cancellation
+      // handle. A rejected request cannot cancel another user's inference.
+      std::unique_lock<std::mutex> admit(app.vision_mutex, std::try_to_lock);
+      if (!admit)
+        return KNURL_AGAIN;
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (disconnected)
+          return KNURL_CANCELLED;
+        vision = app.vision.get();
+      }
+      mounted.roboflow = vision;
+      status = dispatch();
+      std::lock_guard<std::mutex> lock(mutex);
+      vision = nullptr;
     } else {
       ailo_openai_config config = ailo_openai_default_config();
       config.namespace_id = identity.c_str();
@@ -237,8 +262,8 @@ struct job {
               return KNURL_CANCELLED;
             client = raw;
           }
-          status = handler->handle(handler, &request, &transport, &info,
-                                   &diagnostic);
+          mounted.openai = handler;
+          status = dispatch();
           std::lock_guard<std::mutex> lock(mutex);
           client = nullptr;
         }
@@ -276,7 +301,8 @@ void retire(knurl_task *, knurl_status status, const knurl_error *,
     if (knurl_response_is_committed(self->response) ||
         status == KNURL_CANCELLED)
       knurl_response_abort(self->response, status, nullptr);
-    else if (unavailable(self->response, 500, nullptr) != KNURL_OK)
+    else if (unavailable(self->response, status == KNURL_AGAIN ? 503 : 500,
+                         nullptr) != KNURL_OK)
       knurl_response_abort(self->response, status, nullptr);
   }
 }
@@ -341,14 +367,36 @@ knurl_status headers(knurl_request *request, knurl_request_plan *plan,
     state->response = knurl_request_response(request);
     state->method = copy(knurl_request_method_token(request));
     state->target = copy(knurl_request_target(request));
+    state->route = ailo_route_for_target(state->target.c_str());
+    unsigned body_limit;
+    switch (state->route) {
+    case AILO_ROUTE_OPENAI:
+      body_limit = api_body_limit;
+      break;
+    case AILO_ROUTE_SPEECH:
+      body_limit = speech_body_limit;
+      break;
+    case AILO_ROUTE_ROBOFLOW:
+      if (app.vision) {
+        body_limit = vision_body_limit;
+        break;
+      }
+      [[fallthrough]];
+    default: {
+      plan->disposition = KNURL_REQUEST_REPLY;
+      const char message[] = "{\"error\":{\"message\":\"Unknown API route\","
+                             "\"type\":\"invalid_request_error\"}}";
+      return knurl_response_bytes(state->response, 404, "application/json",
+                                  {message, sizeof(message) - 1}, error);
+    }
+    }
     state->type = header(request, "Content-Type");
     state->encoding = header(request, "Content-Encoding");
     state->identity = tenant(*identity, app.options);
     if (state->identity.empty())
       return KNURL_IO;
-    state->tts = copy(knurl_request_path(request)) == AILO_TTS_HTTP_PATH;
     knurl_body_policy_init_stream(&plan->body);
-    plan->body.max_bytes.low = state->tts ? speech_body_limit : api_body_limit;
+    plan->body.max_bytes.low = body_limit;
     plan->on_body = body;
     plan->on_body_end = complete;
     plan->on_writable = writable;
@@ -388,7 +436,7 @@ knurl_status register_http(knurl_router *router, knurl_auth *auth, runtime &app,
                            knurl_error *error) {
   knurl_route_config config;
   knurl_route_config_init(&config);
-  config.path = "^/v1(/.*)?$";
+  config.path = app.options.has_vision() ? "^/.*$" : "^/v1(/.*)?$";
   config.path_kind = KNURL_PATH_REGEX;
   config.methods = KNURL_HTTP_METHODS_ALL;
   config.on_headers = headers;
