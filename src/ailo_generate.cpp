@@ -241,7 +241,7 @@ void generate(state &self, const ailo_request &request, ailo_event_sink sink,
     stops.emplace_back(request.stop[i], size);
   }
   const auto answer_grammar = output_grammar(request);
-  const auto partition = cache_partition(request.prompt_cache_key);
+  const auto partition = self.generation_partition(request.prompt_cache_key);
   if (request.auto_compaction && !history)
     throw failure(AILO_INVALID_ARGUMENT,
                   "Automatic compaction requires an explicit continuation");

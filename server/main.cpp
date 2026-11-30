@@ -124,9 +124,13 @@ knurl_status start_worker(knurl_server *server, const knurl_process_context *,
   config.max_tasks = http_requests;
   auto &app = *static_cast<runtime *>(opaque);
   ailo_error diagnostic{};
-  if (app.inference.configure(app.options.state_dir, app.options.store_key,
-                              &diagnostic) != AILO_OK) {
-    std::fprintf(stderr, "ailo: repository setup failed: %s\n",
+  auto model = ailo_client_default_config();
+  model.source.local_path = app.options.model;
+  model.source.offline = app.options.offline;
+  model.model_id = app.options.model_id;
+  if (app.inference.configure(model, app.options.state_dir,
+                              app.options.store_key, &diagnostic) != AILO_OK) {
+    std::fprintf(stderr, "ailo: inference setup failed: %s\n",
                  diagnostic.message);
     return KNURL_STATE;
   }

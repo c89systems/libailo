@@ -52,6 +52,8 @@ dynamic=$("$readelf" --dynamic "$binary")
 source "$(dirname "$0")/tls_fixture.sh"
 ailo_test_tls "$work"
 store="$work/auth"
+configured_model="$work/configured.gguf"
+cp -- "$model" "$configured_model"
 "$binary" key init "$store"
 alice=$("$binary" key issue "$store" alice)
 bob=$("$binary" key issue "$store" bob)
@@ -73,7 +75,7 @@ start_server() {
   : >"$work/port"
   "$binary" serve --port 0 --tls-cert "$work/cert.pem" --tls-key "$work/key.pem" \
     --auth-store "$store" --state-dir "$work/state" --store-key "$work/pouch.key" \
-    --model "$model" --offline "$@" >"$work/port" 2>"$work/server.log" &
+    --model "$configured_model" --offline "$@" >"$work/port" 2>"$work/server.log" &
   server=$!
   for ((attempt=0; attempt<100; ++attempt)); do
     [[ ! -s "$work/port" ]] || break
@@ -169,6 +171,20 @@ request 200 "$next_alice" "/v1/responses/$response"
 jq -e --slurpfile checkpoint "$work/checkpoint.json" 'any(.output[]; . == $checkpoint[0])' \
   "$work/body" >/dev/null
 request 404 "$bob" "/v1/responses/$response"
+
+# The server reuses the loaded weights even when the configured pathname
+# temporarily disappears. Cache the same caller-controlled key separately.
+prompt='{"model":"ailo","messages":[{"role":"user","content":"Read these exact tokens before answering."}],"prompt_cache_key":"shared-by-callers","max_tokens":8,"temperature":0}'
+request 200 "$next_alice" /v1/chat/completions --json "$prompt"
+jq -e '.usage.prompt_tokens_details.cached_tokens == 0' "$work/body" >/dev/null
+mv -- "$configured_model" "$work/retained.gguf"
+request 200 "$next_alice" /v1/chat/completions --json "$prompt"
+jq -e '.usage.prompt_tokens_details.cached_tokens > 0' "$work/body" >/dev/null
+request 200 "$bob" /v1/chat/completions --json "$prompt"
+jq -e '.usage.prompt_tokens_details.cached_tokens == 0' "$work/body" >/dev/null
+request 200 "$bob" /v1/chat/completions --json "$prompt"
+jq -e '.usage.prompt_tokens_details.cached_tokens > 0' "$work/body" >/dev/null
+mv -- "$work/retained.gguf" "$configured_model"
 
 if [[ -n "$tts_model" ]]; then
   sentence="The window is open. Please take a moment to listen carefully."

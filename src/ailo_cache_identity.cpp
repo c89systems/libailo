@@ -4,13 +4,13 @@
 #include "ailo_media_internal.hpp"
 #include "ailo_model_internal.hpp"
 #include "src/llama-model.h"
-#include <array>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
 #include <openssl/evp.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <vector>
 
 namespace ailo {
 namespace client {
@@ -28,7 +28,8 @@ std::string file_digest(state &self, const std::string &path) {
   if (EVP_DigestInit_ex(digest.get(), EVP_sha256(), nullptr) != 1)
     throw failure(AILO_INTERNAL_ERROR,
                   "Cannot initialize model cache identity");
-  std::array<unsigned char, 65536> block;
+  // Identity can be computed inside an HTTP worker with a default musl stack.
+  std::vector<unsigned char> block(65536);
   off_t offset = 0;
   while (offset < before.st_size) {
     if (self.is_cancelled())
@@ -71,6 +72,12 @@ void identify_cache(state &self, bool required) {
       (!required && (!self.cache || !self.cache->available())))
     return;
   try {
+    auto lock = self.lock_shared_model();
+    if (self.shared_model && !self.shared_model->cache_identity.empty()) {
+      self.conversation_identity = self.shared_model->conversation_identity;
+      self.cache_identity = self.shared_model->cache_identity;
+      return;
+    }
     std::string identity, canonical = "ailo-canonical-model-template:";
     auto add = [&](const std::string &value) {
       identity += std::to_string(value.size());
@@ -154,6 +161,10 @@ void identify_cache(state &self, bool required) {
     }
     device_identity(self.model->dev_output());
     self.cache_identity = model::digest_hex(identity.data(), identity.size());
+    if (self.shared_model) {
+      self.shared_model->conversation_identity = self.conversation_identity;
+      self.shared_model->cache_identity = self.cache_identity;
+    }
   } catch (const model::failure &error) {
     throw failure(error.status, error.what());
   }

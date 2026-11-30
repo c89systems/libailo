@@ -10,6 +10,7 @@
 #include "ailo_store_internal.hpp"
 #include "src/llama-model.h"
 #include <algorithm>
+#include <chrono>
 #include <climits>
 #include <cstdlib>
 #include <cstring>
@@ -192,27 +193,86 @@ void state::ensure_replay_compactor() {
   replay_repository.reset();
 }
 
-ailo_status serving_resources::configure(const char *directory, const char *key,
+ailo_status serving_resources::configure(const ailo_client_config &input,
+                                         const char *directory, const char *key,
                                          ailo_error *error) {
   return boundary(error, [&] {
+    model = input;
+    model.backend = AILO_BACKEND_CPU;
+    model.lazy = 1;
     auto config = ailo_openai_default_config();
     config.state_directory = directory;
     config.encryption_key_file = key;
     repository_owner = default_repository(config, repository);
+    shared_model = std::make_shared<serving_model>();
+    auto options = ailo_cache_default_config();
+    options.namespace_id = "server";
+    ailo_cache *raw = nullptr;
+    ailo_error diagnostic{};
+    api_check(ailo_cache_new(&options, &raw, &diagnostic), &diagnostic);
+    cache.reset(raw);
   });
 }
 
-ailo_status serving_resources::open_client(const ailo_client_config &input,
+ailo_status serving_resources::open_client(const char *namespace_id,
                                            ailo_client **out,
                                            ailo_error *error) const {
-  auto config = input;
-  auto api = *config.openai;
+  auto config = model;
+  auto api = ailo_openai_default_config();
+  api.namespace_id = namespace_id;
   api.repository = &repository;
   config.openai = &api;
+  config.cache = cache.get();
   const auto status = ailo_client_new(&config, out, error);
-  if (status == AILO_OK)
-    get_state(*out).replay_repository = repository_owner;
+  if (status == AILO_OK) {
+    auto &state = get_state(*out);
+    state.replay_repository = repository_owner;
+    state.shared_model = shared_model;
+  }
   return status;
+}
+
+serving_model::~serving_model() {
+  if (weights) {
+    weights.reset();
+    detail::backend_release();
+  }
+}
+
+std::unique_lock<std::timed_mutex> state::lock_shared_model() {
+  if (!shared_model)
+    return {};
+  std::unique_lock<std::timed_mutex> lock(shared_model->mutex, std::defer_lock);
+  while (!is_cancelled())
+    if (lock.try_lock_for(std::chrono::milliseconds(25)))
+      return lock;
+  throw failure(AILO_CANCELLED, "Model operation cancelled");
+}
+
+std::string state::generation_partition(const char *key) const {
+  auto partition = cache_partition(key);
+  // Public request keys are caller-owned. Only the authenticated namespace
+  // may select which part of the server's bounded RAM cache is visible.
+  return shared_model ? openai->policy.namespace_id + ':' + partition
+                      : partition;
+}
+
+void state::initialize_context() {
+  llama_context_params cp = llama_context_default_params();
+  cp.n_ctx = config.context_tokens
+                 ? config.context_tokens
+                 : static_cast<uint32_t>(
+                       std::min(4096, llama_model_n_ctx_train(model.get())));
+  cp.n_batch =
+      config.batch_tokens ? config.batch_tokens : std::min(cp.n_ctx, 512u);
+  if (cp.n_batch > cp.n_ctx)
+    throw failure(AILO_INVALID_ARGUMENT, "Batch tokens exceed context tokens");
+  cp.n_ubatch = media ? cp.n_batch : std::min(cp.n_batch, 128u);
+  cp.n_threads = cp.n_threads_batch = config.threads ? config.threads : 2;
+  cp.abort_callback = abort_inference;
+  cp.abort_callback_data = this;
+  context_parameters = cp;
+  context = new_context();
 }
 
 void state::ensure_loaded() {
@@ -223,6 +283,7 @@ void state::ensure_loaded() {
   }
   log_scope logs(logging.get(), log_phase::load);
   logs.trace("Loading inference model");
+  auto model_lock = lock_shared_model();
   if (is_cancelled())
     throw failure(AILO_CANCELLED, "Model loading cancelled");
   if (!backend_owned) {
@@ -242,6 +303,20 @@ void state::ensure_loaded() {
   }
   actual = selected.empty() ? AILO_BACKEND_CPU : AILO_BACKEND_VULKAN;
   selected.push_back(nullptr);
+  if (shared_model && shared_model->weights) {
+    path = shared_model->path;
+    model = shared_model->weights;
+    model_lock.unlock();
+    initialize_context();
+    if (is_cancelled()) {
+      context.reset();
+      throw failure(AILO_CANCELLED, "Model loading cancelled");
+    }
+    if (!context)
+      throw failure(AILO_MODEL_FAILED, "Native model context setup failed");
+    logs.trace("Inference context ready with shared weights");
+    return;
+  }
   if (path.empty()) {
     char *acquired = nullptr;
     ailo_error error{};
@@ -286,22 +361,7 @@ void state::ensure_loaded() {
         model.reset();
         throw;
       }
-      llama_context_params cp = llama_context_default_params();
-      cp.n_ctx = config.context_tokens
-                     ? config.context_tokens
-                     : static_cast<uint32_t>(std::min(
-                           4096, llama_model_n_ctx_train(model.get())));
-      cp.n_batch =
-          config.batch_tokens ? config.batch_tokens : std::min(cp.n_ctx, 512u);
-      if (cp.n_batch > cp.n_ctx)
-        throw failure(AILO_INVALID_ARGUMENT,
-                      "Batch tokens exceed context tokens");
-      cp.n_ubatch = media ? cp.n_batch : std::min(cp.n_batch, 128u);
-      cp.n_threads = cp.n_threads_batch = config.threads ? config.threads : 2;
-      cp.abort_callback = abort_inference;
-      cp.abort_callback_data = this;
-      context_parameters = cp;
-      context = new_context();
+      initialize_context();
     }
     if (is_cancelled()) {
       context.reset();
@@ -309,6 +369,11 @@ void state::ensure_loaded() {
       throw failure(AILO_CANCELLED, "Model loading cancelled");
     }
     if (context) {
+      if (shared_model) {
+        shared_model->path = path;
+        detail::backend_acquire();
+        shared_model->weights = model;
+      }
       if (media) {
         try {
           media->load(*this);

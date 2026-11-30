@@ -39,6 +39,15 @@ struct compaction_state;
 struct openai_state;
 struct media_state;
 
+// Served CPU weights are immutable after publication. Contexts and abort
+// callbacks belong to one request. The model owner keeps the backend alive.
+struct serving_model {
+  std::timed_mutex mutex;
+  std::shared_ptr<llama_model> weights;
+  std::string path, cache_identity, conversation_identity;
+  ~serving_model();
+};
+
 struct state {
   std::mutex mutex;
   std::atomic<bool> cancelled{false};
@@ -56,6 +65,7 @@ struct state {
   gpu_selection gpu;
   ailo_gpu_config gpu_config{};
   std::shared_ptr<llama_model> model;
+  std::shared_ptr<serving_model> shared_model;
   std::unique_ptr<llama_context, decltype(&llama_free)> context{nullptr,
                                                                 llama_free};
   ailo_backend_policy actual = AILO_BACKEND_CPU;
@@ -80,6 +90,9 @@ struct state {
   void ensure_loaded();
   void ensure_metadata();
   void ensure_replay_compactor();
+  void initialize_context();
+  std::unique_lock<std::timed_mutex> lock_shared_model();
+  std::string generation_partition(const char *key) const;
   std::unique_ptr<llama_context, decltype(&llama_free)> new_context();
 };
 

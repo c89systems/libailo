@@ -25,6 +25,9 @@ the configured TLS name and trusted by your clients. `/v1/models`,
 configured LLM. Keep the Pouch state directory and its encryption key to retain
 stored records and replay encrypted Responses items after a restart. Replay
 is scoped to the authenticated client ID and the configured model.
+The server loads CPU weights on the first inference request and reuses them
+until restart. Requests use independent inference contexts, with prompt-cache
+reuse scoped to the authenticated client ID.
 `/v1/audio/speech` and `wss://HOST/v1/speak` prepare and cache the default
 Kokoro model on first use. Supply `--tts-model` for a prepared local model.
 Speak accepts `Speak`, `Flush`, `Clear`, and `Close`

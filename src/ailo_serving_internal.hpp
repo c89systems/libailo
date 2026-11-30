@@ -1,17 +1,27 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #ifndef AILO_SERVING_INTERNAL_HPP
 #define AILO_SERVING_INTERNAL_HPP
+#include "ailo/cache.h"
 #include "ailo/openai.h"
 #include <memory>
 
 namespace ailo::client {
+struct serving_model;
 // Standalone server resource owner. Each client still has its own namespace
 // and request state. The repository opens on its first storage operation.
-struct serving_resources {
+class serving_resources {
+  ailo_client_config model{};
   ailo_record_repository repository{};
   std::shared_ptr<void> repository_owner;
-  ailo_status configure(const char *, const char *, ailo_error *);
-  ailo_status open_client(const ailo_client_config &, ailo_client **,
+  std::shared_ptr<serving_model> shared_model;
+  std::unique_ptr<ailo_cache, decltype(&ailo_cache_destroy)> cache{
+      nullptr, ailo_cache_destroy};
+
+public:
+  // The executable owns the model settings and path strings for its lifetime.
+  ailo_status configure(const ailo_client_config &, const char *, const char *,
+                        ailo_error *);
+  ailo_status open_client(const char *namespace_id, ailo_client **,
                           ailo_error *) const;
 };
 } // namespace ailo::client

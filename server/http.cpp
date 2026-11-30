@@ -250,17 +250,8 @@ struct job {
       std::lock_guard<std::mutex> lock(mutex);
       vision = nullptr;
     } else {
-      ailo_openai_config config = ailo_openai_default_config();
-      config.namespace_id = identity.c_str();
-      ailo_client_config model{};
-      model.source.local_path = app.options.model;
-      model.source.offline = app.options.offline;
-      model.model_id = app.options.model_id;
-      model.backend = AILO_BACKEND_CPU;
-      model.lazy = 1;
-      model.openai = &config;
       ailo_client *raw = nullptr;
-      status = app.inference.open_client(model, &raw, &diagnostic);
+      status = app.inference.open_client(identity.c_str(), &raw, &diagnostic);
       const std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> owner(
           raw, ailo_client_destroy);
       if (status == AILO_OK) {
