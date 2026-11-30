@@ -35,12 +35,20 @@ ailo_status ailo_tts_model_open(const ailo_tts_model_config *,
                                 ailo_tts_model **, ailo_error *);
 void ailo_tts_model_close(ailo_tts_model *);
 
+typedef struct ailo_tts_stream_config {
+  /* Playback-independent speaking rate. Zero selects 1.0. Valid range is
+   * 0.25 to 4.0. The output sample rate stays at 24 kHz. */
+  float speed;
+} ailo_tts_stream_config;
+
 /** One model turn. Operations on one stream are serial. Sink calls occur
  * synchronously on the push/finish thread. The sink may use a bounded queue
  * to hand audio to a separate playback thread. It must not re-enter the
- * same stream. */
-ailo_status ailo_tts_stream_open(const ailo_tts_model *, ailo_tts_pcm_sink,
-                                 void *, ailo_tts_stream **, ailo_error *);
+ * same stream. NULL config selects the defaults. */
+ailo_status ailo_tts_stream_open(const ailo_tts_model *,
+                                 const ailo_tts_stream_config *,
+                                 ailo_tts_pcm_sink, void *, ailo_tts_stream **,
+                                 ailo_error *);
 /** Supply UTF-8 in any fragmentation, excluding embedded NUL bytes. Vox
  * commits at sentence boundaries and emits append-only PCM. An unfinished
  * suffix longer than 8 KiB is rejected. Closing discards pending text. */

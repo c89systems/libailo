@@ -3,6 +3,7 @@
 #include "ailo_error_internal.h"
 #include "vox.h"
 
+#include <lonejson.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -102,18 +103,72 @@ void ailo_tts_model_close(ailo_tts_model *self) {
   }
 }
 
+struct tts_options {
+  char text[128];
+  size_t used;
+};
+
+static lonejson_status option_bytes(void *user, const void *data, size_t size,
+                                    lonejson_error *error) {
+  struct tts_options *options = user;
+  (void)error;
+  if (size > sizeof(options->text) - options->used - 2)
+    return LONEJSON_STATUS_IO_ERROR;
+  memcpy(options->text + options->used, data, size);
+  options->used += size;
+  return LONEJSON_STATUS_OK;
+}
+
+static ailo_status stream_options(struct tts_options *options, float speed,
+                                  ailo_error *error) {
+  static const char prefix[] = "{\"markup\":\"off\",\"stream\":{\"commit\":"
+                               "\"sentence\",\"idle_ms\":0},\"speed\":";
+  lonejson *runtime = lonejson_new(NULL, NULL);
+  lonejson_writer writer = {0};
+  lonejson_status status;
+
+  if (!runtime)
+    return ailo_error_set(error, AILO_NO_MEMORY, "Allocating Kokoro options");
+  memcpy(options->text, prefix, sizeof(prefix) - 1);
+  options->used = sizeof(prefix) - 1;
+  status =
+      lonejson_writer_init_sink(runtime, &writer, option_bytes, options, NULL);
+  if (status == LONEJSON_STATUS_OK)
+    status = lonejson_writer_f64(&writer, speed, NULL);
+  if (status == LONEJSON_STATUS_OK)
+    status = lonejson_writer_finish(&writer, NULL);
+  lonejson_writer_cleanup(&writer);
+  lonejson_free(runtime);
+  if (status != LONEJSON_STATUS_OK)
+    return ailo_error_set(error, AILO_INTERNAL_ERROR,
+                          "Encoding Kokoro options");
+  options->text[options->used++] = '}';
+  options->text[options->used] = '\0';
+  return AILO_OK;
+}
+
 ailo_status ailo_tts_stream_open(const ailo_tts_model *self,
+                                 const ailo_tts_stream_config *config,
                                  ailo_tts_pcm_sink sink, void *user,
                                  ailo_tts_stream **out, ailo_error *error) {
   const struct tts_model_state *model;
   struct tts_stream_state *stream;
   vox_gen_params params;
+  struct tts_options options;
   vox_status result;
+  ailo_status status;
+  float speed = config && config->speed != 0.0f ? config->speed : 1.0f;
   if (out)
     *out = NULL;
   if (!self || !sink || !out)
     return ailo_error_set(error, AILO_INVALID_ARGUMENT,
                           "Kokoro requires a model and a PCM sink");
+  if (!(speed >= 0.25f && speed <= 4.0f))
+    return ailo_error_set(error, AILO_INVALID_ARGUMENT,
+                          "Kokoro speed must be from 0.25 to 4.0");
+  status = stream_options(&options, speed, error);
+  if (status != AILO_OK)
+    return status;
   model = self->state;
   stream = calloc(1, sizeof(*stream));
   if (!stream)
@@ -122,8 +177,7 @@ ailo_status ailo_tts_stream_open(const ailo_tts_model *self,
   params.language = "en";
   /* Kokoro uses native sentence commits. Disable idle flushes so a pause
    * mid-word leaves the sentence open. Treat input as plain text. */
-  params.extra_json =
-      "{\"markup\":\"off\",\"stream\":{\"commit\":\"sentence\",\"idle_ms\":0}}";
+  params.extra_json = options.text;
   result = vox_session_create(model->engine, model->voice, &params,
                               &stream->session);
   if (result != VOX_OK) {

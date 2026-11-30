@@ -180,7 +180,8 @@ int main(int argc, char **argv) {
     if (terminal && input.pasting && (text[0] == '\n' || text[0] == '\r'))
       text[0] = ' ';
     if (!stream) {
-      status = ailo_tts_stream_open(model, samples, &out, &stream, &error);
+      status =
+          ailo_tts_stream_open(model, NULL, samples, &out, &stream, &error);
       if (status != AILO_OK)
         goto done;
     }

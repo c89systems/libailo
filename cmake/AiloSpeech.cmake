@@ -92,7 +92,7 @@ endif()
 add_library(ailo-tts OBJECT src/ailo_tts.c src/ailo_tts_wav.c)
 target_include_directories(ailo-tts PRIVATE include)
 target_compile_definitions(ailo-tts PRIVATE _FILE_OFFSET_BITS=64)
-target_link_libraries(ailo-tts PRIVATE vox_core)
+target_link_libraries(ailo-tts PRIVATE vox_core lonejson::lonejson_static)
 ailo_c89_target(ailo-tts)
 
 target_include_directories(ailo-audio-capture PRIVATE include)

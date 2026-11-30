@@ -63,8 +63,8 @@ static void *synthesize(void *user) {
   synthesis *job = user;
   ailo_tts_stream *stream = NULL;
   ailo_error error;
-  job->ok = check(ailo_tts_stream_open(job->model, sink, &job->out, &stream,
-                                       &error) == AILO_OK &&
+  job->ok = check(ailo_tts_stream_open(job->model, NULL, sink, &job->out,
+                                       &stream, &error) == AILO_OK &&
                       ailo_tts_stream_push(stream, job->text, strlen(job->text),
                                            &error) == AILO_OK &&
                       ailo_tts_stream_finish(stream, &error) == AILO_OK,
@@ -196,8 +196,8 @@ static int intelligibility_test(const ailo_tts_model_config *tts,
                                          &error) == AILO_OK,
              "Recognizer initialization failed", &error) ||
       !check(ailo_tts_model_open(tts, &model, &error) == AILO_OK &&
-                 ailo_tts_stream_open(model, recognize_pcm, &heard, &stream,
-                                      &error) == AILO_OK,
+                 ailo_tts_stream_open(model, NULL, recognize_pcm, &heard,
+                                      &stream, &error) == AILO_OK,
              "TTS initialization failed", &error) ||
       !check(ailo_tts_stream_push(stream, text, strlen(text), &error) ==
                      AILO_OK &&
@@ -255,6 +255,7 @@ static int run(int argc, char **argv) {
   const char *first = "Good morning. ";
   const char *last = "The sky is blue today.";
   ailo_tts_model_config config;
+  ailo_tts_stream_config stream_config = {0};
   ailo_tts_model *model = NULL;
   ailo_tts_stream *stream = NULL;
   ailo_error error;
@@ -274,7 +275,7 @@ static int run(int argc, char **argv) {
                      AILO_INVALID_ARGUMENT &&
                  !model,
              "Accepted missing checkpoint paths", &error) ||
-      !check(ailo_tts_stream_open(NULL, sink, NULL, &stream, &error) ==
+      !check(ailo_tts_stream_open(NULL, NULL, sink, NULL, &stream, &error) ==
                      AILO_INVALID_ARGUMENT &&
                  !stream,
              "Accepted missing stream model", &error))
@@ -295,7 +296,7 @@ static int run(int argc, char **argv) {
   setup = seconds(CLOCK_MONOTONIC);
   if (!check(ailo_tts_model_open(&config, &model, &error) == AILO_OK,
              "Kokoro model open failed", &error) ||
-      !check(ailo_tts_stream_open(model, sink, &out, &stream, &error) ==
+      !check(ailo_tts_stream_open(model, NULL, sink, &out, &stream, &error) ==
                  AILO_OK,
              "Kokoro stream open failed", &error))
     goto done;
@@ -337,8 +338,8 @@ static int run(int argc, char **argv) {
   stream = NULL;
   memset(&whole, 0, sizeof(whole));
   snprintf(joined, sizeof(joined), "%s%s", first, last);
-  if (!check(ailo_tts_stream_open(model, sink, &whole, &stream, &error) ==
-                     AILO_OK &&
+  if (!check(ailo_tts_stream_open(model, &stream_config, sink, &whole, &stream,
+                                  &error) == AILO_OK &&
                  ailo_tts_stream_push(stream, joined, strlen(joined), &error) ==
                      AILO_OK &&
                  ailo_tts_stream_finish(stream, &error) == AILO_OK,
@@ -351,9 +352,29 @@ static int run(int argc, char **argv) {
   if (!check(concurrent_test(model, joined, &whole),
              "Shared model produced different concurrent PCM", NULL))
     goto done;
+  stream_config.speed = 4.5f;
+  if (!check(ailo_tts_stream_open(model, &stream_config, sink, &out, &stream,
+                                  &error) == AILO_INVALID_ARGUMENT &&
+                 !stream,
+             "Accepted speed outside the native synthesis range", &error))
+    goto done;
+  stream_config.speed = 1.6f;
+  memset(&out, 0, sizeof(out));
+  if (!check(ailo_tts_stream_open(model, &stream_config, sink, &out, &stream,
+                                  &error) == AILO_OK &&
+                 stream->push(stream, joined, strlen(joined), &error) ==
+                     AILO_OK &&
+                 stream->finish(stream, &error) == AILO_OK,
+             "Fractional synthesis speed failed", &error) ||
+      !check(out.count && (double)out.count < (double)whole.count * 0.85 &&
+                 out.sum_of_squares > 1.0e-6,
+             "Faster synthesis did not shorten audible speech", NULL))
+    goto done;
+  stream->close(stream);
+  stream = NULL;
   for (i = 0; i < 2; ++i) {
     out.reject = i ? -1 : 1;
-    if (!check(ailo_tts_stream_open(model, sink, &out, &stream, &error) ==
+    if (!check(ailo_tts_stream_open(model, NULL, sink, &out, &stream, &error) ==
                    AILO_OK,
                "Could not reopen stream for sink rejection check", &error) ||
         !check(ailo_tts_stream_push(stream, first, strlen(first), &error) ==
@@ -366,7 +387,7 @@ static int run(int argc, char **argv) {
     stream = NULL;
   }
   memset(&out, 0, sizeof(out));
-  if (!check(ailo_tts_stream_open(model, sink, &out, &stream, &error) ==
+  if (!check(ailo_tts_stream_open(model, NULL, sink, &out, &stream, &error) ==
                  AILO_OK,
              "Could not reopen stream for UTF-8 check", &error) ||
       !check(ailo_tts_stream_push(stream, "\xc3", 1, &error) == AILO_OK &&
@@ -378,7 +399,7 @@ static int run(int argc, char **argv) {
     goto done;
   ailo_tts_stream_close(stream);
   stream = NULL;
-  if (!check(ailo_tts_stream_open(model, sink, &out, &stream, &error) ==
+  if (!check(ailo_tts_stream_open(model, NULL, sink, &out, &stream, &error) ==
                      AILO_OK &&
                  ailo_tts_stream_push(stream, "a\0b", 3, &error) ==
                      AILO_INVALID_ARGUMENT,
@@ -386,7 +407,7 @@ static int run(int argc, char **argv) {
     goto done;
   ailo_tts_stream_close(stream);
   stream = NULL;
-  if (!check(ailo_tts_stream_open(model, sink, &out, &stream, &error) ==
+  if (!check(ailo_tts_stream_open(model, NULL, sink, &out, &stream, &error) ==
                  AILO_OK,
              "Could not reopen stream for pending text check", &error))
     goto done;
