@@ -14,6 +14,26 @@ static knurl_status identify(knurl_request *request, knurl_reply *reply,
   return knurl_reply_text(reply, 200, "text/plain", identity->subject, error);
 }
 
+static knurl_status websocket_headers(knurl_request *request,
+                                      knurl_websocket_config *config,
+                                      knurl_request_plan *plan, void *user,
+                                      knurl_error *error) {
+  const knurl_auth_identity *identity = knurl_request_auth(request);
+  (void)config;
+  (void)plan;
+  (void)user;
+  (void)error;
+  return identity && identity->method == KNURL_AUTH_BEARER ? KNURL_OK
+                                                           : KNURL_STATE;
+}
+
+static knurl_status websocket_open(knurl_websocket *socket, void *user,
+                                   knurl_error *error) {
+  const knurl_bytes reason = {NULL, 0};
+  (void)user;
+  return knurl_websocket_close(socket, 1000, reason, error);
+}
+
 static knurl_status ready(knurl_server *server,
                           const knurl_process_context *process, void *user,
                           knurl_error *error) {
@@ -39,6 +59,7 @@ static knurl_status serve(knurl_auth_json *store, const char *cert,
   knurl_tls_identity tls;
   knurl_auth_config auth_config;
   knurl_route_config route_config;
+  knurl_websocket_route_config websocket;
   knurl_auth *auth = NULL;
   knurl_server *server = NULL;
   knurl_route *route = NULL;
@@ -82,6 +103,17 @@ static knurl_status serve(knurl_auth_json *store, const char *cert,
     route_config.handler = identify;
     status = knurl_router_route(knurl_server_router(server), &route_config,
                                 &route, error);
+  }
+  if (status == KNURL_OK)
+    status = knurl_route_set_auth(route, auth, error);
+  if (status == KNURL_OK) {
+    knurl_websocket_route_config_init(&websocket);
+    websocket.path = "/identity/ws";
+    websocket.on_headers = websocket_headers;
+    websocket.websocket.on_open = websocket_open;
+    websocket.websocket.close_timeout_ms = 50;
+    status = knurl_router_websocket(knurl_server_router(server), &websocket,
+                                    &route, error);
   }
   if (status == KNURL_OK)
     status = knurl_route_set_auth(route, auth, error);

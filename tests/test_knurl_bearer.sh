@@ -50,15 +50,19 @@ read -r port <"$work/port"
 [[ "$port" =~ ^[0-9]+$ ]]
 
 request() {
-  local expected=$1 token=${2:-} status
+  local expected=$1 token=${2:-} path=${3:-/identity} status
   local options=(--noproxy '*' --cacert "$work/ca.pem" --max-time 3
     --resolve "localhost:$port:127.0.0.1" --silent --show-error
     --output "$work/body" --write-out '%{http_code}')
+  if [[ "$path" == /identity/ws ]]; then
+    options+=(--http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket'
+      -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==')
+  fi
   if [[ -n "$token" ]]; then
     status=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
-      curl "${options[@]}" --config - "https://localhost:$port/identity")
+      curl "${options[@]}" --config - "https://localhost:$port$path")
   else
-    status=$(curl "${options[@]}" "https://localhost:$port/identity")
+    status=$(curl "${options[@]}" "https://localhost:$port$path")
   fi
   [[ "$status" == "$expected" ]] ||
     { printf 'Expected HTTP %s, got %s\n' "$expected" "$status" >&2; return 1; }
@@ -66,19 +70,26 @@ request() {
 
 request 401
 request 401 invalid
+request 401 '' /identity/ws
+request 401 invalid /identity/ws
 request 200 "$alice"
 [[ $(<"$work/body") == alice ]]
+request 101 "$alice" /identity/ws
 request 200 "$bob"
 [[ $(<"$work/body") == bob ]]
 next_alice=$("$fixture" issue "$store" alice)
 [[ "$alice" != "$next_alice" ]]
 request 401 "$alice"
+request 401 "$alice" /identity/ws
 request 200 "$next_alice"
 [[ $(<"$work/body") == alice ]]
+request 101 "$next_alice" /identity/ws
 "$fixture" revoke "$store" alice
 request 401 "$next_alice"
+request 401 "$next_alice" /identity/ws
 request 200 "$bob"
 [[ $(<"$work/body") == bob ]]
+request 101 "$bob" /identity/ws
 kill -TERM "$server"
 wait "$server"
 server=
