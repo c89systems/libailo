@@ -3,11 +3,13 @@ set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 preset=debug
 configure_only=false
+test_knurl=OFF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --preset) [[ $# -ge 2 ]] || { printf 'build: --preset requires a value\n' >&2; exit 2; }; preset=$2; shift 2 ;;
     --configure-only) configure_only=true; shift ;;
-    *) printf 'Usage: scripts/build.sh [--preset name] [--configure-only]\n' >&2; exit 2 ;;
+    --test-knurl) test_knurl=ON; shift ;;
+    *) printf 'Usage: scripts/build.sh [--preset name] [--configure-only] [--test-knurl]\n' >&2; exit 2 ;;
   esac
 done
 jobs=${AILO_JOBS:-2}
@@ -21,6 +23,10 @@ vulkan=ON
 while IFS='=' read -r key value; do
   case "$key" in target) target=$value ;; vulkan) vulkan=$value ;; esac
 done < "$result"
+if [[ "$test_knurl" == ON && "$target" != x86_64-linux-musl ]]; then
+  printf 'build: --test-knurl requires the x86_64-linux-musl target\n' >&2
+  exit 2
+fi
 cd -- "$root"
 if [[ "$target" != arm64-apple-darwin || $(uname -s) != Darwin ]]; then
   "$root/scripts/cpkt-toolchains.sh" ensure "$target" >/dev/null
@@ -36,6 +42,14 @@ if [[ "$target" != arm64-apple-darwin ]]; then
   dependencies+=(--component pipewire)
 fi
 "$root/scripts/deps.sh" --target "$target" "${dependencies[@]}"
+if [[ "$test_knurl" == ON ]]; then
+  knurl_args=("-DAILO_TARGET_ID=$target" -DAILO_DEPENDENCY=libknurl
+    "-DAILO_DEPENDENCY_LOCK=$root/cmake/server-dependencies.json")
+  if [[ -n "${CPKT_DEPENDENCY_CACHE:-}" ]]; then
+    knurl_args+=("-DCPKT_DEPENDENCY_CACHE=$CPKT_DEPENDENCY_CACHE")
+  fi
+  cmake "${knurl_args[@]}" -P "$root/cmake/AiloDependencies.cmake"
+fi
 if [[ "$target" != arm64-apple-darwin ]]; then
   bash "$root/scripts/build-pipewire.sh" "$target" "$jobs"
 fi
@@ -48,7 +62,8 @@ fi
 if [[ "$vulkan" == ON ]]; then
   "$root/scripts/build-gpu-deps.sh" --target "$target" --component vulkan-loader
 fi
-cmake --preset "$preset" "-DAILO_VERSION_OVERRIDE:STRING=${AILO_VERSION_OVERRIDE:-}"
+cmake --preset "$preset" "-DAILO_VERSION_OVERRIDE:STRING=${AILO_VERSION_OVERRIDE:-}" \
+  "-DAILO_TEST_KNURL:BOOL=$test_knurl"
 if ! "$configure_only"; then
   cmake --build --preset "$preset" --parallel "$jobs"
 fi

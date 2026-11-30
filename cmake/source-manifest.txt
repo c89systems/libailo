@@ -12,6 +12,10 @@ tests/test_speech_files.cmake
 vendor/llama/patches/0014-avoid-json-pointer-key-comparison.patch
 TODO.md
 cmake/AiloSpeech.cmake
+cmake/AiloKnurlTests.cmake
+cmake/server-dependencies.json
+tests/knurl_bearer_fixture.c
+tests/test_knurl_bearer.sh
 docs/speech.md
 docs/tts.md
 examples/transcribe.c
