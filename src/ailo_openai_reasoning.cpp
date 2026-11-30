@@ -24,6 +24,7 @@ bool follows_reasoning(const ailo_item &item) {
 }
 } // namespace
 void api_require_replay_storage(state &self, bool forever) {
+  self.ensure_replay_compactor();
   if (self.compactor->ephemeral ||
       (self.compactor->ttl_seconds &&
        (forever || self.compactor->ttl_seconds <
@@ -43,6 +44,7 @@ void api_prepare_reasoning(state &self, const openai_request &request,
       render_prompt(self, prepare_replay(self, request.generation), tools,
                     request.generation);
   if (plan.active) {
+    self.ensure_replay_compactor();
     if (store || forever)
       api_require_replay_storage(self, forever);
     // Do model identity work before token generation, including with KV reuse

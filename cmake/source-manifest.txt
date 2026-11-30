@@ -138,6 +138,7 @@ tests/auto_compaction.cpp
 tests/output_provenance.cpp
 src/ailo_bounded_json_internal.hpp
 src/ailo_store_internal.hpp
+src/ailo_serving_internal.hpp
 src/ailo_store.cpp
 src/ailo_store_json.cpp
 tests/store.cpp

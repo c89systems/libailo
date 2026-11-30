@@ -33,7 +33,8 @@ static void tensor(ggml_context *ctx, gguf_context *file, const char *name,
 }
 
 static void build(const char *path, bool reasoning = false,
-                  bool compaction = false, bool automatic = false) {
+                  bool compaction = false, bool automatic = false,
+                  unsigned context_length = 128) {
   std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
       ggml_init({1024 * 1024, nullptr, false}), ggml_free);
   std::unique_ptr<gguf_context, decltype(&gguf_free)> file(gguf_init_empty(),
@@ -43,7 +44,7 @@ static void build(const char *path, bool reasoning = false,
   gguf_set_val_str(file.get(), "general.architecture", "llama");
   gguf_set_val_str(file.get(), "general.name", "ailo-deterministic-test");
   gguf_set_val_u32(file.get(), "general.file_type", 0);
-  gguf_set_val_u32(file.get(), "llama.context_length", 128);
+  gguf_set_val_u32(file.get(), "llama.context_length", context_length);
   gguf_set_val_u32(file.get(), "llama.embedding_length", 32);
   gguf_set_val_u32(file.get(), "llama.block_count", 1);
   gguf_set_val_u32(file.get(), "llama.feed_forward_length", 64);
@@ -128,6 +129,8 @@ static void build(const char *path, bool reasoning = false,
   }
   if (!gguf_write_to_file(file.get(), path, false))
     throw std::runtime_error("Cannot write GGUF fixture");
+  if (context_length != 128)
+    return;
   for (unsigned shard = 0; shard < 2; ++shard) {
     std::unique_ptr<gguf_context, decltype(&gguf_free)> split(gguf_init_empty(),
                                                               gguf_free);
@@ -178,6 +181,10 @@ int main(int argc, char **argv) {
   }
   try {
     build(argv[1]);
+    // The standalone server uses the model's declared context and the
+    // regular summary budget. Preserve the 128-token SDK fixture separately.
+    build((std::string(argv[1]) + "-serving").c_str(), false, false, false,
+          1024);
     build((std::string(argv[1]) + "-reasoning").c_str(), true);
     build((std::string(argv[1]) + "-compaction").c_str(), false, true);
     build((std::string(argv[1]) + "-auto-compaction").c_str(), false, true,

@@ -252,8 +252,6 @@ struct job {
     } else {
       ailo_openai_config config = ailo_openai_default_config();
       config.namespace_id = identity.c_str();
-      config.state_directory = app.options.state_dir;
-      config.encryption_key_file = app.options.store_key;
       ailo_client_config model{};
       model.source.local_path = app.options.model;
       model.source.offline = app.options.offline;
@@ -262,7 +260,7 @@ struct job {
       model.lazy = 1;
       model.openai = &config;
       ailo_client *raw = nullptr;
-      status = ailo_client_new(&model, &raw, &diagnostic);
+      status = app.inference.open_client(model, &raw, &diagnostic);
       const std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> owner(
           raw, ailo_client_destroy);
       if (status == AILO_OK) {
@@ -284,6 +282,10 @@ struct job {
           client = nullptr;
         }
       }
+      if (status != AILO_OK && status != AILO_CANCELLED &&
+          (!info.started || info.http_status >= 500) && diagnostic.message[0])
+        std::fprintf(stderr, "ailo: OpenAI request failed: %s\n",
+                     diagnostic.message);
     }
     if (status == AILO_CANCELLED)
       return KNURL_CANCELLED;

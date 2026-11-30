@@ -21,7 +21,10 @@ key discovery and the issuer's trust file when needed.
 
 The HTTPS listener defaults to `localhost:8443`. Use a certificate valid for
 the configured TLS name and trusted by your clients. `/v1/models`,
-`/v1/chat/completions`, and the conversation routes use the configured LLM.
+`/v1/chat/completions`, `/v1/responses`, and the conversation routes use the
+configured LLM. Keep the Pouch state directory and its encryption key to retain
+stored records and replay encrypted Responses items after a restart. Replay
+is scoped to the authenticated client ID and the configured model.
 `/v1/audio/speech` and `wss://HOST/v1/speak` prepare and cache the default
 Kokoro model on first use. Supply `--tts-model` for a prepared local model.
 Speak accepts `Speak`, `Flush`, `Clear`, and `Close`

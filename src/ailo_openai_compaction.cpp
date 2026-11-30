@@ -292,6 +292,7 @@ AILO_PUBLIC ailo_status ailo_client_response_compact(
     // needs a durable repository; no record is reserved or published here.
     request.store = 0;
     (void)resolve_retention(request, self.openai->policy, api_now());
+    self.ensure_replay_compactor();
     api_prior_input(self, request);
     api_expand_compaction(self, request);
     api_expand_reasoning(self, request);

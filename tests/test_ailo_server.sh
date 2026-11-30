@@ -150,11 +150,25 @@ request 200 "$alice" /v1/conversations --json '{}'
 conversation=$(jq -er '.id' "$work/body")
 request 404 "$bob" "/v1/conversations/$conversation"
 request 200 "$alice" "/v1/conversations/$conversation"
+request 200 "$alice" /v1/responses --json \
+  '{"model":"ailo","input":[{"role":"user","content":"Remember this detail."},{"type":"compaction_trigger"}],"store":true}'
+response=$(jq -er '.id' "$work/body")
+jq -ec '.output[] | select(.type == "compaction" and (.encrypted_content | length > 0))' \
+  "$work/body" >"$work/checkpoint.json"
+jq -n --slurpfile checkpoint "$work/checkpoint.json" \
+  '{model:"ailo",input:($checkpoint + [{role:"user",content:"Continue."}]),store:false,max_output_tokens:16,temperature:0}' \
+  >"$work/replay.json"
+request 400 "$bob" /v1/responses --json "@$work/replay.json"
 next_alice=$("$binary" key rotate "$store" alice)
 [[ "$alice" != "$next_alice" ]]
 request 401 "$alice" /v1/models
 request 200 "$next_alice" "/v1/conversations/$conversation"
 request 404 "$bob" "/v1/conversations/$conversation"
+request 200 "$next_alice" /v1/responses --json "@$work/replay.json"
+request 200 "$next_alice" "/v1/responses/$response"
+jq -e --slurpfile checkpoint "$work/checkpoint.json" 'any(.output[]; . == $checkpoint[0])' \
+  "$work/body" >/dev/null
+request 404 "$bob" "/v1/responses/$response"
 
 if [[ -n "$tts_model" ]]; then
   sentence="The window is open. Please take a moment to listen carefully."
@@ -214,10 +228,6 @@ if [[ -n "$reader" ]]; then
   [[ "$size" -gt 48000 && $((size % 2)) == 0 ]]
 fi
 
-"$binary" key revoke "$store" alice
-request 401 "$next_alice" /v1/models
-request 401 "$next_alice" /v1/speak "${upgrade[@]}"
-request 200 "$bob" /v1/models
 if [[ -n "$asr_pcm" && -n "$remote_sdk" ]]; then
   AILO_API_KEY="$bob" "$remote_sdk" "wss://localhost:$port/v1/listen" \
     "$work/ca.pem" "$asr_pcm"
@@ -236,6 +246,13 @@ wait "$server"
 server=
 
 start_server --tts-model "$work/missing.tmod"
+request 200 "$next_alice" /v1/responses --json "@$work/replay.json"
+request 200 "$next_alice" "/v1/responses/$response"
+request 400 "$bob" /v1/responses --json "@$work/replay.json"
+"$binary" key revoke "$store" alice
+request 401 "$next_alice" /v1/models
+request 401 "$next_alice" /v1/speak "${upgrade[@]}"
+request 200 "$bob" /v1/models
 request 405 "$bob" /v1/audio/speech
 request 400 "$bob" /v1/audio/speech --json '{'
 request 404 "$bob" /v1/audio/speech --json '{"model":"unknown","voice":"alloy","input":"Hello."}'

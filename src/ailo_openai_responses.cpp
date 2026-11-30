@@ -1086,6 +1086,8 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
            request.compaction_trigger) &&
           (plan.store_response || conversation))
         api_require_replay_storage(call.self, conversation != nullptr);
+      if (request.automatic_compaction || request.compaction_trigger)
+        call.self.ensure_replay_compactor();
       api_expand_compaction(call.self, request);
       api_expand_reasoning(call.self, request);
       api_prepare_reasoning(call.self, request, plan.store_response,

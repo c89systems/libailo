@@ -124,6 +124,12 @@ knurl_status start_worker(knurl_server *server, const knurl_process_context *,
   config.max_tasks = http_requests;
   auto &app = *static_cast<runtime *>(opaque);
   ailo_error diagnostic{};
+  if (app.inference.configure(app.options.state_dir, app.options.store_key,
+                              &diagnostic) != AILO_OK) {
+    std::fprintf(stderr, "ailo: repository setup failed: %s\n",
+                 diagnostic.message);
+    return KNURL_STATE;
+  }
   if (app.open_speech_handler(&diagnostic) != AILO_OK) {
     std::fprintf(stderr, "ailo: speech setup failed: %s\n", diagnostic.message);
     return KNURL_STATE;
@@ -141,6 +147,13 @@ knurl_status start_worker(knurl_server *server, const knurl_process_context *,
   config.threads = audio_sessions;
   config.max_tasks = audio_sessions;
   return knurl_task_pool_new(server, &config, &app.audio_pool, error);
+}
+
+int finish_worker(knurl_server *, const knurl_process_context *, void *opaque) {
+  // The terminal hook runs after libknurl has joined the request workers.
+  // Release Pouch's writer lease before the fork exits.
+  static_cast<runtime *>(opaque)->inference = {};
+  return 0;
 }
 
 knurl_status serve(const settings &options, knurl_error *error) {
@@ -204,6 +217,7 @@ knurl_status serve(const settings &options, knurl_error *error) {
   config.signals.mode = KNURL_SIGNALS_LIBRARY;
   config.callbacks.on_parent_ready = ready;
   config.callbacks.on_worker_start = start_worker;
+  config.callbacks.on_worker_exit = finish_worker;
   config.callbacks.userdata = &app;
 
   knurl_server *server = nullptr;

@@ -209,6 +209,7 @@ void api_open_item(state &self, api_item_purpose purpose, const char *id,
                    const char *encrypted, api_plaintext &plain) {
   if (!id || !encrypted)
     invalid();
+  self.ensure_replay_compactor();
   identify_cache(self, true);
   auto envelope = decode(self, encrypted);
   if (std::memcmp(envelope.data(), "AILOAPI1", 8) ||

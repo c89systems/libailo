@@ -66,6 +66,7 @@ struct state {
   std::unique_ptr<logging_state> logging;
   std::shared_ptr<cache_state> cache;
   std::shared_ptr<compaction_state> compactor;
+  std::shared_ptr<void> replay_repository;
   std::unique_ptr<openai_state> openai;
   std::unique_ptr<media_state> media;
   std::string cache_identity;
@@ -78,6 +79,7 @@ struct state {
   ~state();
   void ensure_loaded();
   void ensure_metadata();
+  void ensure_replay_compactor();
   std::unique_ptr<llama_context, decltype(&llama_free)> new_context();
 };
 

@@ -2,6 +2,7 @@
 #define AILO_STORE_INTERNAL_HPP
 #include "ailo_json_stream_internal.hpp"
 #include "ailo_openai_internal.hpp"
+#include <array>
 #include <functional>
 #include <map>
 #include <string_view>
@@ -80,6 +81,8 @@ std::shared_ptr<record> describe(const value &);
 std::shared_ptr<void> default_repository(const ailo_openai_config &,
                                          ailo_record_repository &,
                                          std::function<uint64_t()> clock = {});
+void repository_replay_key(const std::shared_ptr<void> &,
+                           std::array<unsigned char, 32> &);
 // Deterministic maintenance entry point; the normal provider runs it each
 // minute.
 void collect_repository(const std::shared_ptr<void> &);

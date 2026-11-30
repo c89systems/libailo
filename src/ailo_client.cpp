@@ -6,6 +6,8 @@
 #include "ailo_media_internal.hpp"
 #include "ailo_model_defaults.hpp"
 #include "ailo_openai_internal.hpp"
+#include "ailo_serving_internal.hpp"
+#include "ailo_store_internal.hpp"
 #include "src/llama-model.h"
 #include <algorithm>
 #include <climits>
@@ -176,6 +178,41 @@ state::~state() {
   model.reset();
   if (backend_owned)
     detail::backend_release();
+}
+
+void state::ensure_replay_compactor() {
+  if (!replay_repository)
+    return;
+  compaction_secret key;
+  repository_replay_key(replay_repository, key.bytes);
+  auto config = ailo_compactor_default_config();
+  config.namespace_id = openai->policy.namespace_id.c_str();
+  config.current_key = {"server", key.bytes.data(), key.bytes.size()};
+  compactor = std::make_shared<compaction_state>(config);
+  replay_repository.reset();
+}
+
+ailo_status serving_resources::configure(const char *directory, const char *key,
+                                         ailo_error *error) {
+  return boundary(error, [&] {
+    auto config = ailo_openai_default_config();
+    config.state_directory = directory;
+    config.encryption_key_file = key;
+    repository_owner = default_repository(config, repository);
+  });
+}
+
+ailo_status serving_resources::open_client(const ailo_client_config &input,
+                                           ailo_client **out,
+                                           ailo_error *error) const {
+  auto config = input;
+  auto api = *config.openai;
+  api.repository = &repository;
+  config.openai = &api;
+  const auto status = ailo_client_new(&config, out, error);
+  if (status == AILO_OK)
+    get_state(*out).replay_repository = repository_owner;
+  return status;
 }
 
 void state::ensure_loaded() {

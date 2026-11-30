@@ -6,6 +6,8 @@
 #include <cstring>
 #include <filesystem>
 #include <lc/lc.h>
+#include <openssl/crypto.h>
+#include <openssl/rand.h>
 #include <openssl/sha.h>
 #include <set>
 #include <sys/stat.h>
@@ -100,14 +102,16 @@ struct store {
   std::vector<std::weak_ptr<record>> versions;
   std::set<std::string> reservations, active_objects, objects;
   size_t reserved_bytes = 0;
+  std::array<unsigned char, 32> replay_key{};
+  bool replay_key_loaded = false;
   std::thread maintenance;
   explicit store(std::string, std::string, std::function<uint64_t()>);
   uint64_t now() const { return clock(); }
   ~store();
   void initialize();
-  bool get(const std::string &, byte_sink);
+  bool get(const std::string &, byte_sink, const char *ns = nullptr);
   std::string get(const std::string &);
-  void put(const std::string &, const std::string &);
+  void put(const std::string &, std::string_view, const char *ns = nullptr);
   void remove(const std::string &);
   std::vector<std::string> keys(const char *, const char *);
   void read(const blob &, byte_sink);
@@ -300,10 +304,10 @@ void attributes(store &s, record &r) {
     parser.finish();
   }
 }
-void store::put(const std::string &key, const std::string &text) {
+void store::put(const std::string &key, std::string_view text, const char *ns) {
   lc_error error{};
   lc_acquire_req req{};
-  req.ns = space(key);
+  req.ns = ns ? ns : space(key);
   req.key = key.c_str();
   req.owner = "libailo";
   req.ttl_seconds = 60;
@@ -315,7 +319,8 @@ void store::put(const std::string &key, const std::string &text) {
             error);
     lc_update_opts opts{};
     opts.content_type = "application/json";
-    objects.insert(key);
+    if (!ns)
+      objects.insert(key);
     checked(lease->update(lease, source, &opts, &error), error);
     source->close(source);
     source = nullptr;
@@ -337,7 +342,7 @@ void store::put(const std::string &key, const std::string &text) {
     throw;
   }
 }
-bool store::get(const std::string &key, byte_sink output) {
+bool store::get(const std::string &key, byte_sink output, const char *ns) {
   struct target {
     byte_sink &output;
     std::exception_ptr error;
@@ -356,8 +361,9 @@ bool store::get(const std::string &key, byte_sink output) {
   };
   lc_get_res result{};
   lc_error error{};
-  const int rc = client->get_in_namespace(client, space(key), key.c_str(),
-                                          nullptr, &sink, &result, &error);
+  const int rc =
+      client->get_in_namespace(client, ns ? ns : space(key), key.c_str(),
+                               nullptr, &sink, &result, &error);
   const bool found = !result.no_content;
   lc_get_res_cleanup(&result);
   if (t.error) {
@@ -622,6 +628,7 @@ store::~store() {
     maintenance.join();
   if (client)
     client->close(client);
+  OPENSSL_cleanse(replay_key.data(), replay_key.size());
 }
 void store::collect() {
   std::vector<std::string> expired;
@@ -1118,6 +1125,58 @@ std::shared_ptr<void> default_repository(const ailo_openai_config &config,
   };
   return p;
 }
+
+void repository_replay_key(const std::shared_ptr<void> &owner,
+                           std::array<unsigned char, 32> &output) {
+  auto s = static_cast<provider *>(owner.get())->get();
+  std::lock_guard<std::mutex> lock(s->mutex);
+  if (!s->replay_key_loaded) {
+    // Pouch encrypts this private metadata with the configured store key. Its
+    // namespace keeps it outside the API record index and retention sweep.
+    constexpr char scope[] = "ailo-server";
+    constexpr char name[] = "responses-replay-key";
+    struct key_document {
+      std::array<char, 46> bytes{}; // Two JSON quotes and 44 Base64 characters.
+      ~key_document() { OPENSSL_cleanse(bytes.data(), bytes.size()); }
+    } document;
+    size_t size = 0;
+    const bool present = s->get(
+        name,
+        [&](const void *bytes, size_t count) {
+          if (count > document.bytes.size() - size)
+            fail("Invalid Responses replay key in Pouch");
+          std::memcpy(document.bytes.data() + size, bytes, count);
+          size += count;
+        },
+        scope);
+    if (present) {
+      size_t decoded = 0;
+      if (size != document.bytes.size() || document.bytes.front() != '"' ||
+          document.bytes.back() != '"' ||
+          lonejson_base64_decode(document.bytes.data() + 1, size - 2,
+                                 LONEJSON_BASE64_STANDARD, s->replay_key.data(),
+                                 s->replay_key.size(), &decoded,
+                                 nullptr) != LONEJSON_STATUS_OK ||
+          decoded != s->replay_key.size())
+        fail("Invalid Responses replay key in Pouch");
+    } else {
+      size_t encoded = 0;
+      if (RAND_bytes(s->replay_key.data(), s->replay_key.size()) != 1 ||
+          lonejson_base64_encode(s->replay_key.data(), s->replay_key.size(),
+                                 LONEJSON_BASE64_STANDARD,
+                                 document.bytes.data() + 1,
+                                 document.bytes.size() - 2, &encoded,
+                                 nullptr) != LONEJSON_STATUS_OK ||
+          encoded != document.bytes.size() - 2)
+        fail("Cannot generate Responses replay key");
+      document.bytes.front() = document.bytes.back() = '"';
+      s->put(name, {document.bytes.data(), document.bytes.size()}, scope);
+    }
+    s->replay_key_loaded = true;
+  }
+  output = s->replay_key;
+}
+
 void collect_repository(const std::shared_ptr<void> &owner) {
   auto s = static_cast<provider *>(owner.get())->get();
   std::lock_guard<std::mutex> lock(s->mutex);

@@ -877,7 +877,7 @@ if(AILO_BUILD_TESTS AND NOT APPLE)
       endif()
       add_test(NAME ailo-server-http COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ailo_server.sh"
         $<TARGET_FILE:ailo_server> "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_READELF}"
-        "${AILO_MODEL_FIXTURE}" "${AILO_KOKORO_TEST_MODEL}"
+        "${AILO_MODEL_FIXTURE}-serving" "${AILO_KOKORO_TEST_MODEL}"
         $<TARGET_FILE:ailo_server_audio_fixture> "${AILO_SPEECH_TEST_EOU_MODEL}"
         "${AILO_SPEECH_TEST_VAD}" "${AILO_SPEECH_TEST_DIARIZATION}"
         "${AILO_SPEECH_TEST_PUNCTUATION}" "${AILO_SPEECH_TEST_TURNS_PCM}"

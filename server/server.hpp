@@ -2,6 +2,7 @@
 #ifndef AILO_SERVER_HPP
 #define AILO_SERVER_HPP
 #include "ailo/routes.h"
+#include "ailo_serving_internal.hpp"
 
 #include <knurl/knurl.h>
 #include <memory>
@@ -48,6 +49,7 @@ struct runtime {
   knurl_task_pool *pool = nullptr; // Owner loop only, owned by libknurl.
   unsigned active_http = 0;
   unsigned reserved_body_bytes = 0;
+  client::serving_resources inference;
   // An idle live stream holds a worker. Reserve HTTP capacity independently.
   knurl_task_pool *audio_pool = nullptr;
   unsigned active_audio = 0;
