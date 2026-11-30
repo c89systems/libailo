@@ -159,6 +159,20 @@ $(dictation_targets):
 	  fi; \
 	done; \
 	exec "$$example" "$$DICTATION_MODEL" "$$@" --language "$$DICTATION_LANGUAGE"
+dictation_remote := dictation-remote-mic dictation-remote-mix \
+  dictation-remote-mic-diarization dictation-remote-mix-diarization
+.PHONY: $(dictation_remote)
+$(dictation_remote): PRESET = cpu-release
+$(dictation_remote):
+	@if [ -z "$$AILO_SERVER_URL" ] || [ -z "$$AILO_API_KEY" ]; then \
+	  printf 'Set AILO_SERVER_URL and AILO_API_KEY for remote dictation.\n' >&2; exit 2; \
+	fi; \
+	example="build/$(PRESET)/ailo_remote_transcribe_example"; \
+	if [ ! -x "$$example" ]; then scripts/build.sh --preset "$(PRESET)" || exit; fi; \
+	set --; \
+	case "$@" in *-mix|*-mix-diarization) set -- "$$@" --mix ;; esac; \
+	case "$@" in *-diarization) set -- "$$@" --diarization ;; esac; \
+	exec "$$example" "$$@"
 generate-native:
 	python3 scripts/generate_native.py
 facade-coverage:

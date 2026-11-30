@@ -54,6 +54,8 @@ dictation-nemotron                Start multilingual dictation with language aut
                                   Set DICTATION_BACKEND=cpu|vulkan for either family.
                                   Set DICTATION_LANGUAGE=sv-SE to select Swedish with Nemotron.
 dictation                         Short name for dictation-parakeet.
+dictation-remote-{mic,mix}[-diarization]
+                                 Send PipeWire audio to AILO_SERVER_URL using AILO_API_KEY.
 upstream-inventory                Compare pinned public compiler AST declarations.
 generate-native                   Regenerate tracked bindings from the AST inventory.
 facade-coverage                   Require complete coverage of the pinned public C API.

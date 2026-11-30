@@ -108,3 +108,16 @@ Set `AILO_SPEECH_TEST_EOU_MODEL` to the Realtime 120M GGUF and
 Set `AILO_SPEECH_TEST_VAD` to exercise silence endpoints.
 Set `AILO_SPEECH_TEST_DIARIZATION` and `AILO_SPEECH_TEST_TURNS_PCM` to test
 speaker turns with Parakeet's `two_speakers.wav` converted to float PCM.
+
+## Remote dictation
+
+`ailo_remote_transcription_new` is the C89 client for a remote `/v1/listen`
+service. It uses verified WSS and forwards the same typed transcript, speaker
+and turn events as local Opus transcription. Select caller PCM, default
+microphone or default playback monitor in its config.
+
+Set `AILO_SERVER_URL` to the full `wss://HOST/v1/listen` URL and
+`AILO_API_KEY` to the Bearer token. Use `make dictation-remote-mic` or
+`make dictation-remote-mix`. The corresponding `-diarization` targets display
+speaker labels when the server enables diarization. `AILO_CA_FILE` selects
+an optional TLS trust file. Ctrl+C flushes and closes the stream.

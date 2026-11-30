@@ -1,3 +1,4 @@
+#include "ailo_curl_runtime_internal.hpp"
 #include "ailo_model_internal.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -5,38 +6,12 @@
 #include <curl/curl.h>
 #include <limits>
 #include <memory>
-#include <mutex>
 #include <thread>
 #include <unistd.h>
 
 namespace ailo {
 namespace model {
 namespace {
-std::mutex runtime_mutex;
-unsigned runtime_users = 0;
-class runtime {
-public:
-  runtime() {
-    std::lock_guard<std::mutex> lock(runtime_mutex);
-    if (!runtime_users) {
-      CURLcode code = curl_global_init(CURL_GLOBAL_DEFAULT);
-      if (code == CURLE_OUT_OF_MEMORY)
-        throw std::bad_alloc();
-      if (code != CURLE_OK)
-        throw failure(AILO_DOWNLOAD_FAILED,
-                      "Cannot initialize HTTPS transport");
-    }
-    ++runtime_users;
-  }
-  ~runtime() {
-    std::lock_guard<std::mutex> lock(runtime_mutex);
-    if (!--runtime_users)
-      curl_global_cleanup();
-  }
-  runtime(const runtime &) = delete;
-  runtime &operator=(const runtime &) = delete;
-};
-
 std::string lower(std::string s) {
   for (char &c : s)
     if (c >= 'A' && c <= 'Z')
@@ -206,7 +181,11 @@ static void download_resource(int destination, const plan &p, unsigned shard,
                               std::string *buffer = nullptr) {
   if (!policy.origin)
     throw failure(AILO_INTERNAL_ERROR, "Model transport origin is required");
-  runtime lifetime;
+  curl_runtime lifetime;
+  if (lifetime.status() == CURLE_OUT_OF_MEMORY)
+    throw std::bad_alloc();
+  if (lifetime.status() != CURLE_OK)
+    throw failure(AILO_DOWNLOAD_FAILED, "Cannot initialize HTTPS transport");
   std::string base = policy.origin;
   while (!base.empty() && base.back() == '/')
     base.pop_back();

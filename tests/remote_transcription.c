@@ -1,0 +1,104 @@
+/* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
+#include "ailo/remote_transcription.h"
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(condition)                                                       \
+  do {                                                                         \
+    if (!(condition)) {                                                        \
+      fprintf(stderr, "%d: %s (%s)\n", __LINE__, #condition, error.message);   \
+      exit(1);                                                                 \
+    }                                                                          \
+  } while (0)
+
+struct observations {
+  ailo_remote_transcription *client;
+  unsigned turn, speakers, fragments;
+  size_t used;
+  char text[2048];
+};
+
+static int observe(void *user, const ailo_transcription_event *event) {
+  struct observations *out = user;
+  ailo_error error = {0};
+  size_t i;
+  CHECK(ailo_remote_transcription_poll(out->client, 0, &error) == AILO_BUSY);
+  CHECK(!event->turn_id.hi && event->turn_id.lo == out->turn);
+  if (event->kind == AILO_TRANSCRIPTION_TEXT) {
+    CHECK(!event->speaker && !event->flags && event->text_size &&
+          out->used + event->text_size + 2 < sizeof(out->text));
+    out->text[out->used++] = ' ';
+    for (i = 0; i < event->text_size; ++i)
+      out->text[out->used++] = (char)tolower((unsigned char)event->text[i]);
+    ++out->fragments;
+  } else if (event->kind == AILO_TRANSCRIPTION_DIARIZATION) {
+    CHECK(!event->text && !event->text_size && event->speaker < 8);
+    out->speakers |= 1U << event->speaker;
+  } else {
+    CHECK(event->kind == AILO_TRANSCRIPTION_TURN_END && !event->text);
+    ++out->turn;
+  }
+  return 1;
+}
+
+int main(int argc, char **argv) {
+  ailo_remote_transcription_config config = {0};
+  ailo_remote_transcription *client = NULL;
+  struct observations out = {0};
+  ailo_error error = {0};
+  float chunk[257];
+  size_t count;
+  FILE *audio;
+  CHECK(ailo_remote_transcription_new(&config, observe, &out, &client,
+                                      &error) == AILO_INVALID_ARGUMENT);
+  CHECK(!client && ailo_remote_transcription_poll(NULL, 0, &error) ==
+                       AILO_INVALID_ARGUMENT);
+  config.url = "ws://localhost:1/v1/listen";
+  config.bearer_token = "test";
+  CHECK(ailo_remote_transcription_new(&config, observe, &out, &client,
+                                      &error) == AILO_INVALID_ARGUMENT);
+  config.url = "wss://user@localhost:1/v1/listen";
+  CHECK(ailo_remote_transcription_new(&config, observe, &out, &client,
+                                      &error) == AILO_INVALID_ARGUMENT);
+  config.url = "wss://localhost:1/v1/listen";
+  config.bearer_token = "line\r\nbreak";
+  CHECK(ailo_remote_transcription_new(&config, observe, &out, &client,
+                                      &error) == AILO_INVALID_ARGUMENT);
+  ailo_remote_transcription_destroy(NULL);
+
+  if (argc == 1)
+    return 0;
+  CHECK(argc == 4);
+  config.url = argv[1];
+  config.ca_file = argv[2];
+  config.bearer_token = "invalid";
+  config.timeout_ms = 15000;
+  CHECK(ailo_remote_transcription_new(&config, observe, &out, &client,
+                                      &error) == AILO_IO_FAILED);
+  CHECK(!client && strstr(error.message, "authorization"));
+  config.bearer_token = getenv("AILO_API_KEY");
+  CHECK(ailo_remote_transcription_new(&config, observe, &out, &client,
+                                      &error) == AILO_OK);
+  out.client = client;
+  out.turn = 1;
+  chunk[0] = 2.0f;
+  CHECK(ailo_remote_transcription_push(client, chunk, 1, &error) ==
+        AILO_INVALID_ARGUMENT);
+  audio = fopen(argv[3], "rb");
+  CHECK(audio);
+  while ((count = fread(chunk, sizeof(float), 257, audio)) > 0) {
+    CHECK(client->push(client, chunk, count, &error) == AILO_OK);
+    CHECK(ailo_remote_transcription_poll(client, 1, &error) == AILO_OK);
+  }
+  CHECK(!ferror(audio));
+  fclose(audio);
+  CHECK(out.fragments &&
+        ailo_remote_transcription_finish(client, &error) == AILO_OK);
+  CHECK(client->poll(client, 0, &error) == AILO_INVALID_ARGUMENT);
+  CHECK(out.turn > 2 && (out.speakers & 6U) == 6U && strchr(out.text, '.') &&
+        strstr(out.text, "quilter") && strstr(out.text, "phoebe"));
+  client->destroy(client);
+  return 0;
+}

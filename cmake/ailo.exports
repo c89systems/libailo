@@ -140,3 +140,8 @@ ailo_transcription_new
 ailo_transcription_push
 ailo_transcription_finish
 ailo_transcription_destroy
+ailo_remote_transcription_new
+ailo_remote_transcription_push
+ailo_remote_transcription_poll
+ailo_remote_transcription_finish
+ailo_remote_transcription_destroy

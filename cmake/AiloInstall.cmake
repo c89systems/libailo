@@ -109,6 +109,7 @@ install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/docs/" DESTINATION share/doc/ailo
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/docs/roboflow.openapi.json"
   "${CMAKE_CURRENT_SOURCE_DIR}/docs/mnn-upstream-api.json" DESTINATION share/doc/ailo/docs COMPONENT ailo)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/examples/scalars.c" "${CMAKE_CURRENT_SOURCE_DIR}/examples/model_cache.c" "${CMAKE_CURRENT_SOURCE_DIR}/examples/infer.c" "${CMAKE_CURRENT_SOURCE_DIR}/examples/transcribe.c" "${CMAKE_CURRENT_SOURCE_DIR}/examples/synthesize.c" DESTINATION share/doc/ailo/examples COMPONENT ailo)
+install(FILES examples/transcribe_remote.c DESTINATION share/doc/ailo/examples COMPONENT ailo)
 ailo_install_notice(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/llama/source/LICENSE" DESTINATION share/ailo/licenses RENAME llama.txt)
 ailo_install_notice(FILES "${ailo_parakeet}/LICENSE" DESTINATION share/ailo/licenses RENAME parakeet.txt)
 ailo_install_notice(FILES "${AILO_DEPENDENCY_BUILD_ROOT}/opus/source/COPYING" DESTINATION share/ailo/licenses RENAME opus.txt)

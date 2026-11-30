@@ -39,6 +39,7 @@ done
 wireplumber --profile=policy >"$work/manager.log" 2>&1 &
 manager=$!
 arguments=("$model")
+if [[ ${11:-} == remote ]]; then arguments=(); fi
 capture_node=ailo-default-input
 if [[ ${8:-} == mix ]]; then
   # No source exists in this fixture. Speech can only come from the sink monitor.
@@ -53,20 +54,24 @@ else
     >"$work/loopback.log" 2>&1 &
   loopback=$!
 fi
-if [[ -n ${6:-} ]]; then
-  arguments+=(--punctuation "$6/punctuation.mnn" "$6/vocab.gguf")
-fi
-if [[ -n ${7:-} ]]; then
-  arguments+=(--vad "$7")
-fi
-if [[ -n ${9:-} ]]; then
-  arguments+=(--diarization "$9")
-fi
-if [[ -n ${10:-} ]]; then
-  arguments+=(--language "${10}")
-fi
-if [[ ${5:-cpu} == vulkan ]]; then
-  arguments+=(--vulkan)
+if [[ ${11:-} == remote ]]; then
+  if [[ -n ${9:-} ]]; then arguments+=(--diarization); fi
+else
+  if [[ -n ${6:-} ]]; then
+    arguments+=(--punctuation "$6/punctuation.mnn" "$6/vocab.gguf")
+  fi
+  if [[ -n ${7:-} ]]; then
+    arguments+=(--vad "$7")
+  fi
+  if [[ -n ${9:-} ]]; then
+    arguments+=(--diarization "$9")
+  fi
+  if [[ -n ${10:-} ]]; then
+    arguments+=(--language "${10}")
+  fi
+  if [[ ${5:-cpu} == vulkan ]]; then
+    arguments+=(--vulkan)
+  fi
 fi
 if [[ -n ${6:-} ]]; then
   # Give the example a narrow terminal on stderr and capture pure stdout.

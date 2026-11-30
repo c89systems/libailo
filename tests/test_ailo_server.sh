@@ -12,6 +12,9 @@ asr_vad=${8:-}
 asr_diarization=${9:-}
 asr_punctuation=${10:-}
 asr_pcm=${11:-}
+remote_sdk=${12:-}
+remote_example=${13:-}
+asr_wav=${14:-}
 server=
 reader=
 listener=
@@ -178,6 +181,19 @@ fi
 request 401 "$next_alice" /v1/models
 request 401 "$next_alice" /v1/speak "${upgrade[@]}"
 request 200 "$bob" /v1/models
+if [[ -n "$asr_pcm" && -n "$remote_sdk" ]]; then
+  AILO_API_KEY="$bob" "$remote_sdk" "wss://localhost:$port/v1/listen" \
+    "$work/ca.pem" "$asr_pcm"
+  if [[ -n "$remote_example" && -f "$asr_wav" ]] &&
+      command -v dbus-run-session pipewire wireplumber pw-loopback pw-cli pw-play >/dev/null; then
+    for mode in mic mix; do
+      AILO_SERVER_URL="wss://localhost:$port/v1/listen" AILO_API_KEY="$bob" \
+        AILO_CA_FILE="$work/ca.pem" dbus-run-session -- bash \
+        "$(dirname "$0")/test_speech_example.sh" "$remote_example" "" "$asr_wav" \
+        "$work" cpu "$asr_punctuation" "" "$mode" "$asr_diarization" "" remote
+    done
+  fi
+fi
 kill -TERM "$server"
 wait "$server"
 server=

@@ -47,6 +47,11 @@ src/ailo_tts_encode_internal.hpp
 src/ailo_tts_http.cpp
 src/ailo_audio_ws.cpp
 src/ailo_audio_ws_internal.hpp
+src/ailo_curl_runtime_internal.hpp
+src/ailo_remote_transcription.cpp
+include/ailo/remote_transcription.h
+examples/transcribe_remote.c
+tests/remote_transcription.c
 src/ailo_tts_stream_internal.h
 src/ailo_http_exchange_internal.h
 src/ailo_tts_pcm_internal.h
