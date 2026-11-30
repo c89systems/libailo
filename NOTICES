@@ -33,6 +33,8 @@ Live speech uses LocalAI's parakeet.cpp v0.6.1 (Copyright (c) 2026 the
 parakeet.cpp authors, MIT, https://github.com/mudler/parakeet.cpp).
 The local PCM scheduling adapts its cache-aware streaming interface. The
 model weights are supplied by the application and keep their publisher's terms.
+Live transcription decodes Opus using Xiph.Org's libopus 1.6.1
+(BSD-3-Clause, https://opus-codec.org/). The SDK includes its COPYING notice.
 
 The Kokoro CPU runtime uses Vox v0.19.5 from https://github.com/dariumi/Vox
 under the Apache License 2.0. Vox includes JSON for Modern C++ by Niels

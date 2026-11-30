@@ -17,6 +17,11 @@ to download the pinned recognizer and VAD on first open. Set
 offline open. Drive it with `receiver->push` or `receiver->poll`, then call
 `receiver->finish` and `receiver->destroy`.
 
+`ailo/transcription.h` accepts one raw mono Opus packet carrying 20 ms of
+audio per push. The session emits append-only text, speaker and overlap
+metadata, and turn boundaries as separate events. The caller supplies
+transport framing and calls `finish` to flush pending text.
+
 The receiver uses the shared model cache. `ailo/artifact.h` provides the same
 download and cache operations for other file formats, with SHA-256 required
 for remote artifacts. For punctuation, supply `punctuation_model` (MNN) and

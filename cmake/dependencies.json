@@ -1,4 +1,10 @@
 {
+  "opus": {
+    "version": "1.6.1",
+    "upstream": "https://opus-codec.org/",
+    "url": "https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz",
+    "sha256": "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1"
+  },
   "lockdc": {
     "version": "v0.31.0",
     "upstream": "https://github.com/c89systems/liblockdc",

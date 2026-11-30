@@ -6,6 +6,7 @@
 #include "ailo/native.h"
 #include "ailo/roboflow.h"
 #include "ailo/speech.h"
+#include "ailo/transcription.h"
 #include "ailo/tts.h"
 #include "ailo/version.h"
 #include "ailo/vision_rfdetr.h"
@@ -170,6 +171,7 @@ int main(int argc, char **argv) {
   if (argc != 2)
     return 2;
   if (ailo_speech_stream_finish(NULL, &error) != AILO_INVALID_ARGUMENT ||
+      ailo_transcription_finish(NULL, &error) != AILO_INVALID_ARGUMENT ||
       ailo_audio_capture_open(NULL, &error) != AILO_INVALID_ARGUMENT)
     return 1;
   memset(&tts_config, 0, sizeof(tts_config));

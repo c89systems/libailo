@@ -37,7 +37,7 @@ if [[ "$vulkan" == ON ]]; then
   "$root/scripts/cpkt-toolchains.sh" ensure x86_64-linux-gnu >/dev/null
 fi
 dependencies=(--component cpkt --component cpktmisc --component lonejson --component pslog
-  --component liblql --component lockdc --component llama --component mnn --component parakeet --component vox)
+  --component liblql --component lockdc --component llama --component mnn --component opus --component parakeet --component vox)
 if [[ "$target" != arm64-apple-darwin ]]; then
   dependencies+=(--component pipewire)
 fi

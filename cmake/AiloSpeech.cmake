@@ -62,14 +62,28 @@ else()
   target_link_libraries(ailo-audio-capture PRIVATE ailo-pipewire)
 endif()
 
+function(ailo_add_opus)
+  # Keep the parent project's CTest enabled while excluding codec test tools.
+  set(BUILD_TESTING OFF)
+  set(OPUS_BUILD_TESTING OFF)
+  set(OPUS_BUILD_SHARED_LIBRARY OFF)
+  set(OPUS_BUILD_PROGRAMS OFF)
+  set(OPUS_DRED OFF)
+  set(OPUS_OSCE OFF)
+  add_subdirectory("${AILO_DEPENDENCY_BUILD_ROOT}/opus/source"
+    "${CMAKE_CURRENT_BINARY_DIR}/native/opus" EXCLUDE_FROM_ALL)
+endfunction()
+ailo_add_opus()
+
 add_library(ailo-speech OBJECT src/ailo_speech.cpp src/ailo_speech_diarization.cpp
-  src/ailo_speech_punctuation.cpp src/ailo_speech_receiver.cpp)
+  src/ailo_speech_punctuation.cpp src/ailo_speech_receiver.cpp
+  src/ailo_transcription.cpp)
 target_include_directories(ailo-speech PRIVATE include)
 target_include_directories(ailo-speech SYSTEM PRIVATE "${ailo_parakeet}/src")
 target_include_directories(ailo-speech SYSTEM PRIVATE "${ailo_llama_source}/src")
 target_compile_features(ailo-speech PRIVATE cxx_std_17)
 target_compile_options(ailo-speech PRIVATE -Wall -Wextra -Wpedantic -Werror)
-target_link_libraries(ailo-speech PRIVATE ggml llama MNN)
+target_link_libraries(ailo-speech PRIVATE ggml llama MNN opus)
 
 set(ailo_vox_source "${AILO_DEPENDENCY_BUILD_ROOT}/vox/source")
 if(NOT EXISTS "${ailo_vox_source}/CMakeLists.txt")

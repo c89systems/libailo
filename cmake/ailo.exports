@@ -128,3 +128,7 @@ ailo_speech_receiver_push
 ailo_speech_receiver_poll
 ailo_speech_receiver_finish
 ailo_speech_receiver_destroy
+ailo_transcription_new
+ailo_transcription_push
+ailo_transcription_finish
+ailo_transcription_destroy

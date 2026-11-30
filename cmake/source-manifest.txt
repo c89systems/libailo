@@ -24,6 +24,7 @@ include/ailo/audio_capture.h
 include/ailo/audio_playback.h
 include/ailo/speech.h
 include/ailo/speech_receiver.h
+include/ailo/transcription.h
 include/ailo/tts.h
 scripts/build-pipewire.sh
 src/ailo_audio_capture.c
@@ -37,8 +38,10 @@ src/ailo_speech_diarization.hpp
 src/ailo_speech_punctuation.cpp
 src/ailo_speech_punctuation_internal.hpp
 src/ailo_speech_receiver.cpp
+src/ailo_transcription.cpp
 scripts/convert_speech_punctuation.py
 tests/speech.c
+tests/transcription.c
 tests/tts.c
 tests/tts_worker_failure.c
 scripts/tts.sh
