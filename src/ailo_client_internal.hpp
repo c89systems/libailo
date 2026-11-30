@@ -52,8 +52,10 @@ struct state {
   std::mutex mutex;
   std::atomic<bool> cancelled{false};
   const std::atomic<bool> *parent_cancelled = nullptr;
+  const std::atomic<bool> *request_cancelled = nullptr;
   bool is_cancelled() const {
-    return cancelled.load() || (parent_cancelled && parent_cancelled->load());
+    return cancelled.load() || (parent_cancelled && parent_cancelled->load()) ||
+           (request_cancelled && request_cancelled->load());
   }
   std::atomic<bool> destroying{false};
   source_copy source;

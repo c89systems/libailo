@@ -308,6 +308,7 @@ knurl_status frame(knurl_websocket *wire, knurl_websocket_opcode opcode,
       received.bytes.append(data, bytes.length);
     received.interrupt = state.speak && received.kind == AILO_AUDIO_WS_TEXT &&
                          audio_ws::interrupts(received.bytes);
+    bool overloaded = false;
     {
       std::lock_guard<std::mutex> lock(state.mutex);
       if (received.interrupt) {
@@ -319,18 +320,32 @@ knurl_status frame(knurl_websocket *wire, knurl_websocket_opcode opcode,
         state.input.erase(first, state.input.end());
       }
       if (state.input.size() == input_messages) {
-        state.paused = true;
-        return KNURL_AGAIN;
-      }
-      if (received.interrupt) {
-        ++state.generation;
-        if (state.producing && state.engine)
+        if (!state.speak) {
+          state.paused = true;
+          return KNURL_AGAIN;
+        }
+        // Pausing Speak would leave Clear and Close behind an unread data
+        // frame while its worker waits for the caller to drain PCM output.
+        overloaded = true;
+        state.disconnected = true;
+        if (state.engine)
           ailo_audio_ws_interrupt(state.engine);
+      } else {
+        if (received.interrupt) {
+          ++state.generation;
+          if (state.producing && state.engine)
+            ailo_audio_ws_interrupt(state.engine);
+        }
+        state.input.push_back(std::move(received));
       }
-      state.input.push_back(std::move(received));
     }
     state.fragment.clear();
     state.changed.notify_one();
+    if (overloaded) {
+      constexpr char reason[] = "Speak input queue is full";
+      return knurl_websocket_close(wire, 1013, {reason, sizeof(reason) - 1},
+                                   error);
+    }
     return KNURL_OK;
   } catch (const std::bad_alloc &) {
     return KNURL_NOMEM;

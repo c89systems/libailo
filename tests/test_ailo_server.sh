@@ -230,6 +230,7 @@ fi
 if [[ -n "$tts_model" && -n "$audio_fixture" ]]; then
   "$audio_fixture" speak "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$next_alice"
   "$audio_fixture" invalid "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$next_alice"
+  "$audio_fixture" overload "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$next_alice"
   "$audio_fixture" drop "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$next_alice"
 fi
 if [[ -n "$listener" ]]; then

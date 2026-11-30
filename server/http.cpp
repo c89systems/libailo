@@ -102,21 +102,14 @@ struct job {
   std::mutex mutex;
   std::condition_variable changed;
   unsigned capacity = 0;
-  bool disconnected = false;
-  ailo_client *client = nullptr; // Published under mutex for cancellation.
-  ailo_roboflow_handler *vision = nullptr;
+  std::atomic<bool> disconnected{false};
 
   void notify(bool closed) {
     {
       std::lock_guard<std::mutex> lock(mutex);
       ++capacity;
-      if (closed) {
-        disconnected = true;
-        if (client)
-          ailo_client_cancel(client);
-        if (vision)
-          ailo_roboflow_handler_cancel(vision);
-      }
+      if (closed)
+        disconnected.store(true);
     }
     changed.notify_all();
   }
@@ -218,6 +211,8 @@ struct job {
   }
 
   knurl_status run() {
+    if (disconnected.load())
+      return KNURL_CANCELLED;
     ailo_error diagnostic{};
     ailo_handler_info info{};
     const ailo_http_request request{method.c_str(), target.c_str(),
@@ -234,24 +229,16 @@ struct job {
       mounted.speech = app.speech.get();
       status = dispatch();
     } else if (route == AILO_ROUTE_ROBOFLOW) {
-      // Only the active vision request publishes the shared cancellation
-      // handle. A rejected request cannot cancel another user's inference.
-      std::unique_lock<std::mutex> admit(app.vision_mutex, std::try_to_lock);
-      if (!admit)
-        return KNURL_AGAIN;
-      {
-        std::lock_guard<std::mutex> lock(mutex);
-        if (disconnected)
-          return KNURL_CANCELLED;
-        vision = app.vision.get();
-      }
-      mounted.roboflow = vision;
-      status = dispatch();
-      std::lock_guard<std::mutex> lock(mutex);
-      vision = nullptr;
+      // The handler arbitrates the shared vision engine and writes 503 when
+      // it is busy. A departing request only cancels its own operation.
+      ailo_roboflow_info vision{};
+      status = roboflow::handle_request(app.vision.get(), &request, &transport,
+                                        &vision, &diagnostic, &disconnected);
+      info.started = vision.started;
     } else {
       ailo_client *raw = nullptr;
-      status = app.inference.open_client(identity.c_str(), &raw, &diagnostic);
+      status = app.inference.open_client(identity.c_str(), &disconnected, &raw,
+                                         &diagnostic);
       const std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> owner(
           raw, ailo_client_destroy);
       if (status == AILO_OK) {
@@ -261,16 +248,8 @@ struct job {
         const std::unique_ptr<ailo_handler, decltype(&ailo_handler_destroy)>
             receiver(handler, ailo_handler_destroy);
         if (status == AILO_OK) {
-          {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (disconnected)
-              return KNURL_CANCELLED;
-            client = raw;
-          }
           mounted.openai = handler;
           status = dispatch();
-          std::lock_guard<std::mutex> lock(mutex);
-          client = nullptr;
         }
       }
       if (status != AILO_OK && status != AILO_CANCELLED &&
@@ -310,8 +289,7 @@ void retire(knurl_task *, knurl_status status, const knurl_error *,
     if (knurl_response_is_committed(self->response) ||
         status == KNURL_CANCELLED)
       knurl_response_abort(self->response, status, nullptr);
-    else if (unavailable(self->response, status == KNURL_AGAIN ? 503 : 500,
-                         nullptr) != KNURL_OK)
+    else if (unavailable(self->response, 500, nullptr) != KNURL_OK)
       knurl_response_abort(self->response, status, nullptr);
   }
 }

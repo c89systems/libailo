@@ -3,6 +3,8 @@
 #define AILO_SERVING_INTERNAL_HPP
 #include "ailo/cache.h"
 #include "ailo/openai.h"
+#include "ailo/roboflow.h"
+#include <atomic>
 #include <memory>
 
 namespace ailo::client {
@@ -21,8 +23,16 @@ public:
   // The executable owns the model settings and path strings for its lifetime.
   ailo_status configure(const ailo_client_config &, const char *, const char *,
                         ailo_error *);
-  ailo_status open_client(const char *namespace_id, ailo_client **,
+  ailo_status open_client(const char *namespace_id,
+                          const std::atomic<bool> *disconnected, ailo_client **,
                           ailo_error *) const;
 };
 } // namespace ailo::client
+
+namespace ailo::roboflow {
+// The standalone transport owns this cancellation flag until return.
+ailo_status handle_request(ailo_roboflow_handler *, const ailo_http_request *,
+                           const ailo_http_transport *, ailo_roboflow_info *,
+                           ailo_error *, const std::atomic<bool> *);
+} // namespace ailo::roboflow
 #endif

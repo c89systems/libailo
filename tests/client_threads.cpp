@@ -2,6 +2,7 @@
 #include "ailo/openai.h"
 #include "ailo_client_internal.hpp"
 #include "ailo_conversation_internal.hpp"
+#include "ailo_serving_internal.hpp"
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -10,6 +11,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
+#include <future>
 #include <limits>
 #include <stdexcept>
 #include <thread>
@@ -56,6 +58,22 @@ int throwing_progress(void *, unsigned, unsigned, ailo_u64, ailo_u64) {
   throw std::runtime_error("private acquisition text");
 }
 
+void stable_system_info() {
+  std::promise<const char *> published;
+  std::promise<void> release;
+  auto done = release.get_future();
+  std::thread worker([&] {
+    published.set_value(llama_print_system_info());
+    done.wait();
+  });
+  const auto *remote = published.get_future().get();
+  const auto *local = llama_print_system_info();
+  const bool isolated = local != remote && std::strcmp(local, remote) == 0;
+  release.set_value();
+  worker.join();
+  CHECK(isolated);
+}
+
 void routed_cancellation(const char *path) {
   auto config = ailo_client_default_config();
   config.source.local_path = path;
@@ -89,6 +107,21 @@ void routed_cancellation(const char *path) {
                     std::strlen(body), sink, &deliveries, &info,
                     &error) == AILO_OK);
   CHECK(deliveries && info.run.usage.completion_tokens.lo == 2);
+
+  // The host can disconnect before the public router admits its operation.
+  ailo::client::serving_resources serving;
+  CHECK(serving.configure(config, nullptr, nullptr, &error) == AILO_OK);
+  const std::atomic<bool> disconnected{true};
+  ailo_client *served = nullptr;
+  CHECK(serving.open_client("test-tenant", &disconnected, &served, &error) ==
+        AILO_OK);
+  std::unique_ptr<ailo_client, client_deleter> request(served);
+  deliveries = 0;
+  CHECK(served->handle(served, "POST", "/v1/chat/completions", body,
+                       std::strlen(body), sink, &deliveries, &info,
+                       &error) == AILO_CANCELLED);
+  CHECK(!deliveries && !info.started &&
+        !static_cast<ailo::client::state *>(served->state)->model);
 }
 
 void gpu_placement(const char *path) {
@@ -401,6 +434,7 @@ int main(int argc, char **argv) {
     card_location(argv[1]);
     routed_cancellation(argv[1]);
     run(argv[1]);
+    stable_system_info();
     std::puts("Cross-thread cancellation, busy state, callback recovery and "
               "stored Jinja semantics: passed");
     return 0;

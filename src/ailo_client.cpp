@@ -214,9 +214,10 @@ ailo_status serving_resources::configure(const ailo_client_config &input,
   });
 }
 
-ailo_status serving_resources::open_client(const char *namespace_id,
-                                           ailo_client **out,
-                                           ailo_error *error) const {
+ailo_status
+serving_resources::open_client(const char *namespace_id,
+                               const std::atomic<bool> *disconnected,
+                               ailo_client **out, ailo_error *error) const {
   auto config = model;
   auto api = ailo_openai_default_config();
   api.namespace_id = namespace_id;
@@ -228,6 +229,7 @@ ailo_status serving_resources::open_client(const char *namespace_id,
     auto &state = get_state(*out);
     state.replay_repository = repository_owner;
     state.shared_model = shared_model;
+    state.request_cancelled = disconnected;
   }
   return status;
 }
@@ -433,13 +435,12 @@ operation::operation(ailo_client *client)
     lock = std::unique_lock<std::mutex>(self.mutex, std::try_to_lock);
   if (!lock.owns_lock() || self.destroying.load())
     throw failure(AILO_BUSY, "The client is already executing an operation");
-  if (inherited && self.is_cancelled())
-    throw failure(AILO_CANCELLED,
-                  "API operation cancelled during route preflight");
   if (!inherited) {
     self.cancelled.store(false);
     self.progress_failed = false;
   }
+  if (self.is_cancelled())
+    throw failure(AILO_CANCELLED, "Operation cancelled at admission");
 }
 
 operation_handoff::operation_handoff(operation &input) : source(&input) {

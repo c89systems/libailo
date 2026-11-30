@@ -1,6 +1,7 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #include "ailo/roboflow.h"
 #include "ailo_roboflow_internal.hpp"
+#include "ailo_serving_internal.hpp"
 #include "worker_stack.hpp"
 #include <algorithm>
 #include <cmath>
@@ -445,6 +446,11 @@ void contract() {
     ailo_error error{};
     const ailo_http_request request{"GET",   "/info", nullptr,
                                     nullptr, nullptr, 0};
+    const std::atomic<bool> disconnected{true};
+    require(rf::handle_request(h.value, &request, &t, &info, &error,
+                               &disconnected) == AILO_CANCELLED &&
+                !inner.begins,
+            "disconnect before handler admission");
     require(ailo_roboflow_handler_handle(h.value, &request, &t, &info,
                                          &error) == AILO_BUSY &&
                 inner.finishes == 1 && info.http_status == 503 &&

@@ -3,6 +3,7 @@
 #include "ailo_image_decode_internal.hpp"
 #include "ailo_roboflow_internal.hpp"
 #include "ailo_roboflow_routes.hpp"
+#include "ailo_serving_internal.hpp"
 #include "ailo_vision_rfdetr_internal.hpp"
 #include "ailo_vision_yolo26_internal.hpp"
 #include <algorithm>
@@ -123,20 +124,25 @@ struct call {
   const ailo_http_transport &transport;
   ailo_roboflow_info &info;
   uint64_t epoch;
+  const std::atomic<bool> *disconnected;
   size_t written = 0;
   bool aborted = false;
   ailo_status transport_failure = AILO_OK;
   std::string buffer;
   call(roboflow_state &o, const ailo_http_transport &t, ailo_roboflow_info &i,
-       uint64_t e)
-      : owner(o), transport(t), info(i), epoch(e) {
+       uint64_t e, const std::atomic<bool> *closed)
+      : owner(o), transport(t), info(i), epoch(e), disconnected(closed) {
     buffer.reserve(4096);
   }
   ~call() {
     abort();
   } // Also covers an allocation failure while forming an error.
+  bool cancelled() const {
+    return (disconnected && disconnected->load()) ||
+           owner.epoch.load() != epoch;
+  }
   void checkpoint() const {
-    if (owner.epoch.load() != epoch)
+    if (cancelled())
       throw failure(AILO_CANCELLED, "Roboflow request cancelled");
   }
   void accepted(int n) {
@@ -347,7 +353,7 @@ decoded_image decode(call &c, rf::input_image &input, size_t &retained,
           throw rf::rejection(413, AILO_OUT_OF_RANGE,
                               "Image exceeds the model's decoded byte limit");
       },
-      [&] { return c.owner.epoch.load() != c.epoch; },
+      [&] { return c.cancelled(); },
       [&](const unsigned char *data, int w, int h) {
         const size_t size = size_t(w) * size_t(h) * 3;
         // The decoder's borrowed RGB buffer coexists with this retained copy.
@@ -397,9 +403,7 @@ void prediction(rf::wire_json &out, const ailo_vision_detection &d, call &c,
 void infer(call &c, rf::inference_request request, bool masks, bool legacy) {
   auto &model = c.owner.find(request.model);
   ailo_error error{};
-  const std::function<bool()> cancelled = [&] {
-    return c.owner.epoch.load() != c.epoch;
-  };
+  const std::function<bool()> cancelled = [&] { return c.cancelled(); };
   c.checkpoint();
   if (masks && model.yolo26)
     throw rf::rejection(400, AILO_UNSUPPORTED,
@@ -612,9 +616,7 @@ ailo_status dispatch(call &c, const ailo_http_request &request) {
   case op::remove: {
     auto &m = c.owner.find(rf::text(json_body(), "model_id"));
     c.checkpoint();
-    const std::function<bool()> cancelled = [&] {
-      return c.owner.epoch.load() != c.epoch;
-    };
+    const std::function<bool()> cancelled = [&] { return c.cancelled(); };
     if (route->id == op::add)
       load(m, cancelled);
     else
@@ -720,10 +722,11 @@ AILO_PUBLIC ailo_status ailo_roboflow_handler_create_with_yolo26(
     *out = &value.release()->shell;
   });
 }
-AILO_PUBLIC ailo_status ailo_roboflow_handler_handle(
-    ailo_roboflow_handler *self, const ailo_http_request *request,
-    const ailo_http_transport *transport, ailo_roboflow_info *provided,
-    ailo_error *error) {
+ailo_status rf::handle_request(ailo_roboflow_handler *self,
+                               const ailo_http_request *request,
+                               const ailo_http_transport *transport,
+                               ailo_roboflow_info *provided, ailo_error *error,
+                               const std::atomic<bool> *disconnected) {
   if (provided)
     *provided = {};
   ailo_error_clear(error);
@@ -739,9 +742,10 @@ AILO_PUBLIC ailo_status ailo_roboflow_handler_handle(
   try {
     const auto id = rf::uuid();
     std::memcpy(info.request_id, id.c_str(), id.size() + 1);
-    call active(state, *transport, info, epoch);
+    call active(state, *transport, info, epoch, disconnected);
     std::unique_lock<std::mutex> lock(state.mutex, std::try_to_lock);
     try {
+      active.checkpoint();
       if (!lock.owns_lock())
         throw failure(AILO_BUSY, "Roboflow handler is busy");
       const auto status = dispatch(active, *request);
@@ -766,6 +770,12 @@ AILO_PUBLIC ailo_status ailo_roboflow_handler_handle(
     return ailo_error_set(error, AILO_NO_MEMORY,
                           "Cannot initialize HTTP request");
   }
+}
+AILO_PUBLIC ailo_status ailo_roboflow_handler_handle(
+    ailo_roboflow_handler *self, const ailo_http_request *request,
+    const ailo_http_transport *transport, ailo_roboflow_info *info,
+    ailo_error *error) {
+  return rf::handle_request(self, request, transport, info, error, nullptr);
 }
 AILO_PUBLIC void ailo_roboflow_handler_cancel(ailo_roboflow_handler *self) {
   if (self)

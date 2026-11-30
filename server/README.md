@@ -32,6 +32,8 @@ reuse scoped to the authenticated client ID.
 Kokoro model on first use. Supply `--tts-model` for a prepared local model.
 Speak accepts `Speak`, `Flush`, `Clear`, and `Close`
 JSON controls and sends mono 24 kHz signed 16-bit little-endian PCM.
+Read PCM while sending text. A full input queue closes the session with
+WebSocket code `1013` and releases the speech worker.
 
 `wss://HOST/v1/listen` accepts one raw mono Opus packet per binary message
 with 20 ms of audio at a 16 kHz input rate. Wait for `Metadata`, then send

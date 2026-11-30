@@ -234,6 +234,7 @@ std::string summarize(state &parent, const ailo_request &input,
   config.cache = nullptr;
   state worker(config, parent.logging ? parent.logging->logger.get() : nullptr);
   worker.parent_cancelled = &parent.cancelled;
+  worker.request_cancelled = parent.request_cancelled;
   worker.compactor = parent.compactor;
   worker.model = parent.model;
   worker.path = parent.path;

@@ -228,8 +228,8 @@ void speak(websocket &voice) {
   message = voice.receive();
   CHECK((message.flags & CURLWS_BINARY) && !message.bytes.empty() &&
         message.bytes.size() % 2 == 0);
-  for (unsigned i = 0; i < 80; ++i)
-    voice.text(R"({"type":"Speak","text":""})");
+  for (unsigned i = 0; i < 8; ++i)
+    voice.text(R"({"type":"Speak","text":"Queued speech. "})");
   voice.text(R"({"type":"Cl\u0065ar"})");
   do {
     message = voice.receive();
@@ -377,6 +377,23 @@ int main(int argc, char **argv) {
       websocket wire(argv[2], argv[3], token);
       if (mode == "speak") {
         speak(wire);
+      } else if (mode == "overload") {
+        CHECK(has(wire.receive(), R"("type":"Metadata")"));
+        std::string text = R"({"type":"Speak","text":")";
+        for (unsigned i = 0; i < 16; ++i)
+          text +=
+              "The window is open. Please take a moment to listen carefully. ";
+        text += "\"}";
+        wire.text(text);
+        for (unsigned i = 0; i < 40; ++i)
+          wire.text(R"({"type":"Speak","text":"Queued speech. "})");
+        for (;;) {
+          const auto incoming = wire.receive();
+          if (incoming.flags & CURLWS_CLOSE) {
+            wire.close(incoming, 1013);
+            break;
+          }
+        }
       } else if (mode == "invalid") {
         CHECK(has(wire.receive(), R"("type":"Metadata")"));
         wire.text("{");

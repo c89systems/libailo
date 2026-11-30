@@ -61,7 +61,6 @@ struct runtime {
       speech{nullptr, ailo_tts_http_handler_destroy};
   ailo_status open_voice(ailo_error *);
   ailo_status open_speech_handler(ailo_error *);
-  std::mutex vision_mutex;
   std::unique_ptr<ailo_vision_rfdetr, decltype(&ailo_vision_rfdetr_destroy)>
       rfdetr{nullptr, ailo_vision_rfdetr_destroy};
   std::unique_ptr<ailo_vision_yolo26, decltype(&ailo_vision_yolo26_destroy)>
