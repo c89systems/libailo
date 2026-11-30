@@ -13,3 +13,4 @@ vendor/vulkan-loader/patches/*.patch whitespace=-blank-at-eol,-blank-at-eof
 vendor/parakeet/patches/*.patch whitespace=-blank-at-eol
 vendor/pipewire/patches/*.patch whitespace=-blank-at-eol,-space-before-tab
 vendor/vox/patches/*.patch whitespace=-blank-at-eol
+vendor/glint/patches/*.patch whitespace=-blank-at-eol

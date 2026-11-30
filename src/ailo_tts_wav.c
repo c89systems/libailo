@@ -1,6 +1,7 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #include "ailo/tts.h"
 #include "ailo_error_internal.h"
+#include "ailo_tts_pcm_internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,10 +28,21 @@ static void put_dword(unsigned char *out, ailo_u32 n) {
   put_word(out + 2, n >> 16);
 }
 
-static int header(FILE *file, ailo_u32 bytes) {
-  unsigned char data[44];
+ailo_i16 ailo_tts_pcm16(float sample) {
+  if (sample >= 1.0f)
+    return 32767;
+  if (sample <= -1.0f)
+    return -32768;
+  return sample == sample ? (ailo_i16)(sample * 32768.0f) : 0;
+}
+
+void ailo_tts_pcm16_store(unsigned char *out, ailo_i16 sample) {
+  put_word(out, (ailo_u16)sample);
+}
+
+void ailo_tts_wav_header(unsigned char *data, ailo_u32 bytes) {
   memcpy(data, "RIFF", 4);
-  put_dword(data + 4, 36U + bytes);
+  put_dword(data + 4, bytes == UINT_MAX ? UINT_MAX : 36U + bytes);
   memcpy(data + 8, "WAVEfmt ", 8);
   put_dword(data + 16, 16);
   put_word(data + 20, 1);
@@ -41,6 +53,11 @@ static int header(FILE *file, ailo_u32 bytes) {
   put_word(data + 34, 16);
   memcpy(data + 36, "data", 4);
   put_dword(data + 40, bytes);
+}
+
+static int header(FILE *file, ailo_u32 bytes) {
+  unsigned char data[AILO_TTS_WAV_HEADER_BYTES];
+  ailo_tts_wav_header(data, bytes);
   return fwrite(data, 1, sizeof(data), file) == sizeof(data);
 }
 
@@ -76,8 +93,6 @@ int ailo_tts_wav_write(void *user, const float *pcm, size_t frames) {
   struct tts_wav_state *wav = self ? self->state : NULL;
   unsigned char bytes[1024];
   size_t count, i;
-  int value;
-  float sample;
 
   if (!wav || (!pcm && frames) || wav->failure)
     return -1;
@@ -87,18 +102,8 @@ int ailo_tts_wav_write(void *user, const float *pcm, size_t frames) {
   }
   while (frames) {
     count = frames < sizeof(bytes) / 2 ? frames : sizeof(bytes) / 2;
-    for (i = 0; i < count; ++i) {
-      sample = pcm[i];
-      if (sample >= 1.0f)
-        value = 32767;
-      else if (sample <= -1.0f)
-        value = -32768;
-      else if (sample == sample)
-        value = (int)(sample * 32768.0f);
-      else
-        value = 0;
-      put_word(bytes + 2 * i, (ailo_u32)value);
-    }
+    for (i = 0; i < count; ++i)
+      ailo_tts_pcm16_store(bytes + 2 * i, ailo_tts_pcm16(pcm[i]));
     if (fwrite(bytes, 2, count, wav->file) != count) {
       wav->failure = AILO_IO_FAILED;
       return -1;

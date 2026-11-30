@@ -36,3 +36,18 @@ Call `ailo_tts_stream_push` with UTF-8 fragments and call
 `ailo_tts_stream_finish` to speak the final unfinished sentence. The sink
 receives mono 24 kHz PCM on the caller’s thread as each segment is synthesized.
 An unfinished suffix can hold up to 8 KiB of input.
+## HTTP embedding
+
+Bind `ailo_tts_http_handler` from `ailo/tts_http.h` to
+`POST /v1/audio/speech`. The host supplies authentication and maps API
+model and voice names to loaded Kokoro voices through `resolve_voice`.
+One handler can serve concurrent requests.
+
+The request takes `input`, `model`, and `voice`, with optional `speed`
+and `response_format`. It defaults to MP3. Choose `opus`, `aac`, `flac`,
+`wav`, or signed 16-bit little-endian `pcm` as needed. Audio is mono.
+PCM uses 24 kHz. Streaming WAV uses unknown RIFF and data lengths and
+requires an EOF-aware reader. An Opus decoder reports the Ogg timebase
+of 48 kHz. With `stream_format: "sse"`, each delta contains base64 for the
+next bytes of the selected format. The final event reports zero billable
+tokens. Kokoro accepts an empty `instructions` field.

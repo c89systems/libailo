@@ -1,0 +1,290 @@
+Synchronize the lazy shared tables used by the double-precision encoders.
+Libailo runs independent 24 kHz mono streams on concurrent workers.
+
+--- a/src/aac_psy.cpp
++++ b/src/aac_psy.cpp
+@@ -9,6 +9,8 @@
+ #include "intmath.hpp"
+ 
+ #include <cmath>
++#include <functional>
++#include <mutex>
+ 
+ namespace glint {
+ namespace aac {
+@@ -28,12 +30,8 @@
+     T ath_rel[kMaxSfb];          // 10^((ath_db - ath_min - 96)/10)
+ };
+ 
+-// Single-slot cache keyed by sample rate (embedded-friendly; matches the
+-// GLINT_SMALL_BUFFERS pattern used by the MP3 mask models).
+-const MaskModel* get_model(int sr_index) {
+-    static MaskModel model;
+-    static int slot_sr = -1;
+-    if (slot_sr == sr_index) return &model;
++// Each sample rate publishes its immutable mask table once.
++void build_model(MaskModel& model, int sr_index) {
+ 
+     const uint16_t* swb = kSwbOffsetLong[sr_index];
+     const int nb = kNumSwbLong[sr_index];
+@@ -64,7 +62,13 @@
+         }
+     }
+     model.nb = nb;
+-    slot_sr = sr_index;
++}
++
++const MaskModel* get_model(int sr_index) {
++    static MaskModel models[kNumSampleRates];
++    static std::once_flag init[kNumSampleRates];
++    auto& model = models[sr_index];
++    std::call_once(init[sr_index], build_model, std::ref(model), sr_index);
+     return &model;
+ }
+ 
+@@ -173,10 +177,7 @@
+     T ath_rel[16];
+ };
+ 
+-const ShortMaskModel* get_short_model(int sr_index) {
+-    static ShortMaskModel model;
+-    static int slot_sr = -1;
+-    if (slot_sr == sr_index) return &model;
++void build_short_model(ShortMaskModel& model, int sr_index) {
+ 
+     const uint16_t* swb = kSwbOffsetShort[sr_index];
+     const int nb = kNumSwbShort[sr_index];
+@@ -208,7 +209,13 @@
+         }
+     }
+     model.nb = nb;
+-    slot_sr = sr_index;
++}
++
++const ShortMaskModel* get_short_model(int sr_index) {
++    static ShortMaskModel models[kNumSampleRates];
++    static std::once_flag init[kNumSampleRates];
++    auto& model = models[sr_index];
++    std::call_once(init[sr_index], build_short_model, std::ref(model), sr_index);
+     return &model;
+ }
+ 
+--- a/src/mdct.cpp
++++ b/src/mdct.cpp
+@@ -35,10 +35,8 @@
+ static double mdct_wincos_d_t[18][36];  // transposed for SIMD contiguous access
+ #endif
+ static double alias_cs_d[8], alias_ca_d[8];
+-static bool mdct_init = false;
+-
+-static void init_mdct_d() {
+-    if (mdct_init) return;
++
++static void build_mdct_d() {
+     constexpr double PI = 3.14159265358979323846;
+     for (int n = 0; n < 36; n++) {
+         double win = std::sin(PI / 36.0 * (n + 0.5));
+@@ -70,7 +68,11 @@
+         alias_cs_d[i] = 1.0 / std::sqrt(1.0 + c[i]*c[i]);
+         alias_ca_d[i] = c[i] / std::sqrt(1.0 + c[i]*c[i]);
+     }
+-    mdct_init = true;
++}
++
++static void init_mdct_d() {
++    static const bool ready = (build_mdct_d(), true);
++    (void)ready;
+ }
+ 
+ MDCT::MDCT() { reset(); init_mdct_d(); }
+@@ -231,17 +233,19 @@
+ 
+ static double short_win_d[12];
+ static double short_cos_d[12][6];
+-static bool short_mdct_init = false;
+-
+-static void init_short_mdct_d() {
+-    if (short_mdct_init) return;
++
++static void build_short_mdct_d() {
+     constexpr double PI = 3.14159265358979323846;
+     for (int n = 0; n < 12; n++) {
+         short_win_d[n] = std::sin(PI / 12.0 * (n + 0.5));
+         for (int k = 0; k < 6; k++)
+             short_cos_d[n][k] = std::cos(PI / 24.0 * (2.0*n + 7.0) * (2.0*k + 1.0));
+     }
+-    short_mdct_init = true;
++}
++
++static void init_short_mdct_d() {
++    static const bool ready = (build_short_mdct_d(), true);
++    (void)ready;
+ }
+ 
+ void MDCT::process_short(const double subband[32][18], double mdct_out[32][3][6]) {
+--- a/src/quantize.cpp
++++ b/src/quantize.cpp
+@@ -13,11 +13,11 @@
+ #include <vector>
+ #ifndef GLINT_NO_THREADS
+ #include <thread>
+-#include <mutex>
+ #include <atomic>
+ #include <condition_variable>
+ #endif
+ #include <functional>
++#include <mutex>
+ 
+ namespace glint {
+ 
+@@ -161,10 +161,8 @@
+     return static_cast<double>(a) * cr;             // a^(4/3)
+ }
+ #endif
+-static bool tables_init = false;
+-
+-static void init_quant_tables() {
+-    if (tables_init) return;
++
++static void build_quant_tables() {
+     for (int g = 0; g < 256; g++)
+         gain_table[g] = std::pow(2.0, -3.0 * (g - 210.0) / 16.0);
+ #ifndef GLINT_SMALL_BUFFERS
+@@ -180,7 +178,11 @@
+         sf_table[0][sf] = std::pow(2.0, 0.75 * sf * 0.5);   // sfs=0
+         sf_table[1][sf] = std::pow(2.0, 0.75 * sf * 1.0);   // sfs=1
+     }
+-    tables_init = true;
++}
++
++static void init_quant_tables() {
++    static const bool ready = (build_quant_tables(), true);
++    (void)ready;
+ }
+ 
+ // x^0.75 for the quantizer. Inputs are raw MDCT coefficients — almost all
+@@ -213,10 +215,10 @@
+     if (need) {
+ #else
+     static ShortWindowMap maps[6];
+-    static bool init[6] = {};
++    static std::once_flag init[6];
+     if (sr_index < 0 || sr_index > 5) sr_index = 0;
+     int slot = sr_index;
+-    if (!init[sr_index]) {
++    std::call_once(init[sr_index], [&] {
+ #endif
+         const int* sfb = tables::get_sfb_short_by_unified(sr_index);
+         int idx = 0;
+@@ -235,9 +237,10 @@
+             idx++;
+         }
+ #ifndef GLINT_SMALL_BUFFERS
+-        init[sr_index] = true;
++    });
++#else
++    }
+ #endif
+-    }
+     return &maps[slot];
+ }
+ 
+@@ -639,10 +642,10 @@
+         BandMaskModel& m = models[slot];
+ #else
+     static BandMaskModel models[6];
+-    static bool init[6] = {};
++    static std::once_flag init[6];
+     if (sr_index < 0 || sr_index > 5) sr_index = 0;
+     int slot = sr_index;
+-    if (!init[sr_index]) {
++    std::call_once(init[sr_index], [&] {
+         BandMaskModel& m = models[sr_index];
+ #endif
+         static const int rates[6] = { 44100, 48000, 32000, 22050, 24000, 16000 };
+@@ -665,9 +668,10 @@
+                 m.spread[b][j] = std::pow(10.0, s_db / 10.0);
+             }
+ #ifndef GLINT_SMALL_BUFFERS
+-        init[sr_index] = true;
++    });
++#else
++    }
+ #endif
+-    }
+     return &models[slot];
+ }
+ 
+@@ -729,10 +733,10 @@
+         ShortMaskModel& m = models[slot];
+ #else
+     static ShortMaskModel models[6];
+-    static bool init[6] = {};
++    static std::once_flag init[6];
+     if (sr_index < 0 || sr_index > 5) sr_index = 0;
+     int slot = sr_index;
+-    if (!init[sr_index]) {
++    std::call_once(init[sr_index], [&] {
+         ShortMaskModel& m = models[sr_index];
+ #endif
+         static const int rates[6] = { 44100, 48000, 32000, 22050, 24000, 16000 };
+@@ -754,9 +758,10 @@
+                 m.spread[b][j] = std::pow(10.0, s_db / 10.0);
+             }
+ #ifndef GLINT_SMALL_BUFFERS
+-        init[sr_index] = true;
++    });
++#else
++    }
+ #endif
+-    }
+     return &models[slot];
+ }
+ 
+--- a/src/simd.hpp
++++ b/src/simd.hpp
+@@ -5,6 +5,7 @@
+ #define GLINT_SIMD_HPP
+ 
+ #include "glint/glint.h"
++#include <atomic>
+ 
+ #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+ #include <intrin.h>  // __cpuid, __cpuidex, _xgetbv
+@@ -15,7 +16,7 @@
+ // Runtime SIMD level, set during glint_create() based on glint_config.simd.
+ // Checked in hot loops to select the code path.
+ // Values match glint_simd enum: 0=auto, 1=avx, 2=sse2, 3=none.
+-inline int g_simd_level = 0;  // 0 = not yet initialized
++inline std::atomic<int> g_simd_level{0};  // 0 = not yet initialized
+ 
+ // Detect best available SIMD at runtime
+ inline int detect_simd() {
+--- a/src/tables.hpp
++++ b/src/tables.hpp
+@@ -912,10 +912,8 @@
+ // Runtime initialization
+ // ---------------------------------------------------------------------------
+ 
+-inline bool tables_initialized = false;
+-
+-inline void init_tables() {
+-    if (tables_initialized) return;
++
++inline void build_tables() {
+ 
+     // ----- Analysis window (512 coefficients) -----
+     // Convert the exact ISO 11172-3 Table C.1 coefficients to Q31 fixed-point.
+@@ -1020,7 +1018,11 @@
+     }
+ #endif
+ 
+-    tables_initialized = true;
++}
++
++inline void init_tables() {
++    static const bool ready = (build_tables(), true);
++    (void)ready;
+ }
+ 
+ // ---------------------------------------------------------------------------

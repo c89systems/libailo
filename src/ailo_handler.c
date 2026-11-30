@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "ailo/handler.h"
 #include "ailo_error_internal.h"
+#include "ailo_http_exchange_internal.h"
 #include <errno.h>
 #include <lonejson.h>
 #include <openssl/rand.h>
@@ -166,18 +167,18 @@ static int header(const char *input, char *output, size_t capacity) {
   }
   return 0;
 }
-static ailo_status validate(handler_state *state,
+static ailo_status validate(const ailo_http_exchange_config *config,
                             const ailo_http_request *request,
                             ailo_api_info *info, ailo_error *error) {
   char value[129];
   int valid;
-  if (strnlen(request->target, state->config.max_target_bytes + 1) >
-      state->config.max_target_bytes) {
+  if (strnlen(request->target, config->max_target_bytes + 1) >
+      config->max_target_bytes) {
     info->http_status = 414;
     return ailo_error_set(error, AILO_OUT_OF_RANGE,
                           "API request target is too long");
   }
-  if (request->body_size > state->config.max_body_bytes) {
+  if (request->body_size > config->max_body_bytes) {
     info->http_status = 413;
     return ailo_error_set(error, AILO_OUT_OF_RANGE,
                           "API request body is too large");
@@ -255,23 +256,23 @@ void ailo_handler_destroy(ailo_handler *receiver) {
   }
   free(receiver);
 }
-ailo_status ailo_handler_handle(ailo_handler *receiver,
-                                const ailo_http_request *request,
-                                const ailo_http_transport *transport,
-                                ailo_handler_info *info, ailo_error *error) {
+ailo_status ailo_http_exchange_run(const ailo_http_exchange_config *config,
+                                   ailo_status admission,
+                                   const ailo_http_request *request,
+                                   const ailo_http_transport *transport,
+                                   ailo_handler_info *info, ailo_error *error) {
   static const char hex[] = "0123456789abcdef";
-  handler_state *state;
   exchange call;
   ailo_error diagnostic;
   ailo_status status, emitted;
   unsigned char random[16];
   size_t i;
-  int lock, accepted, reply_ready;
+  int accepted, reply_ready;
   if (info)
     memset(info, 0, sizeof(*info));
-  if (!receiver || !receiver->state || !request || !transport || !info ||
-      !transport->begin || !transport->write || !transport->finish ||
-      !transport->abort || !request->method || !request->target ||
+  if (!request || !transport || !info || !transport->begin ||
+      !transport->write || !transport->finish || !transport->abort ||
+      !request->method || !request->target ||
       (!request->body && request->body_size))
     return ailo_error_set(
         error, AILO_INVALID_ARGUMENT,
@@ -284,24 +285,19 @@ ailo_status ailo_handler_handle(ailo_handler *receiver,
     info->request_id[4 + 2 * i] = hex[random[i] >> 4];
     info->request_id[5 + 2 * i] = hex[random[i] & 15];
   }
-  state = (handler_state *)receiver->state;
   call.transport = transport;
   call.info = info;
   call.transport_failure = AILO_OK;
   reply_ready = 0;
   memset(&diagnostic, 0, sizeof(diagnostic));
-  lock = pthread_mutex_trylock(&state->mutex);
-  if (lock) {
-    info->api.http_status = lock == EBUSY ? 503 : 500;
-    status = ailo_error_set(&diagnostic,
-                            lock == EBUSY ? AILO_BUSY : AILO_INTERNAL_ERROR,
-                            "Handler is unavailable");
+  if (admission != AILO_OK) {
+    info->api.http_status = admission == AILO_BUSY ? 503 : 500;
+    status = ailo_error_set(&diagnostic, admission, "Handler is unavailable");
   } else {
-    status = validate(state, request, &info->api, &diagnostic);
+    status = validate(config, request, &info->api, &diagnostic);
     if (status == AILO_OK)
-      status = ailo_client_handle(
-          state->config.client, request->method, request->target, request->body,
-          request->body_size, forward, &call, &info->api, &diagnostic);
+      status = config->dispatch(config->user, request, forward, &call,
+                                &info->api, &diagnostic);
   }
   if (status == AILO_OK)
     reply_ready = 1;
@@ -339,9 +335,44 @@ ailo_status ailo_handler_handle(ailo_handler *receiver,
     info->aborted = 1;
     transport->abort(transport->user_data);
   }
-  if (!lock)
-    pthread_mutex_unlock(&state->mutex);
   if (error)
     *error = diagnostic;
+  return status;
+}
+
+static ailo_status llm_dispatch(void *user, const ailo_http_request *request,
+                                ailo_output_sink sink, void *sink_user,
+                                ailo_api_info *info, ailo_error *error) {
+  return ailo_client_handle((ailo_client *)user, request->method,
+                            request->target, request->body, request->body_size,
+                            sink, sink_user, info, error);
+}
+
+ailo_status ailo_handler_handle(ailo_handler *receiver,
+                                const ailo_http_request *request,
+                                const ailo_http_transport *transport,
+                                ailo_handler_info *info, ailo_error *error) {
+  handler_state *state;
+  ailo_http_exchange_config config;
+  ailo_status status;
+  int lock;
+  if (!receiver || !receiver->state) {
+    if (info)
+      memset(info, 0, sizeof(*info));
+    return ailo_error_set(error, AILO_INVALID_ARGUMENT, "Handler is required");
+  }
+  state = (handler_state *)receiver->state;
+  config.dispatch = llm_dispatch;
+  config.user = state->config.client;
+  config.max_body_bytes = state->config.max_body_bytes;
+  config.max_target_bytes = state->config.max_target_bytes;
+  lock = pthread_mutex_trylock(&state->mutex);
+  status = ailo_http_exchange_run(&config,
+                                  !lock           ? AILO_OK
+                                  : lock == EBUSY ? AILO_BUSY
+                                                  : AILO_INTERNAL_ERROR,
+                                  request, transport, info, error);
+  if (!lock)
+    pthread_mutex_unlock(&state->mutex);
   return status;
 }

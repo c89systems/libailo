@@ -12,6 +12,7 @@ tests/test_speech_files.cmake
 vendor/llama/patches/0014-avoid-json-pointer-key-comparison.patch
 TODO.md
 cmake/AiloSpeech.cmake
+cmake/AiloAudioCodecs.cmake
 cmake/AiloKnurlTests.cmake
 cmake/server-dependencies.json
 tests/knurl_bearer_fixture.c
@@ -26,10 +27,16 @@ include/ailo/speech.h
 include/ailo/speech_receiver.h
 include/ailo/transcription.h
 include/ailo/tts.h
+include/ailo/tts_http.h
 scripts/build-pipewire.sh
 src/ailo_audio_capture.c
 src/ailo_audio_playback.c
 src/ailo_tts.c
+src/ailo_tts_encode.cpp
+src/ailo_tts_encode_internal.hpp
+src/ailo_tts_http.cpp
+src/ailo_http_exchange_internal.h
+src/ailo_tts_pcm_internal.h
 src/ailo_model_defaults.hpp
 src/ailo_tts_wav.c
 src/ailo_speech.cpp
@@ -43,6 +50,9 @@ scripts/convert_speech_punctuation.py
 tests/speech.c
 tests/transcription.c
 tests/tts.c
+tests/tts_encode.cpp
+tests/tts_http.c
+tests/test_tts_encode.sh
 tests/tts_worker_failure.c
 scripts/tts.sh
 tests/test_speech_example.sh
@@ -52,6 +62,8 @@ vendor/parakeet/patches/0001-embed-streaming-backend.patch
 vendor/parakeet/patches/0002-widen-streaming-counters.patch
 vendor/parakeet/patches/0003-expose-live-speaker-inputs.patch
 vendor/parakeet/patches/series
+vendor/glint/patches/series
+vendor/glint/patches/0001-synchronize-encoder-tables.patch
 vendor/pipewire/patches/0001-builtin-capture-client.patch
 vendor/pipewire/patches/series
 vendor/vox/patches/0001-guard-glibc-cpu-dispatch.patch

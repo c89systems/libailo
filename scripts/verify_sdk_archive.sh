@@ -65,8 +65,11 @@ rg -q "^target=$target$" "$sdk/share/ailo/package.txt"
 rg -q "#define AILO_VERSION \"$version\"" "$sdk/include/ailo/version.h"
 for file in include/ailo/speech.h include/ailo/audio_capture.h include/ailo/speech_receiver.h \
     include/ailo/transcription.h lib/ailo/native/libopus.a share/ailo/licenses/opus.txt \
+    lib/ailo/native/libailo-glint.a share/ailo/licenses/glint.txt \
+    lib/ailo/native/libailo-opusenc.a share/ailo/licenses/libopusenc-notices.txt \
+    lib/ailo/native/libFLAC.a share/ailo/licenses/flac.txt \
     lib/ailo/native/libailo-parakeet.a share/ailo/licenses/parakeet.txt \
-    share/doc/ailo/examples/transcribe.c include/ailo/tts.h include/ailo/audio_playback.h \
+    share/doc/ailo/examples/transcribe.c include/ailo/tts.h include/ailo/tts_http.h include/ailo/audio_playback.h \
     lib/ailo/native/libailo-vox.a share/ailo/licenses/vox.txt share/doc/ailo/examples/synthesize.c; do
   [[ -f "$sdk/$file" ]] || { printf 'sdk-verify: missing speech payload %s\n' "$file" >&2; exit 1; }
 done

@@ -8,6 +8,7 @@
 #include "ailo/speech.h"
 #include "ailo/transcription.h"
 #include "ailo/tts.h"
+#include "ailo/tts_http.h"
 #include "ailo/version.h"
 #include "ailo/vision_rfdetr.h"
 #include "ailo/vision_yolo26.h"
@@ -170,6 +171,7 @@ int main(int argc, char **argv) {
   const char *native_version = NULL;
   if (argc != 2)
     return 2;
+  ailo_tts_http_handler_destroy(NULL);
   if (ailo_speech_stream_finish(NULL, &error) != AILO_INVALID_ARGUMENT ||
       ailo_transcription_finish(NULL, &error) != AILO_INVALID_ARGUMENT ||
       ailo_audio_capture_open(NULL, &error) != AILO_INVALID_ARGUMENT)

@@ -106,6 +106,9 @@ ailo_tts_stream_open
 ailo_tts_stream_push
 ailo_tts_stream_finish
 ailo_tts_stream_close
+ailo_tts_http_handler_new
+ailo_tts_http_handler_handle
+ailo_tts_http_handler_destroy
 ailo_tts_wav_open
 ailo_tts_wav_write
 ailo_tts_wav_close
