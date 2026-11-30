@@ -1,4 +1,6 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
+#include "ailo_error_internal.h"
+#include "ailo_tts_http_internal.hpp"
 #include "server.hpp"
 
 #include <openssl/sha.h>
@@ -14,16 +16,25 @@ namespace {
 constexpr unsigned api_body_limit = 8U * 1024 * 1024;
 constexpr unsigned speech_body_limit = 64U * 1024;
 constexpr unsigned vision_body_limit = 32U * 1024 * 1024;
+constexpr unsigned aggregate_body_limit = 64U * 1024 * 1024;
 constexpr unsigned target_limit = 16384;
 
-const ailo_tts_model *resolve_voice(void *user, const char *model,
-                                    const char *voice) {
-  const auto &app = *static_cast<const runtime *>(user);
+ailo_status resolve_voice(void *user, const char *model, const char *voice,
+                          const ailo_tts_model **engine, ailo_error *error) {
+  auto &app = *static_cast<runtime *>(user);
   const char *speaker = app.options.speaker ? app.options.speaker : "af_heart";
-  return (!std::strcmp(model, "kokoro") || !std::strcmp(model, "tts-1")) &&
-                 (!std::strcmp(voice, speaker) || !std::strcmp(voice, "alloy"))
-             ? app.voice.get()
-             : nullptr;
+  if ((std::strcmp(model, "kokoro") && std::strcmp(model, "tts-1")) ||
+      (std::strcmp(voice, speaker) && std::strcmp(voice, "alloy")))
+    return AILO_OK; // The handler reports the missing binding.
+  ailo_error diagnostic{};
+  if (app.open_voice(&diagnostic) != AILO_OK) {
+    std::fprintf(stderr, "ailo: could not open speech model: %s\n",
+                 diagnostic.message);
+    return ailo_error_set(error, AILO_INTERNAL_ERROR,
+                          "Speech model is unavailable");
+  }
+  *engine = app.voice.get();
+  return AILO_OK;
 }
 
 std::string copy(knurl_bytes bytes) {
@@ -72,8 +83,16 @@ knurl_status unavailable(knurl_response *response, int code,
 }
 
 struct job {
-  explicit job(runtime &app) : app(app) {}
+  job(runtime &app, unsigned body_bytes) : app(app), body_bytes(body_bytes) {
+    ++app.active_http;
+    app.reserved_body_bytes += body_bytes;
+  }
+  ~job() {
+    --app.active_http;
+    app.reserved_body_bytes -= body_bytes;
+  }
   runtime &app;
+  const unsigned body_bytes;
   // Only the owner loop reads, clears or releases these handles.
   knurl_response *response = nullptr;
   knurl_task *admitted = nullptr;
@@ -212,11 +231,8 @@ struct job {
     };
     ailo_status status;
     if (route == AILO_ROUTE_SPEECH) {
-      status = app.open_speech(&diagnostic);
-      if (status == AILO_OK) {
-        mounted.speech = app.speech.get();
-        status = dispatch();
-      }
+      mounted.speech = app.speech.get();
+      status = dispatch();
     } else if (route == AILO_ROUTE_ROBOFLOW) {
       // Only the active vision request publishes the shared cancellation
       // handle. A rejected request cannot cancel another user's inference.
@@ -310,6 +326,8 @@ void retire(knurl_task *, knurl_status status, const knurl_error *,
 knurl_status body(knurl_request *, const void *bytes, size_t size,
                   size_t *consumed, void *opaque, knurl_error *) {
   auto &self = *static_cast<job *>(opaque);
+  if (size > self.body_bytes - self.body.size())
+    return KNURL_LIMIT;
   try {
     self.body.append(static_cast<const char *>(bytes), size);
     *consumed = size;
@@ -363,13 +381,11 @@ knurl_status headers(knurl_request *request, knurl_request_plan *plan,
                                 error);
   }
   try {
-    auto state = std::make_unique<job>(app);
-    state->response = knurl_request_response(request);
-    state->method = copy(knurl_request_method_token(request));
-    state->target = copy(knurl_request_target(request));
-    state->route = ailo_route_for_target(state->target.c_str());
+    auto *response = knurl_request_response(request);
+    auto target = copy(knurl_request_target(request));
+    const auto route = ailo_route_for_target(target.c_str());
     unsigned body_limit;
-    switch (state->route) {
+    switch (route) {
     case AILO_ROUTE_OPENAI:
       body_limit = api_body_limit;
       break;
@@ -386,10 +402,37 @@ knurl_status headers(knurl_request *request, knurl_request_plan *plan,
       plan->disposition = KNURL_REQUEST_REPLY;
       const char message[] = "{\"error\":{\"message\":\"Unknown API route\","
                              "\"type\":\"invalid_request_error\"}}";
-      return knurl_response_bytes(state->response, 404, "application/json",
+      return knurl_response_bytes(response, 404, "application/json",
                                   {message, sizeof(message) - 1}, error);
     }
     }
+    int length_present = 0;
+    knurl_u64 length{};
+    const auto framed =
+        knurl_request_content_length(request, &length_present, &length, error);
+    if (framed != KNURL_OK)
+      return framed;
+    if (length_present && (length.high || length.low > body_limit)) {
+      plan->disposition = KNURL_REQUEST_REPLY;
+      const char message[] = "Request body is too large\n";
+      return knurl_response_bytes(response, 413, "text/plain",
+                                  {message, sizeof(message) - 1}, error);
+    }
+    // Reserve capacity before reading any body bytes. Unframed bodies are
+    // charged the route maximum. A disconnected worker keeps its reservation
+    // until it retires and its request storage can be freed.
+    const unsigned reservation = length_present ? length.low : body_limit;
+    if (app.active_http == http_requests ||
+        reservation > aggregate_body_limit - app.reserved_body_bytes) {
+      plan->disposition = KNURL_REQUEST_REPLY;
+      return unavailable(response, 503, error);
+    }
+    auto state = std::make_unique<job>(app, reservation);
+    state->body.reserve(reservation);
+    state->response = response;
+    state->method = copy(knurl_request_method_token(request));
+    state->target = std::move(target);
+    state->route = route;
     state->type = header(request, "Content-Type");
     state->encoding = header(request, "Content-Encoding");
     state->identity = tenant(*identity, app.options);
@@ -409,24 +452,24 @@ knurl_status headers(knurl_request *request, knurl_request_plan *plan,
 }
 } // namespace
 
-ailo_status runtime::open_speech(ailo_error *error) {
+ailo_status runtime::open_voice(ailo_error *error) {
   std::lock_guard<std::mutex> lock(tts_mutex);
-  if (speech)
+  if (voice)
     return AILO_OK;
-  if (!voice) {
-    ailo_tts_model_config config{};
-    config.source.local_path = options.tts_model;
-    config.source.offline = options.offline;
-    config.speaker = options.speaker;
-    ailo_tts_model *raw = nullptr;
-    const auto status = ailo_tts_model_open(&config, &raw, error);
-    if (status != AILO_OK)
-      return status;
+  ailo_tts_model_config config{};
+  config.source.local_path = options.tts_model;
+  config.source.offline = options.offline;
+  config.speaker = options.speaker;
+  ailo_tts_model *raw = nullptr;
+  const auto status = ailo_tts_model_open(&config, &raw, error);
+  if (status == AILO_OK)
     voice.reset(raw);
-  }
-  const ailo_tts_http_config config{resolve_voice, this};
+  return status;
+}
+
+ailo_status runtime::open_speech_handler(ailo_error *error) {
   ailo_tts_http_handler *raw = nullptr;
-  const auto status = ailo_tts_http_handler_new(&config, &raw, error);
+  const auto status = tts::http_handler_new(resolve_voice, this, &raw, error);
   if (status == AILO_OK)
     speech.reset(raw);
   return status;

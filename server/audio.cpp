@@ -160,7 +160,7 @@ struct connection {
     const ailo_audio_ws_transport transport{this, send, finish};
     if (!speak)
       return open_listener(transport, session, error);
-    const auto status = app.open_speech(error);
+    const auto status = app.open_voice(error);
     if (status != AILO_OK)
       return status;
     ailo_speak_ws_config config{};

@@ -10,6 +10,7 @@
 namespace ailo::server {
 inline constexpr const char *auth_policy = "ailo";
 inline constexpr unsigned audio_sessions = 6;
+inline constexpr unsigned http_requests = 16;
 
 struct settings {
   const char *bind = "127.0.0.1";
@@ -45,6 +46,8 @@ struct runtime {
   explicit runtime(const settings &options) : options(options) {}
   const settings options;
   knurl_task_pool *pool = nullptr; // Owner loop only, owned by libknurl.
+  unsigned active_http = 0;
+  unsigned reserved_body_bytes = 0;
   // An idle live stream holds a worker. Reserve HTTP capacity independently.
   knurl_task_pool *audio_pool = nullptr;
   unsigned active_audio = 0;
@@ -54,7 +57,8 @@ struct runtime {
   std::unique_ptr<ailo_tts_http_handler,
                   decltype(&ailo_tts_http_handler_destroy)>
       speech{nullptr, ailo_tts_http_handler_destroy};
-  ailo_status open_speech(ailo_error *);
+  ailo_status open_voice(ailo_error *);
+  ailo_status open_speech_handler(ailo_error *);
   std::mutex vision_mutex;
   std::unique_ptr<ailo_vision_rfdetr, decltype(&ailo_vision_rfdetr_destroy)>
       rfdetr{nullptr, ailo_vision_rfdetr_destroy};

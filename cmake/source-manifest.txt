@@ -46,6 +46,7 @@ src/ailo_audio_playback.c
 src/ailo_tts.c
 src/ailo_tts_encode.cpp
 src/ailo_tts_encode_internal.hpp
+src/ailo_tts_http_internal.hpp
 src/ailo_tts_http.cpp
 src/ailo_audio_ws.cpp
 src/ailo_audio_ws_internal.hpp

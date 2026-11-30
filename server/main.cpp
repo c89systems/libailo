@@ -121,10 +121,14 @@ knurl_status start_worker(knurl_server *server, const knurl_process_context *,
   knurl_task_pool_config config;
   knurl_task_pool_config_init(&config);
   config.threads = 6;
-  config.max_tasks = 16;
+  config.max_tasks = http_requests;
   auto &app = *static_cast<runtime *>(opaque);
+  ailo_error diagnostic{};
+  if (app.open_speech_handler(&diagnostic) != AILO_OK) {
+    std::fprintf(stderr, "ailo: speech setup failed: %s\n", diagnostic.message);
+    return KNURL_STATE;
+  }
   if (app.options.has_vision()) {
-    ailo_error diagnostic{};
     if (app.open_vision(&diagnostic) != AILO_OK) {
       std::fprintf(stderr, "ailo: vision setup failed: %s\n",
                    diagnostic.message);

@@ -68,21 +68,24 @@ if [[ -n "$audio_fixture" && -n "$asr_model" && -n "$asr_vad" &&
 else
   asr_pcm=
 fi
-"$binary" serve --port 0 --tls-cert "$work/cert.pem" --tls-key "$work/key.pem" \
-  --auth-store "$store" --state-dir "$work/state" --store-key "$work/pouch.key" \
-  --model "$model" --offline "${opts[@]}" >"$work/port" 2>"$work/server.log" &
-server=$!
-for ((attempt=0; attempt<100; ++attempt)); do
-  [[ ! -s "$work/port" ]] || break
-  kill -0 "$server" || break
-  sleep 0.05
-done
-read -r name listening on port_label port <"$work/port"
-[[ "$name $listening $on $port_label" == 'ailo listening on port' &&
-  "$port" =~ ^[0-9]+$ ]]
-
-curl_options=(--noproxy '*' --cacert "$work/ca.pem" --max-time 30 --no-buffer
-  --resolve "localhost:$port:127.0.0.1" --silent --show-error)
+start_server() {
+  local attempt name listening on port_label
+  : >"$work/port"
+  "$binary" serve --port 0 --tls-cert "$work/cert.pem" --tls-key "$work/key.pem" \
+    --auth-store "$store" --state-dir "$work/state" --store-key "$work/pouch.key" \
+    --model "$model" --offline "$@" >"$work/port" 2>"$work/server.log" &
+  server=$!
+  for ((attempt=0; attempt<100; ++attempt)); do
+    [[ ! -s "$work/port" ]] || break
+    kill -0 "$server" || break
+    sleep 0.05
+  done
+  read -r name listening on port_label port <"$work/port"
+  [[ "$name $listening $on $port_label" == 'ailo listening on port' &&
+    "$port" =~ ^[0-9]+$ ]]
+  curl_options=(--noproxy '*' --cacert "$work/ca.pem" --max-time 30 --no-buffer
+    --resolve "localhost:$port:127.0.0.1" --silent --show-error)
+}
 request() {
   local expected=$1 token=$2 path=$3 status
   shift 3
@@ -99,6 +102,7 @@ request() {
     { printf '%s: expected HTTP %s, got %s\n' "$path" "$expected" "$status" >&2; return 1; }
 }
 
+start_server "${opts[@]}"
 request 401 '' /v1/models
 request 401 invalid /v1/models
 request 200 "$alice" /v1/models
@@ -106,6 +110,10 @@ jq -e '.object == "list" and .data[0].id == "ailo"' "$work/body" >/dev/null
 request 200 "$bob" /v1/models
 request 404 "$alice" /v1/unknown
 request 405 "$alice" /v1/models --data ''
+if [[ -n "$audio_fixture" ]]; then
+  "$audio_fixture" upload-admission "https://localhost:$port" "$work/ca.pem" <<<"$alice"
+  request 200 "$alice" /v1/models
+fi
 upgrade=(--http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket'
   -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==')
 for route in /v1/listen /v1/speak; do
@@ -223,6 +231,21 @@ if [[ -n "$asr_pcm" && -n "$remote_sdk" ]]; then
     done
   fi
 fi
+kill -TERM "$server"
+wait "$server"
+server=
+
+start_server --tts-model "$work/missing.tmod"
+request 405 "$bob" /v1/audio/speech
+request 400 "$bob" /v1/audio/speech --json '{'
+request 404 "$bob" /v1/audio/speech --json '{"model":"unknown","voice":"alloy","input":"Hello."}'
+if rg -q 'could not open speech model' "$work/server.log"; then
+  printf 'Invalid speech request attempted to open a model\n' >&2
+  exit 1
+fi
+request 500 "$bob" /v1/audio/speech --json '{"model":"kokoro","voice":"alloy","input":"Hello."}'
+jq -e '.error.type == "server_error"' "$work/speech.pcm" >/dev/null
+rg -q 'could not open speech model' "$work/server.log"
 kill -TERM "$server"
 wait "$server"
 server=

@@ -1,11 +1,11 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
-#include "ailo/tts_http.h"
 #include "ailo_decimal_internal.hpp"
 #include "ailo_error_internal.h"
 #include "ailo_http_exchange_internal.h"
 #include "ailo_media_internal.hpp"
 #include "ailo_store_internal.hpp"
 #include "ailo_tts_encode_internal.hpp"
+#include "ailo_tts_http_internal.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -24,6 +24,7 @@ constexpr size_t text_limit = 4096;
 
 struct handler_state {
   ailo_tts_http_config config;
+  ailo::tts::lazy_voice_resolver lazy_resolver;
   ailo_tts_http_handler handle;
 };
 
@@ -166,7 +167,8 @@ ailo_status speak(const ailo_tts_model *model, std::string_view text,
 ailo_status dispatch(void *user, const ailo_http_request *request,
                      ailo_output_sink sink, void *sink_user,
                      ailo_api_info *info, ailo_error *error) {
-  const auto &config = static_cast<handler_state *>(user)->config;
+  const auto &state = *static_cast<handler_state *>(user);
+  const auto &config = state.config;
   try {
     if (std::strcmp(request->target, AILO_TTS_HTTP_PATH))
       throw failure(AILO_NOT_FOUND, "Unknown speech endpoint");
@@ -208,8 +210,17 @@ ailo_status dispatch(void *user, const ailo_http_request *request,
 
     // These views refer to complete std::string fields. The resolver gets
     // NUL-terminated names and the host controls which models are exposed.
-    const auto *engine =
-        config.resolve_voice(config.user, model.data(), voice.data());
+    const ailo_tts_model *engine = nullptr;
+    if (state.lazy_resolver) {
+      const auto status = state.lazy_resolver(config.user, model.data(),
+                                              voice.data(), &engine, error);
+      if (status != AILO_OK) {
+        info->http_status = ailo::client::api_http_status(status);
+        return status;
+      }
+    } else {
+      engine = config.resolve_voice(config.user, model.data(), voice.data());
+    }
     if (!engine)
       throw failure(AILO_NOT_FOUND, "Unknown speech model or voice");
     speech_output out{sink, sink_user, *info, format == "sse"};
@@ -231,19 +242,19 @@ ailo_status dispatch(void *user, const ailo_http_request *request,
                           "Speech synthesis failed");
   }
 }
-} // namespace
 
-AILO_PUBLIC ailo_status
-ailo_tts_http_handler_new(const ailo_tts_http_config *config,
-                          ailo_tts_http_handler **out, ailo_error *error) {
+ailo_status make_handler(ailo_tts_http_config config,
+                         ailo::tts::lazy_voice_resolver lazy_resolver,
+                         ailo_tts_http_handler **out, ailo_error *error) {
   ailo_error_clear(error);
   if (out)
     *out = nullptr;
-  if (!config || !out || !config->resolve_voice)
+  if (!out || !(config.resolve_voice || lazy_resolver))
     return ailo_error_set(error, AILO_INVALID_ARGUMENT,
                           "A voice resolver is required");
   auto *state = new (std::nothrow) handler_state{
-      *config,
+      config,
+      lazy_resolver,
       {nullptr, ailo_tts_http_handler_handle, ailo_tts_http_handler_destroy}};
   if (!state)
     return ailo_error_set(error, AILO_NO_MEMORY,
@@ -251,6 +262,20 @@ ailo_tts_http_handler_new(const ailo_tts_http_config *config,
   state->handle.state = state;
   *out = &state->handle;
   return AILO_OK;
+}
+} // namespace
+
+ailo_status ailo::tts::http_handler_new(lazy_voice_resolver resolver,
+                                        void *user, ailo_tts_http_handler **out,
+                                        ailo_error *error) {
+  return make_handler({nullptr, user}, resolver, out, error);
+}
+
+AILO_PUBLIC ailo_status
+ailo_tts_http_handler_new(const ailo_tts_http_config *config,
+                          ailo_tts_http_handler **out, ailo_error *error) {
+  return make_handler(config ? *config : ailo_tts_http_config{}, nullptr, out,
+                      error);
 }
 
 AILO_PUBLIC ailo_status ailo_tts_http_handler_handle(

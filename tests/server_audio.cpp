@@ -19,6 +19,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace {
 using namespace std::chrono_literals;
@@ -35,6 +36,94 @@ void check_curl(CURLcode code) {
     throw std::runtime_error(curl_easy_strerror(code));
 }
 
+bool ready(curl_socket_t fd, short events, clock_type::time_point deadline) {
+  for (;;) {
+    const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
+        deadline - clock_type::now());
+    if (remaining <= 0ms)
+      return false;
+    pollfd poller{fd, events, 0};
+    const auto n = poll(&poller, 1, static_cast<int>(remaining.count()));
+    if (n >= 0)
+      return n > 0;
+    CHECK(errno == EINTR);
+  }
+}
+
+using curl_handle = std::unique_ptr<CURL, decltype(&curl_easy_cleanup)>;
+
+curl_handle expect_upload(const char *url, const char *ca,
+                          const std::string &token, unsigned bytes,
+                          unsigned expected) {
+  curl_handle curl(curl_easy_init(), curl_easy_cleanup);
+  CHECK(curl);
+  check_curl(curl_easy_setopt(curl.get(), CURLOPT_URL, url));
+  check_curl(curl_easy_setopt(curl.get(), CURLOPT_CAINFO, ca));
+  check_curl(curl_easy_setopt(curl.get(), CURLOPT_NOPROXY, "*"));
+  check_curl(curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, 8000L));
+  check_curl(curl_easy_setopt(curl.get(), CURLOPT_HTTP_VERSION,
+                              CURL_HTTP_VERSION_1_1));
+  check_curl(curl_easy_setopt(curl.get(), CURLOPT_CONNECT_ONLY, 1L));
+  check_curl(curl_easy_perform(curl.get()));
+  curl_socket_t fd = CURL_SOCKET_BAD;
+  check_curl(curl_easy_getinfo(curl.get(), CURLINFO_ACTIVESOCKET, &fd));
+  CHECK(fd != CURL_SOCKET_BAD);
+
+  const std::string headers =
+      "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n"
+      "Expect: 100-continue\r\nAuthorization: Bearer " +
+      token + "\r\nContent-Type: application/json\r\nContent-Length: " +
+      std::to_string(bytes) + "\r\n\r\n";
+  const auto deadline = clock_type::now() + 5s;
+  std::string_view remaining(headers);
+  while (!remaining.empty()) {
+    size_t sent = 0;
+    const auto code =
+        curl_easy_send(curl.get(), remaining.data(), remaining.size(), &sent);
+    if (code == CURLE_AGAIN) {
+      CHECK(ready(fd, POLLOUT, deadline));
+      continue;
+    }
+    check_curl(code);
+    CHECK(sent > 0 && sent <= remaining.size());
+    remaining.remove_prefix(sent);
+  }
+
+  std::string response;
+  while (response.find("\r\n") == std::string::npos) {
+    char buffer[1024];
+    size_t got = 0;
+    const auto code = curl_easy_recv(curl.get(), buffer, sizeof(buffer), &got);
+    if (code == CURLE_AGAIN) {
+      CHECK(ready(fd, POLLIN, deadline));
+      continue;
+    }
+    check_curl(code);
+    CHECK(got && response.size() < sizeof(buffer));
+    response.append(buffer, got);
+  }
+  const auto prefix = "HTTP/1.1 " + std::to_string(expected) + " ";
+  if (response.compare(0, prefix.size(), prefix))
+    throw std::runtime_error("Expected HTTP " + std::to_string(expected) +
+                             ", received " +
+                             response.substr(0, response.find("\r\n")));
+  return curl;
+}
+
+void upload_admission(const char *url, const char *ca,
+                      const std::string &token) {
+  constexpr unsigned max_bytes = 8U * 1024 * 1024;
+  expect_upload(url, ca, token, max_bytes + 1, 413);
+  std::vector<curl_handle> active;
+  for (unsigned i = 0; i < 8; ++i)
+    active.push_back(expect_upload(url, ca, token, max_bytes, 100));
+  expect_upload(url, ca, token, 1, 503);
+  active.clear();
+  for (unsigned i = 0; i < 16; ++i)
+    active.push_back(expect_upload(url, ca, token, 1, 100));
+  expect_upload(url, ca, token, 1, 503);
+}
+
 struct frame {
   unsigned flags = 0;
   std::string bytes;
@@ -43,8 +132,7 @@ struct frame {
 struct websocket {
   std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers{
       nullptr, curl_slist_free_all};
-  std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl{curl_easy_init(),
-                                                           curl_easy_cleanup};
+  curl_handle curl{curl_easy_init(), curl_easy_cleanup};
   curl_socket_t fd = CURL_SOCKET_BAD;
   frame partial;
 
@@ -64,20 +152,6 @@ struct websocket {
     CHECK(fd != CURL_SOCKET_BAD);
   }
 
-  bool ready(short events, clock_type::time_point deadline) const {
-    for (;;) {
-      const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
-          deadline - clock_type::now());
-      if (remaining <= 0ms)
-        return false;
-      pollfd poller{fd, events, 0};
-      const auto n = poll(&poller, 1, static_cast<int>(remaining.count()));
-      if (n >= 0)
-        return n > 0;
-      CHECK(errno == EINTR);
-    }
-  }
-
   void send(std::string_view bytes, unsigned flags) {
     const auto deadline = clock_type::now() + 10s;
     do {
@@ -87,7 +161,7 @@ struct websocket {
       CHECK(sent <= bytes.size());
       bytes.remove_prefix(sent);
       if (code == CURLE_AGAIN) {
-        CHECK(ready(POLLOUT, deadline));
+        CHECK(ready(fd, POLLOUT, deadline));
       } else {
         check_curl(code);
         if (bytes.empty())
@@ -107,7 +181,7 @@ struct websocket {
       const auto code =
           curl_ws_recv(curl.get(), bytes.data(), bytes.size(), &size, &meta);
       if (code == CURLE_AGAIN) {
-        if (!ready(POLLIN, deadline))
+        if (!ready(fd, POLLIN, deadline))
           return std::nullopt;
         continue;
       }
@@ -282,7 +356,9 @@ int main(int argc, char **argv) {
     std::string token;
     CHECK(std::getline(std::cin, token) && !token.empty());
     const std::string_view mode(argv[1]);
-    if (mode == "drop") {
+    if (mode == "upload-admission") {
+      upload_admission(argv[2], argv[3], token);
+    } else if (mode == "drop") {
       // Exceed the server's admission bound over time. Each peer drops
       // without sending a close frame, including one active synthesis.
       for (unsigned i = 0; i < 9; ++i) {
