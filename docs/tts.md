@@ -13,23 +13,18 @@ as soon as you type its ending punctuation and a space. Line wraps in pasted
 text count as spaces. Enter finishes the current turn. Ctrl+D finishes and
 exits. Ctrl+C cancels playback.
 
-`make tts-download` verifies and converts the pinned Kokoro weights and voice
-and the English Misaki lexicons in the shared libailo model cache. This
-one-time preparation requires Python 3.10+, NumPy, and PyTorch 2.6+. Set
-`TTS_PYTHON` to select a Python environment, `TTS_CACHE_DIR` to override the
-cache location, or `TTS_MODEL` to use a prepared Vox Kokoro `.tmod`. Set
-`TTS_VOICE` to select a speaker included in that model. Playback runs without
-Python.
+`make tts` verifies the pinned upstream assets and prepares Kokoro natively
+on first use. `make tts-download` preloads the same cache. Set `TTS_CACHE_DIR`
+to select a cache, `TTS_OFFLINE=1` to use cached assets, or `TTS_MODEL`
+to open a prepared `.tmod`. `TTS_VOICE` selects a speaker from a supplied model.
 
-The build-only executable takes `MODEL.tmod SPEAKER [OUT.wav]` and reads
+The build-only executable takes `{MODEL.tmod|--default} SPEAKER [OUT.wav]` and reads
 stdin. The optional WAV path writes mono 24 kHz, signed 16-bit PCM.
 
-The demo uses the SDK’s C89 API in `ailo/tts.h`. Set `source.local_path` to
-a prepared `.tmod`. For remote acquisition, set `source.repo`,
-`source.revision`, `source.filename`, and one SHA-256 checksum. The SDK
-downloads on a cache miss by default. Set `source.offline` for cache-only use. It
-acquires prepared `.tmod` files. The upstream checkpoint is prepared
-separately with `make tts-download`.
+The C89 SDK in `ailo/tts.h` prepares the default model when its source is
+unset. Use `ailo_tts_model_acquire` to prepare or locate it ahead of opening.
+An explicit source can be a local file or a Hugging Face artifact with a
+revision and SHA-256. `source.offline` uses cached files only.
 
 The default speaker is `af_heart` and the default is four CPU threads.
 Call `ailo_tts_stream_push` with UTF-8 fragments and call

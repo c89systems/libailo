@@ -13,10 +13,9 @@ extern "C" {
 typedef struct ailo_tts_model ailo_tts_model;
 typedef struct ailo_tts_stream ailo_tts_stream;
 
-/** Kokoro .tmod with English lexicons and an embedded voice.
- * Use a trusted local file or a SHA-256-pinned Hugging Face artifact.
- * Keep local files unchanged until the model closes. Close its streams first.
- */
+/** With no file source, select the pinned Kokoro-82M model and af_heart.
+ * Other speakers can be selected from a supplied .tmod. Keep local files
+ * unchanged until the model closes. Close its streams first. */
 typedef struct ailo_tts_model_config {
   ailo_artifact_source source;
   /** NULL selects af_heart. */
@@ -29,8 +28,12 @@ typedef struct ailo_tts_model_config {
  * cancels, and negative reports sink failure. */
 typedef int (*ailo_tts_pcm_sink)(void *, const float *, size_t);
 
-/** Resolve or acquire the source through libailo's shared model cache.
- * Downloads are enabled by default. Set source.offline to use cached files. */
+/** Acquire a supplied .tmod or prepare the default model from cached upstream
+ * assets. Downloads are enabled by default. Set source.offline to use cached
+ * files. Free the resulting path with ailo_string_free. */
+ailo_status ailo_tts_model_acquire(const ailo_tts_model_config *, char **,
+                                   ailo_error *);
+/** Acquire and open the model for synthesis. */
 ailo_status ailo_tts_model_open(const ailo_tts_model_config *,
                                 ailo_tts_model **, ailo_error *);
 void ailo_tts_model_close(ailo_tts_model *);

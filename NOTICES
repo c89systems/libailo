@@ -43,6 +43,7 @@ The model setup prepares Hexgrad's Kokoro-82M v1.0 weights and af_heart voice
 from https://huggingface.co/hexgrad/Kokoro-82M and embeds English lexicons
 from Misaki 0.9.4, https://github.com/hexgrad/misaki. Both assets are
 published under the Apache License 2.0.
+The native converter and generated layout follow Vox's Kokoro converter.
 
 Streaming audio output uses Glint 0.10.0 for MP3 and AAC-LC
 (Copyright (c) 2026 glint contributors, MIT, https://github.com/CrispStrobe/glint),

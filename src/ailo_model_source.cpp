@@ -60,7 +60,7 @@ static std::string absolute(const std::string &path) {
   return normalized;
 }
 
-static std::string cache_root(const ailo_model_source &s) {
+std::string cache_root(const ailo_model_source &s) {
   if (set(s.cache_root))
     return absolute(s.cache_root);
   const char *xdg = std::getenv("XDG_CACHE_HOME");

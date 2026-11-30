@@ -74,6 +74,10 @@ tests/audio_ws.c
 tests/test_tts_encode.sh
 tests/tts_worker_failure.c
 scripts/tts.sh
+scripts/generate_kokoro_layout.py
+src/ailo_kokoro_prepare.cpp
+src/ailo_kokoro_layout.inc
+tests/test_kokoro_prepare.sh
 tests/test_speech_example.sh
 tests/test_tts_playback.sh
 tests/test_tts_cache.sh

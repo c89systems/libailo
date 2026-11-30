@@ -271,15 +271,17 @@ static int run(int argc, char **argv) {
   ailo_error_clear(&error);
   if (argc == 5 && strcmp(argv[1], "--artifact") == 0)
     return artifact_test(argv[2], argv[3], argv[4]);
+  config.source.max_bytes = ailo_u64_from_ulong(16);
   if (!check(ailo_tts_model_open(&config, &model, &error) ==
-                     AILO_INVALID_ARGUMENT &&
+                     AILO_OUT_OF_RANGE &&
                  !model,
-             "Accepted missing checkpoint paths", &error) ||
+             "Default Kokoro model ignored its size limit", &error) ||
       !check(ailo_tts_stream_open(NULL, NULL, sink, NULL, &stream, &error) ==
                      AILO_INVALID_ARGUMENT &&
                  !stream,
              "Accepted missing stream model", &error))
     return 1;
+  config.source.max_bytes = ailo_u64_from_ulong(0);
   if (argc == 1)
     return 0;
   if (argc == 2)

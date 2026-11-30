@@ -47,7 +47,7 @@ test-scalar-matrix                 Run scalar/bridge checks on four Linux target
                                   Cross execution requires qemu-arm/aarch64.
 example-smoke-local                Build and exercise local C89 examples.
 tts [TTS_TEXT='...']               Speak English with Kokoro on the selected PipeWire output.
-tts-download [TTS_PYTHON=python3]  Prepare Kokoro in the shared model cache.
+tts-download                     Prepare Kokoro in the shared model cache.
 dictation-parakeet                Start English dictation with prepared local models.
 dictation-nemotron                Start multilingual dictation with language autodetection.
                                   Both accept -mic, -mix, -mic-diarization, and -mix-diarization.

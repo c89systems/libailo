@@ -299,6 +299,10 @@ static void download_resource(int destination, const plan &p, unsigned shard,
 }
 void download(int destination, const file &f, const plan &p, unsigned shard,
               const transport_policy &policy) {
+  if (policy.exact_path) {
+    download_resource(destination, p, shard, policy, policy.exact_path);
+    return;
+  }
   download_resource(destination, p, shard, policy,
                     "/" + encode_path(p.repo, true) + "/resolve/" +
                         encode_path(p.revision, false) + "/" +

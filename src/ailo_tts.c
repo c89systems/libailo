@@ -63,7 +63,7 @@ ailo_status ailo_tts_model_open(const ailo_tts_model_config *config,
       config->threads < 0)
     return ailo_error_set(error, AILO_INVALID_ARGUMENT,
                           "Invalid Kokoro model configuration");
-  status = ailo_artifact_acquire(&config->source, &path, error);
+  status = ailo_tts_model_acquire(config, &path, error);
   if (status != AILO_OK)
     return status;
   model = calloc(1, sizeof(*model));

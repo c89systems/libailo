@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <termios.h>
 #include <unistd.h>
@@ -33,6 +34,16 @@ static void interrupt(int signal_number) {
 static int failed(const char *message) {
   fprintf(stderr, "synthesize: %s\n", message);
   return 1;
+}
+
+static int progress(void *user, unsigned file, unsigned files,
+                    ailo_u64 received, ailo_u64 total) {
+  (void)user;
+  (void)file;
+  (void)files;
+  (void)received;
+  (void)total;
+  return !stop;
 }
 
 static int samples(void *user, const float *pcm, size_t frames) {
@@ -115,9 +126,14 @@ int main(int argc, char **argv) {
   terminal_input input = {0};
   enum input_event event;
   int result = 1;
+  const int prepare = argc == 2 && !strcmp(argv[1], "--prepare");
+  const char *offline = getenv("TTS_OFFLINE");
 
-  if (argc != 3 && argc != 4) {
-    fprintf(stderr, "Usage: %s MODEL.tmod SPEAKER [OUT.wav]\n", argv[0]);
+  if (!prepare && argc != 3 && argc != 4) {
+    fprintf(stderr,
+            "Usage: %s {MODEL.tmod|--default} SPEAKER [OUT.wav]\n"
+            "       %s --prepare\n",
+            argv[0], argv[0]);
     return 2;
   }
   memset(&out, 0, sizeof(out));
@@ -129,7 +145,19 @@ int main(int argc, char **argv) {
     perror("synthesize: sigaction");
     return 1;
   }
-  config.source.local_path = argv[1];
+  config.source.cache_root = getenv("TTS_CACHE_DIR");
+  config.source.offline = offline && !strcmp(offline, "1");
+  config.source.progress = progress;
+  if (prepare) {
+    char *path = NULL;
+    status = ailo_tts_model_acquire(&config, &path, &error);
+    if (status == AILO_OK)
+      result = puts(path) == EOF;
+    ailo_string_free(path);
+    goto done;
+  }
+  if (strcmp(argv[1], "--default"))
+    config.source.local_path = argv[1];
   config.speaker = argv[2];
   status = ailo_tts_model_open(&config, &model, &error);
   if (status != AILO_OK)

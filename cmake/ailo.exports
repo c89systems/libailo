@@ -101,6 +101,7 @@ ailo_audio_playback_write
 ailo_audio_playback_drain
 ailo_audio_playback_close
 ailo_tts_model_open
+ailo_tts_model_acquire
 ailo_tts_model_close
 ailo_tts_stream_open
 ailo_tts_stream_push

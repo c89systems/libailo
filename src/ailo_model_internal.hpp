@@ -42,6 +42,7 @@ struct plan {
 };
 plan make_plan(const ailo_artifact_source *source,
                validation = validation::gguf);
+std::string cache_root(const ailo_artifact_source &source);
 std::string digest_hex(const void *bytes, size_t size);
 std::string encode_path(const std::string &value, bool preserve_slashes);
 void notify(const plan &p, unsigned shard, uint64_t received, uint64_t total);
@@ -84,12 +85,12 @@ public:
   void publish(const std::string &name);
 };
 
-/* Private transport injection for deterministic TLS tests. Both policy values
- * remain private; the exported API always selects Hugging Face and system CA.
- * The injected origin is still required to use verified HTTPS. */
+/* Private transport injection for pinned upstream assets and TLS tests.
+ * The exported artifact API selects Hugging Face with system trust. */
 struct transport_policy {
   const char *origin;
   const char *ca_file;
+  const char *exact_path = nullptr;
 };
 void download(int destination, const file &f, const plan &p, unsigned shard,
               const transport_policy &policy);

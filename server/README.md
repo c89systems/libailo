@@ -17,8 +17,9 @@ client's conversation namespace.
 The HTTPS listener defaults to `localhost:8443`. Use a certificate valid for
 the configured TLS name and trusted by your clients. `/v1/models`,
 `/v1/chat/completions`, and the conversation routes use the configured LLM.
-Set `--tts-model` to a local Kokoro model for `/v1/audio/speech` and
-`wss://HOST/v1/speak`. Speak accepts `Speak`, `Flush`, `Clear`, and `Close`
+`/v1/audio/speech` and `wss://HOST/v1/speak` prepare and cache the default
+Kokoro model on first use. Supply `--tts-model` for a prepared local model.
+Speak accepts `Speak`, `Flush`, `Clear`, and `Close`
 JSON controls and sends mono 24 kHz signed 16-bit little-endian PCM.
 
 `wss://HOST/v1/listen` accepts one raw mono Opus packet per binary message
