@@ -31,7 +31,7 @@ package-checksums ARTIFACT_DIRECTORY=path ARTIFACT_VERSION=X.Y.Z ARTIFACT_LIST=p
                                  Write the sole checksum manifest from explicit artifact names.
 package-verify CHECKSUM_MANIFEST=path
                                  Verify every checksum-listed source/SDK archive.
-release-matrix                   Build and verify four Linux SDKs and one Apple Silicon SDK locally.
+release-matrix                   Build and verify four Linux SDKs, the Apple Silicon SDK, and the static musl server locally.
 valgrind                          Check native executables (requires Valgrind).
 valgrind-model                    Check static/shared GGUF inference in the native CPU build.
 valgrind-acquisition              Check C89 model cache and TLS transport ownership.

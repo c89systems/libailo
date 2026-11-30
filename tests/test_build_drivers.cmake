@@ -426,5 +426,57 @@ endforeach()
 expect_dictation(dictation-nemotron-mix-diarization "${nemotron_model};--vulkan;--mix;--language;sv-SE"
   DICTATION_LANGUAGE=sv-SE DICTATION_BACKEND=vulkan DICTATION_VAD= DICTATION_DIARIZATION=)
 
+set(matrix "${work}/matrix")
+file(MAKE_DIRECTORY "${matrix}/scripts" "${matrix}/bin")
+file(COPY "${root}/scripts/run_release_matrix.sh" DESTINATION "${matrix}/scripts")
+set(matrix_stub [=[#!/usr/bin/env bash
+set -euo pipefail
+case "${0##*/}" in
+  release_version.sh) printf '0.0.0\n' ;;
+  package_checksums.sh) cp -- "$3" "$AILO_MATRIX_TEST/inventory" ;;
+  *) printf '%s %s\n' "${0##*/}" "$*" >>"$AILO_MATRIX_TEST/calls" ;;
+esac
+]=])
+foreach(stub release_version.sh package.sh lua.sh test_install_tree.sh test_scalar_matrix.sh
+    package_source.sh package_lua.sh package_checksums.sh verify_release_artifacts.sh)
+  file(WRITE "${matrix}/scripts/${stub}" "${matrix_stub}")
+  file(CHMOD "${matrix}/scripts/${stub}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+endforeach()
+file(WRITE "${matrix}/bin/ctest" "${matrix_stub}")
+file(CHMOD "${matrix}/bin/ctest" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+execute_process(COMMAND "${matrix}/scripts/run_release_matrix.sh"
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT result EQUAL 2 OR NOT error MATCHES "tagged Git checkout" OR EXISTS "${matrix}/dist")
+  message(FATAL_ERROR "Release matrix acted outside a tagged checkout: ${output} ${error}")
+endif()
+set(matrix_output "${matrix}/build/out")
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env "PATH=${matrix}/bin:$ENV{PATH}" "AILO_MATRIX_TEST=${matrix}"
+  "${matrix}/scripts/run_release_matrix.sh" --development --output-directory "${matrix_output}"
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT result EQUAL 0)
+  message(FATAL_ERROR "Release matrix driver failed: ${output} ${error}")
+endif()
+file(STRINGS "${matrix}/calls" matrix_calls)
+list(FILTER matrix_calls INCLUDE REGEX "^package\\.sh ")
+set(expected_calls "")
+set(expected_inventory "")
+foreach(target x86_64-linux-gnu x86_64-linux-musl aarch64-linux-gnu aarch64-linux-musl arm64-apple-darwin)
+  set(flags "")
+  if(target STREQUAL "x86_64-linux-musl")
+    set(flags " --with-server")
+  endif()
+  list(APPEND expected_calls "package.sh --preset ${target}-release --output-directory ${matrix_output} --development${flags}")
+  list(APPEND expected_inventory "libailo-0.0.0-${target}.tar.gz")
+  if(target STREQUAL "x86_64-linux-musl")
+    list(APPEND expected_inventory "ailo-0.0.0-x86_64-linux-musl.tar.gz")
+  endif()
+endforeach()
+list(APPEND expected_inventory libailo-0.0.0.tar.gz lua-ailo-0.0.0.tar.gz
+  lua-ailo-0.0.0-1.rockspec lua-ailo-0.0.0-1.src.rock)
+file(STRINGS "${matrix}/inventory" actual_inventory)
+if(NOT matrix_calls STREQUAL expected_calls OR NOT actual_inventory STREQUAL expected_inventory)
+  message(FATAL_ERROR "Unexpected matrix build requests or release inventory: ${matrix_calls}; ${actual_inventory}")
+endif()
+
 file(REMOVE_RECURSE "${work}")
 message(STATUS "Bash/CMake drivers, preset inheritance, and offline dependency reconstruction: passed")

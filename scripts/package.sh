@@ -6,24 +6,23 @@ root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 preset=
 development=false
 no_build=false
-server=false
+server_mode=none
 output_directory=
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --preset) [[ $# -ge 2 ]] || exit 2; preset=$2; shift 2 ;;
     --development) development=true; shift ;;
     --no-build) no_build=true; shift ;;
-    --server) server=true; shift ;;
+    --server|--with-server)
+      [[ "$server_mode" == none ]] || { printf 'package: select one server packaging mode\n' >&2; exit 2; }
+      server_mode=$1
+      shift ;;
     --output-directory) [[ $# -ge 2 ]] || exit 2; output_directory=$2; shift 2 ;;
-    *) printf 'Usage: package.sh [--server] [--preset name] [--development --no-build --output-directory build/path]\n' >&2; exit 2 ;;
+    *) printf 'Usage: package.sh [--server|--with-server] [--preset name] [--development --no-build --output-directory build/path]\n' >&2; exit 2 ;;
   esac
 done
-product=libailo
-component=ailo
 build_options=()
-if "$server"; then
-  product=ailo
-  component=ailo-server
+if [[ "$server_mode" != none ]]; then
   build_options+=(--server)
   preset=${preset:-x86_64-linux-musl-release}
 else
@@ -56,39 +55,54 @@ if [[ "$target" == arm64-apple-darwin && $(uname -s) != Linux ]]; then
   printf 'package: build Darwin SDK archives locally with Linux-host osxcross\n' >&2
   exit 2
 fi
-if "$server" && [[ "$target" != x86_64-linux-musl ]]; then
+if [[ "$server_mode" != none && "$target" != x86_64-linux-musl ]]; then
   printf 'package: the ailo server requires x86_64-linux-musl\n' >&2
   exit 2
 fi
 mkdir -p "$root/build/packaging" "$output_directory"
-work=$(mktemp -d "$root/build/packaging/$product.XXXXXXXX")
+work=$(mktemp -d "$root/build/packaging/products.XXXXXXXX")
 trap 'cmake -E rm -rf "$work"' EXIT
-name="$product-$version-$target"
-prefix="$work/$name"
-cmake --install "$binary" --prefix "$prefix" --component "$component" >"$work/install.log"
-if "$server"; then
-  [[ -x "$prefix/bin/ailo" ]] ||
-    { printf 'package: build the selected preset with --server first\n' >&2; exit 2; }
-  "$strip_tool" --strip-unneeded "$prefix/bin/ailo"
-else
-  while IFS= read -r -d '' file; do
-    case "$target:$file" in
-      arm64-apple-darwin:*.a|arm64-apple-darwin:*.dylib) "$strip_tool" -S "$file" ;;
-      *:*.a) "$strip_tool" --enable-deterministic-archives --strip-debug "$file" ;;
-      *:*.so|*:*.so.*) "$strip_tool" --strip-unneeded "$file" ;;
-    esac
-  done < <(find "$prefix/lib" -type f -print0)
-  cp "$root/docs/facade-coverage.json" "$prefix/share/ailo/facade-coverage.json"
-fi
-printf 'version=%s\ntarget=%s\ndevelopment=%s\n' "$version" "$target" "$development" > "$prefix/share/ailo/package.txt"
-(
-  cd -- "$prefix"
-  find . -type l -printf '%P\t%l\n' | LC_ALL=C sort > PACKAGE-SYMLINKS.txt
-  find . -type f ! -name PACKAGE-MANIFEST.sha256 -printf '%P\n' | LC_ALL=C sort | while IFS= read -r file; do sha256sum -- "$file"; done
-) > "$prefix/PACKAGE-MANIFEST.sha256"
 epoch=${SOURCE_DATE_EPOCH:-0}
 [[ "$epoch" =~ ^[0-9]+$ ]] || { printf 'package: invalid SOURCE_DATE_EPOCH\n' >&2; exit 2; }
-tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner -C "$work" -cf - "$name" | gzip -n > "$work/$name.tar.gz"
-if "$server"; then "$root/scripts/verify_server_archive.sh" "$work/$name.tar.gz" >&2; fi
-mv -- "$work/$name.tar.gz" "$output_directory/$name.tar.gz"
-printf '%s\n' "$output_directory/$name.tar.gz"
+archives=()
+pack() {
+  local product=$1 component=$2 name prefix file
+  name="$product-$version-$target"
+  prefix="$work/$name"
+  cmake --install "$binary" --prefix "$prefix" --component "$component" >"$work/$product-install.log"
+  if [[ "$component" == ailo-server ]]; then
+    [[ -x "$prefix/bin/ailo" ]] ||
+      { printf 'package: build the selected preset with --server first\n' >&2; exit 2; }
+    "$strip_tool" --strip-unneeded "$prefix/bin/ailo"
+  else
+    while IFS= read -r -d '' file; do
+      case "$target:$file" in
+        arm64-apple-darwin:*.a|arm64-apple-darwin:*.dylib) "$strip_tool" -S "$file" ;;
+        *:*.a) "$strip_tool" --enable-deterministic-archives --strip-debug "$file" ;;
+        *:*.so|*:*.so.*) "$strip_tool" --strip-unneeded "$file" ;;
+      esac
+    done < <(find "$prefix/lib" -type f -print0)
+    cp "$root/docs/facade-coverage.json" "$prefix/share/ailo/facade-coverage.json"
+  fi
+  printf 'version=%s\ntarget=%s\ndevelopment=%s\n' "$version" "$target" "$development" > "$prefix/share/ailo/package.txt"
+  (
+    cd -- "$prefix"
+    find . -type l -printf '%P\t%l\n' | LC_ALL=C sort > PACKAGE-SYMLINKS.txt
+    find . -type f ! -name PACKAGE-MANIFEST.sha256 -printf '%P\n' | LC_ALL=C sort | while IFS= read -r file; do sha256sum -- "$file"; done
+  ) > "$prefix/PACKAGE-MANIFEST.sha256"
+  tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner -C "$work" -cf - "$name" | gzip -n > "$work/$name.tar.gz"
+  if [[ "$component" == ailo-server ]]; then "$root/scripts/verify_server_archive.sh" "$work/$name.tar.gz" >&2; fi
+  archives+=("$name.tar.gz")
+}
+case "$server_mode" in
+  none) pack libailo ailo ;;
+  --server) pack ailo ailo-server ;;
+  --with-server)
+    pack libailo ailo
+    pack ailo ailo-server
+    ;;
+esac
+for archive in "${archives[@]}"; do
+  mv -- "$work/$archive" "$output_directory/$archive"
+  printf '%s\n' "$output_directory/$archive"
+done

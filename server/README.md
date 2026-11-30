@@ -49,3 +49,5 @@ Build and package locally with `scripts/package.sh --server --development
 --output-directory build/server-artifacts`. The archive records the SDK build
 inputs in `sdk-dependencies.json` and the libknurl pin in
 `server-dependencies.json`.
+`make release-matrix` builds from a clean signed release checkout and includes
+the separate server archive in the checksum manifest alongside the SDKs.
