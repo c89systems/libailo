@@ -86,6 +86,7 @@ scripts/generate_kokoro_layout.py
 src/ailo_kokoro_prepare.cpp
 src/ailo_kokoro_layout.inc
 tests/test_kokoro_prepare.sh
+tests/kokoro_fixture.sh
 tests/test_speech_example.sh
 tests/test_tts_playback.sh
 tests/test_tts_cache.sh

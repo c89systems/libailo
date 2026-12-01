@@ -9,6 +9,7 @@ work=$(mktemp -d "$5/kokoro-native.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 
 root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+source "$root/tests/kokoro_fixture.sh"
 python3 "$root/scripts/generate_kokoro_layout.py" "$upstream/kokoro-v1_0.pth" \
   "$upstream/config.json" "$upstream/voices/af_heart.pt" "$lexicons" "$work/layout.inc"
 cmp "$work/layout.inc" "$root/src/ailo_kokoro_layout.inc"
@@ -19,14 +20,7 @@ if "$example" --prepare >"$work/missing.log" 2>&1; then
   exit 1
 fi
 
-model_key=$(printf '%s\0%s' hexgrad/Kokoro-82M f3ff3571791e39611d31c381e3a41a3af07b4987 | sha256sum)
-wheel_key=$(printf '%s\0%s' hexgrad/misaki 0.9.4-pypi | sha256sum)
-model_cache="$TTS_CACHE_DIR/models/${model_key%% *}"
-wheel_cache="$TTS_CACHE_DIR/models/${wheel_key%% *}"
-mkdir -p "$model_cache/voices" "$wheel_cache"
-cp --reflink=auto "$upstream/kokoro-v1_0.pth" "$model_cache/"
-cp --reflink=auto "$upstream/voices/af_heart.pt" "$model_cache/voices/"
-cp --reflink=auto "$lexicons" "$wheel_cache/misaki-0.9.4-py3-none-any.whl"
+ailo_test_kokoro_assets "$TTS_CACHE_DIR" "$upstream" "$lexicons"
 
 model=$("$example" --prepare)
 cmp "$model" "$reference"

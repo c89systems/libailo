@@ -18,6 +18,8 @@ asr_wav=${14:-}
 rfdetr=${15:-}
 yolo26=${16:-}
 vision_image=${17:-}
+kokoro_upstream=${18:-}
+kokoro_lexicons=${19:-}
 server=
 reader=
 listener=
@@ -334,3 +336,31 @@ request 400 "$other_alice" /v1/responses --json "@$work/replay.json"
 kill -TERM "$server"
 wait "$server"
 server=
+
+if [[ -n "$tts_model" && -n "$kokoro_upstream" && -n "$kokoro_lexicons" ]]; then
+  source "$(dirname "$0")/kokoro_fixture.sh"
+  cache="$work/default-voice"
+  ailo_test_kokoro_assets "$cache/ailo" "$kokoro_upstream" "$kokoro_lexicons"
+  derived="$cache/ailo/derived/kokoro-v1.0-vox-v0.19.5-misaki-0.9.4-native/af_heart-bf16.tmod"
+  speech='{"model":"kokoro","voice":"alloy","input":"Hello world. This is native Kokoro.","response_format":"pcm"}'
+  [[ ! -e "$derived" ]]
+  XDG_CACHE_HOME="$cache" start_server
+  [[ ! -e "$derived" ]]
+  request 200 "$other_alice" /v1/audio/speech --json "$speech"
+  cmp -- "$derived" "$tts_model"
+  [[ $(wc -c <"$work/speech.pcm") -gt 24000 ]]
+  mv -- "$work/speech.pcm" "$work/default-voice.pcm"
+  kill -TERM "$server"
+  wait "$server"
+  server=
+
+  # A fresh process must synthesize offline using only the derived voice.
+  mv -- "$cache/ailo/models" "$work/raw-kokoro"
+  XDG_CACHE_HOME="$cache" start_server
+  request 200 "$other_alice" /v1/audio/speech --json "$speech"
+  cmp -- "$work/default-voice.pcm" "$work/speech.pcm"
+  kill -TERM "$server"
+  wait "$server"
+  server=
+  printf 'Server prepared and reused the default Kokoro voice offline\n'
+fi
