@@ -13,7 +13,11 @@ tests/runner.c
 tests/imports.cmake
 tests/runtime.supp
 tests/load_only.lua
+tests/media.lua
+tests/roboflow.lua
+tests/roboflow_inference.lua
 examples/infer.lua
 tests/rocks.sh
 tests/vision_rfdetr.lua
 tests/vision_rfdetr_inference.lua
+tests/vision_yolo26.lua

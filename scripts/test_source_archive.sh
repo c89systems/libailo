@@ -95,4 +95,26 @@ if "$root/scripts/verify_source_archive.sh" "$smoke_archive" >"$work/result" 2>&
   printf 'source-test: local path in manifest-listed hidden file was accepted\n' >&2; exit 1
 fi
 rg -q 'local path in source payload' "$work/result"
+
+# Stage the same content after changing the checkout's group write bits.
+checkout=$work/permissions
+mkdir -p "$checkout/scripts" "$checkout/cmake"
+cp "$root/scripts/"{stage_release_sources,version_parser}.sh "$checkout/scripts/"
+printf '%s\n' data.txt tool.sh >"$checkout/cmake/source-manifest.txt"
+printf 'data\n' >"$checkout/data.txt"
+printf '#!/bin/sh\nexit 0\n' >"$checkout/tool.sh"
+for directory in first second; do
+  if [[ "$directory" == first ]]; then
+    chmod 0644 "$checkout/data.txt"
+    chmod 0755 "$checkout/tool.sh"
+  else
+    chmod 0664 "$checkout/data.txt"
+    chmod 0775 "$checkout/tool.sh"
+  fi
+  stage="$checkout/build/$directory"
+  "$checkout/scripts/stage_release_sources.sh" "$stage/libailo-0.0.0" 0.0.0
+  tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    -czf "$stage/package.tar.gz" -C "$stage" libailo-0.0.0
+done
+cmp "$checkout/build/first/package.tar.gz" "$checkout/build/second/package.tar.gz"
 printf 'Deterministic source staging and negative source archive fixtures: passed\n'

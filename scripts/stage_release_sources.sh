@@ -35,7 +35,10 @@ fi
 mkdir -p "$destination"
 for file in "${files[@]}"; do
   mkdir -p "$destination/$(dirname -- "$file")"
-  cp -p -- "$root/$file" "$destination/$file"
+  source_mode=$(stat -c %a -- "$root/$file")
+  mode=0644
+  if (( 8#$source_mode & 0100 )); then mode=0755; fi
+  install -m "$mode" -- "$root/$file" "$destination/$file"
 done
 printf '%s\n' "$version" > "$destination/VERSION"
 (

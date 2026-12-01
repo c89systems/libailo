@@ -39,6 +39,7 @@ find "$directory" -maxdepth 1 -type f \( -name 'ailo-*.tar.gz' -o -name 'libailo
 diff -u "$work/expected" "$work/actual" || { printf 'artifact-verify: stale or unlisted artifact\n' >&2; exit 1; }
 (cd "$directory" && sha256sum --strict -c "${manifest##*/}")
 source_mode=()
+lua_mode=()
 if "$release"; then
   while IFS= read -r file; do
     case "$file" in
@@ -65,12 +66,13 @@ if "$release"; then
     }
   done
   source_mode+=(--release)
+  lua_mode+=(--source-commit "$signed_commit")
 fi
 while IFS= read -r file; do
   if [[ "$file" == ailo-* ]]; then
     "$root/scripts/verify_server_archive.sh" "$directory/$file"
   elif [[ "$file" == lua-ailo-* ]]; then
-    "$root/scripts/verify_lua_artifact.sh" "$directory/$file"
+    "$root/scripts/verify_lua_artifact.sh" "${lua_mode[@]}" "$directory/$file"
   elif [[ "$file" == "libailo-$version.tar.gz" ]]; then
     "$root/scripts/verify_source_archive.sh" "${source_mode[@]}" "$directory/$file"
   else

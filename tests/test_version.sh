@@ -71,13 +71,16 @@ printf 'fixture@example.invalid %s\n' "$(cat "$work/signing.pub")" >"$work/allow
 git -C "$fixture" config gpg.format ssh
 git -C "$fixture" config gpg.ssh.allowedSignersFile "$work/allowed-signers"
 git -C "$fixture" config user.signingkey "$work/signing"
-mkdir "$fixture/scripts" "$fixture/cmake"
-cp "$root/scripts/"{release_version,version_parser,verify_source_archive,verify_release_artifacts}.sh "$fixture/scripts/"
+mkdir "$fixture/scripts" "$fixture/cmake" "$fixture/lua"
+cp "$root/scripts/"{release_version,version_parser,verify_source_archive,verify_release_artifacts,verify_lua_artifact}.sh "$fixture/scripts/"
+printf 'license\n' >"$fixture/LICENSE"
+printf '%s\n' module.lua source-manifest.txt >"$fixture/lua/source-manifest.txt"
+printf 'return 42\n' >"$fixture/lua/module.lua"
 printf '/build/\n' >"$fixture/.gitignore"
-printf '%s\n' .gitignore cmake/source-manifest.txt payload \
-  scripts/release_version.sh scripts/verify_release_artifacts.sh scripts/verify_source_archive.sh scripts/version_parser.sh \
+printf '%s\n' .gitignore LICENSE cmake/source-manifest.txt payload lua/module.lua lua/source-manifest.txt \
+  scripts/release_version.sh scripts/verify_lua_artifact.sh scripts/verify_release_artifacts.sh scripts/verify_source_archive.sh scripts/version_parser.sh \
   >"$fixture/cmake/source-manifest.txt"
-git -C "$fixture" add .gitignore cmake scripts
+git -C "$fixture" add .gitignore LICENSE cmake lua scripts
 git -C "$fixture" commit -qS -m 'Signed release fixture'
 git -C "$fixture" tag v2.3.5
 [[ $(release_version 2>"$work/signature") == 2.3.5 ]]
@@ -139,4 +142,24 @@ if "$fixture/scripts/verify_source_archive.sh" --release "$test_archive" >"$work
   exit 1
 fi
 rg -q 'payload differs from the signed commit' "$work/error"
+
+lua_payload=$work/lua-ailo-2.3.5
+lua_archive=$work/lua-ailo-2.3.5.tar.gz
+mkdir "$lua_payload"
+cp "$fixture/lua/"{module.lua,source-manifest.txt} "$fixture/LICENSE" "$lua_payload/"
+printf '2.3.5\n' >"$lua_payload/VERSION"
+stage_lua() {
+  (cd "$lua_payload" && sha256sum LICENSE VERSION module.lua source-manifest.txt >SOURCE-MANIFEST.sha256)
+  tar -czf "$lua_archive" -C "$work" lua-ailo-2.3.5
+}
+stage_lua
+"$fixture/scripts/verify_lua_artifact.sh" --source-commit "$signed_commit" "$lua_archive"
+printf 'return 43\n' >"$lua_payload/module.lua"
+stage_lua
+"$fixture/scripts/verify_lua_artifact.sh" "$lua_archive"
+if "$fixture/scripts/verify_lua_artifact.sh" --source-commit "$signed_commit" "$lua_archive" >"$work/result" 2>"$work/error"; then
+  printf 'version test: release accepted Lua binding bytes outside the signed commit\n' >&2
+  exit 1
+fi
+rg -q 'module.lua differs from the signed commit' "$work/error"
 printf 'Version resolution, signed release identity, and archived source identity: passed\n'
