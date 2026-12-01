@@ -737,6 +737,31 @@ int main(int argc, char **argv) {
                                 &retrieved, &info, &error) == AILO_OK &&
           repo.records.empty());
     valid_json(retrieved.bytes);
+    const std::string parallel_input =
+        R"({"model":"local-model","store":true,"temperature":0,"max_completion_tokens":2,"messages":[{"role":"user","content":"Hi"},{"role":"assistant","content":"Checking."},{"role":"assistant","content":null,"tool_calls":[{"id":"call_a","type":"function","function":{"name":"lookup","arguments":"{}"}},{"id":"call_b","type":"function","function":{"name":"lookup","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call_a","content":"First"},{"role":"tool","tool_call_id":"call_b","content":"Second"},{"role":"user","content":"Continue"}]})";
+    auto retained_tools = create(tool_path.c_str(), &api, false, tool_source);
+    seen = {};
+    CHECK(retained_tools->chat_completions(retained_tools.get(),
+                                           parallel_input.data(),
+                                           parallel_input.size(), output::send,
+                                           &seen, &info, &error) == AILO_OK &&
+          info.stored);
+    const std::string parallel_id = info.id;
+    retrieved = {};
+    CHECK(retained_tools->chat_retrieve(retained_tools.get(),
+                                        parallel_id.c_str(), 1, output::send,
+                                        &retrieved, &info, &error) == AILO_OK);
+    CHECK(string_at(retrieved.bytes, {"1", "content", "0", "text"}) ==
+              "Checking." &&
+          string_at(retrieved.bytes, {"2", "tool_calls", "0", "id"}) ==
+              "call_a" &&
+          string_at(retrieved.bytes, {"2", "tool_calls", "1", "id"}) ==
+              "call_b" &&
+          string_at(retrieved.bytes, {"3", "role"}) == "tool");
+    CHECK(retained_tools->chat_delete(retained_tools.get(), parallel_id.c_str(),
+                                      output::send, &retrieved, &info,
+                                      &error) == AILO_OK &&
+          repo.records.empty());
     api.repository = nullptr;
     api.namespace_id = nullptr;
     api.zero_data_retention = 1;

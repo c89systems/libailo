@@ -85,12 +85,13 @@ int main(int argc, char **argv) {
       "stream":true,"stream_options":{"include_usage":true,"include_obfuscation":false}})";
     openai_request h(chat, history.data(), history.size(), "local-model");
     auto prepared = prepare_conversation(h.generation);
-    CHECK(prepared.pending_calls == 0 && h.generation.item_count == 6 &&
+    CHECK(prepared.pending_calls == 0 && h.generation.item_count == 7 &&
           h.generation.candidates == 2 && h.generation.seed == UINT32_MAX &&
-          h.items[1].kind == AILO_ITEM_FUNCTION_CALL &&
-          !std::strcmp(h.items[1].call_id, "c1") &&
-          h.items[3].kind == AILO_ITEM_FUNCTION_RESULT &&
-          !std::strcmp(h.items[3].call_id, "c2") &&
+          h.items[1].kind == AILO_ITEM_MESSAGE &&
+          h.items[2].kind == AILO_ITEM_FUNCTION_CALL &&
+          !std::strcmp(h.items[2].call_id, "c1") &&
+          h.items[4].kind == AILO_ITEM_FUNCTION_RESULT &&
+          !std::strcmp(h.items[4].call_id, "c2") &&
           h.generation.allowed_tool_count == 1 &&
           h.generation.tool_choice == AILO_TOOLS_REQUIRED &&
           h.generation.stop_count == 2 && h.include_usage &&
@@ -156,6 +157,22 @@ int main(int argc, char **argv) {
           rendered_named.messages[1].calls.size() == 1 &&
           named.chat_messages.size() == 2 &&
           named.chat_messages[1].null_content);
+    auto separate_calls = named_calls;
+    const auto assistant = separate_calls.find(R"({"role":"assistant")");
+    CHECK(assistant != std::string::npos);
+    separate_calls.insert(assistant,
+                          R"({"role":"assistant","content":"Checking."},)");
+    const auto name_field = separate_calls.find(R"(,"name":"helper")");
+    CHECK(name_field != std::string::npos);
+    separate_calls.erase(name_field, std::strlen(R"(,"name":"helper")"));
+    openai_request separate(openai_protocol::chat, separate_calls.data(),
+                            separate_calls.size(), "local-model");
+    const auto rendered_separate =
+        prepare_conversation(separate.generation, true);
+    CHECK(rendered_separate.messages.size() == 3 &&
+          rendered_separate.messages[1].content == "Checking." &&
+          rendered_separate.messages[1].calls.empty() &&
+          rendered_separate.messages[2].calls.size() == 1);
     reject(
         responses,
         R"({"input":[{"role":"assistant","content":[{"type":"output_text","text":"x","logprobs":[{"token":"x","logprob":1}]}]}]})",

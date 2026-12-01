@@ -267,16 +267,15 @@ class chat_writer {
     size_t first = 0, index = 0;
     while (first < request.items.size()) {
       const auto &item = request.items[first];
-      const auto *message = page ? &request.chat_messages.at(index) : nullptr;
-      const size_t end = message ? message->end : first + 1;
-      const bool call_only = item.kind == AILO_ITEM_FUNCTION_CALL;
+      const auto &message = request.chat_messages.at(index);
+      const size_t end = message.end;
       out.object();
       if (page) {
         out.key("id");
-        out.string(std::string(info.id) + "-" + std::to_string(index++));
+        out.string(std::string(info.id) + "-" + std::to_string(index));
         out.key("name");
-        if (!message->name.empty())
-          out.string(message->name);
+        if (!message.name.empty())
+          out.string(message.name);
         else
           out.null();
         out.key("content_parts");
@@ -303,12 +302,12 @@ class chat_writer {
           out.null();
       }
       out.key("role");
-      out.string(item.kind == AILO_ITEM_FUNCTION_RESULT          ? "tool"
-                 : call_only || item.role == AILO_ROLE_ASSISTANT ? "assistant"
-                 : item.role == AILO_ROLE_SYSTEM                 ? "system"
-                 : item.role == AILO_ROLE_DEVELOPER              ? "developer"
-                                                                 : "user");
-      const size_t first_call = call_only ? first : first + 1;
+      out.string(item.kind == AILO_ITEM_FUNCTION_RESULT ? "tool"
+                 : item.role == AILO_ROLE_ASSISTANT     ? "assistant"
+                 : item.role == AILO_ROLE_SYSTEM        ? "system"
+                 : item.role == AILO_ROLE_DEVELOPER     ? "developer"
+                                                        : "user");
+      const size_t first_call = first + 1;
       if (first_call != end) {
         out.key("tool_calls");
         out.array();
@@ -330,11 +329,13 @@ class chat_writer {
         }
         out.end_array();
       }
-      if (call_only || (message && message->null_content)) {
-        if (page) {
-          out.key("content");
-          out.null();
+      if (message.null_content) {
+        if (!page && !message.name.empty()) {
+          out.key("name");
+          out.string(message.name);
         }
+        out.key("content");
+        out.null();
       } else {
         if (item.kind == AILO_ITEM_FUNCTION_RESULT) {
           out.key("tool_call_id");
@@ -373,6 +374,7 @@ class chat_writer {
       }
       out.end_object();
       first = end;
+      ++index;
     }
     out.end_array();
     out.finish();

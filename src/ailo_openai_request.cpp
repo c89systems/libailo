@@ -1292,11 +1292,11 @@ class decoder {
         }
         if (!m.has_content && m.calls.empty())
           invalid("Message content is required");
-        if (!parts.empty() || m.calls.empty() || (chat && !m.name.empty())) {
-          value.content = parts.data();
-          value.content_count = parts.size();
-          append(value);
-        }
+        // A Chat message starts its own turn even when its only payload is
+        // tool calls. Flat Responses call items still group in the renderer.
+        value.content = parts.data();
+        value.content_count = parts.size();
+        append(value);
         if (!m.calls.empty() && m.role != "assistant")
           invalid("Only assistant messages contain tool calls");
         for (const auto &c : m.calls) {
@@ -1315,9 +1315,9 @@ class decoder {
           append(call);
         }
         if (chat)
-          out.chat_messages.push_back({out.input.items.size(),
-                                       std::move(m.name),
-                                       parts.empty() && !m.calls.empty()});
+          out.chat_messages.push_back(
+              {out.input.items.size(), std::move(m.name),
+               m.content_null || (parts.empty() && !m.calls.empty())});
       } else if (!chat && m.type == "function_call") {
         if (m.has_content || m.has_encrypted || !m.role.empty() ||
             !m.has_arguments || m.call_id.empty() ||
