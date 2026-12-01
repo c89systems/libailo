@@ -370,6 +370,26 @@ int main(int argc, char **argv) {
                            &error) == AILO_CONTEXT_LIMIT &&
             !api_info.started &&
             std::strstr(error.message, "Triggered Responses compaction input"));
+
+      // The short wire reference fits the quota. The resolved image's
+      // canonical base64 alone does not. Reject it before emitting deltas.
+      auto limited_api = api;
+      limited_api.max_record_bytes = 1024;
+      auto limited_config = config;
+      limited_config.openai = &limited_api;
+      limited_config.lazy = 1;
+      ailo_client *limited_raw = nullptr;
+      ok(ailo_client_new(&limited_config, &limited_raw, &error), error);
+      std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> limited(
+          limited_raw, ailo_client_destroy);
+      const std::string too_large =
+          R"({"input":[{"role":"user","content":[{"type":"input_image","file_id":"fixture-red"}]}],"store":true,"stream":true})";
+      rejected = {};
+      CHECK(limited->responses(limited.get(), too_large.data(),
+                               too_large.size(), observations::wire, &rejected,
+                               &api_info, &error) == AILO_OUT_OF_RANGE &&
+            api_info.http_status == 413 && !api_info.started &&
+            !api_info.run.usage.prompt_tokens.lo && rejected.text.empty());
     }
     client.reset();
     cache.reset();

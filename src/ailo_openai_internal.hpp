@@ -62,6 +62,7 @@ public:
   record_transaction(openai_state &, const ailo_record_edit &, void **reader);
   ~record_transaction();
   byte_sink section(ailo_record_section);
+  size_t remaining_bytes() const { return owner.record_limit - bytes; }
   void commit(const state &);
 };
 struct conversation_snapshot {

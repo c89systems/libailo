@@ -961,6 +961,65 @@ public:
     if (store)
       api_response_input_page(self, request, *record, conversation);
   }
+  void preflight_retained_media() {
+    if (!record)
+      return;
+    const auto contains_media = [](const ailo_item &item) {
+      for (size_t i = 0; i < item.content_count; ++i)
+        if (item.content[i].kind == AILO_CONTENT_IMAGE ||
+            item.content[i].kind == AILO_CONTENT_AUDIO)
+          return true;
+      return false;
+    };
+    const bool archive_media =
+        conversation &&
+        std::any_of(conversation->incoming.items.begin(),
+                    conversation->incoming.items.end(), [&](const auto &item) {
+                      return contains_media(item->view());
+                    });
+    const bool checkpoint_fixed =
+        !request.automatic_compaction && !request.compaction_trigger;
+    if (!archive_media &&
+        !(checkpoint_fixed && std::any_of(request.items.begin(),
+                                          request.items.end(), contains_media)))
+      return;
+
+    // Measure the sections whose input cost is already known using the same
+    // serializers as publication. Discard each chunk after charging it.
+    size_t remaining = record->remaining_bytes();
+    const byte_sink count = [&](const void *, size_t size) {
+      if (size > remaining)
+        throw failure(AILO_OUT_OF_RANGE,
+                      "Retained media exceeds the reserved record byte limit");
+      remaining -= size;
+    };
+    if (conversation) {
+      wire_json rows(count, self.openai->record_limit);
+      rows.array();
+      api_conversation_items(rows, *conversation, request.items);
+      rows.end_array();
+      rows.finish();
+    }
+    if (store) {
+      wire_json metadata(count, self.openai->record_limit);
+      attributes(metadata);
+      metadata.finish();
+    }
+    if (checkpoint_fixed) {
+      self.ensure_loaded();
+      identify_cache(self, true);
+      const auto limit =
+          std::min(self.openai->record_limit, openai_replay_limit);
+      if (store) {
+        wire_json saved(count, limit);
+        checkpoint(saved, false);
+      }
+      if (conversation) {
+        wire_json saved(count, limit);
+        checkpoint(saved, true);
+      }
+    }
+  }
   void seal_reasoning(response_item &i) {
     const auto encrypted = api_seal_reasoning(self, i.id, i.text);
     append(i.encrypted, encrypted.data(), encrypted.size());
@@ -1132,6 +1191,7 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
         call.self.ensure_replay_compactor();
       api_expand_compaction(call.self, request);
       api_expand_reasoning(call.self, request);
+      output.preflight_retained_media();
       if (request.compaction_trigger) {
         output.triggered_compaction();
         return;
