@@ -1,10 +1,8 @@
 # Llama inference receiver and API adapter contract
 
 Specification extension, 2026-10-14. This document supersedes the earlier text-only
-receiver restrictions in [architecture.md](architecture.md). Implement the
-complete backend contract before its comprehensive acceptance campaign. HTTP
-server integration is subsequent work. Implemented JSON/SSE adapters and their
-remaining integrations are described in [openai.md](openai.md).
+receiver restrictions in [architecture.md](architecture.md). The supported
+JSON/SSE profile is described in [openai.md](openai.md).
 
 ## Investigation and design decision
 
@@ -26,8 +24,8 @@ and 32768 object members; expanded owned input uses the continuation's 64 MiB an
 conflicting, duplicate and unavailable semantics fail instead of being ignored.
 This is request materialization, not generated-output buffering. Public Chat
 and Responses JSON/SSE and C repository operations are now connected through
-[the adapter surface](openai.md). The in-process handler/model routes are
-implemented; HTTP server integration remains subsequent work.
+[the adapter surface](openai.md). The in-process routes and
+[standalone HTTPS server](serving.md#standalone-server) use that surface.
 Stored Chat list/metadata update, paginated messages/Responses input items,
 conversation objects/items, standalone and
 automatic Responses compaction and authenticated reasoning replay are connected. Lua

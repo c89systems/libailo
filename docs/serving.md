@@ -6,6 +6,18 @@ sockets, authentication, trusted namespace selection, TLS and scheduling.
 Kore and Vectis are not dependencies. The test HTTP bridge is an acceptance
 fixture, not a supported production listener.
 
+## Standalone server
+
+`ailo serve` hosts OpenAI routes, including `/v1/audio/speech`, and configured
+Roboflow routes over HTTPS. Its WebSocket endpoints are `/v1/speak` for
+synthesis and `/v1/listen` for transcription. The static x86-64 Linux musl
+server is packaged as `ailo-VERSION-x86_64-linux-musl.tar.gz`. It uses libknurl
+for opaque Bearer API keys and optional M2M OAuth2. See `server/README.md` in
+the checkout or `share/doc/ailo-server/README.md` in the server archive for setup.
+
+Applications with their own listener can use `ailo/routes.h` to dispatch
+HTTP requests and open audio sessions after upgrading the connection.
+
 ## Contract
 
 `ailo_handler_new` borrows one client until handler destruction. Join all calls
@@ -252,8 +264,7 @@ not general model intelligence or instruction-following. In particular, the
 0.5B model can ignore answer-style instructions even when those instructions
 are retained exactly. A two-file experiment with different identifiers also
 confused the first and latest values after compaction; its failing trace is
-`build/x86_64-linux-gnu-release/openai-serving.bpFMzG/`. AMD/multi-GPU hardware
-qualification and production network server integration remain separate work.
+`build/x86_64-linux-gnu-release/openai-serving.bpFMzG/`.
 
 Trained Codex qualification on 2026-10-21 passed with CLI
 **0.162.0-alpha.20**, two real tool executions, one native summary pass and
@@ -298,9 +309,8 @@ checks; installed Lua passed 5/5. The simulated Codex gate also passed with the
 shared transport/ownership changes. Logs: `build/serving-gpu-standard.log`,
 `build/serving-gpu-lua.log` and `build/serving-gpu-simulated.log`.
 
-AMD, mixed/multi-GPU and AArch64 GPU execution remain unqualified. These checks
-exercise the test-only loopback transport; a production Vectis/Kore listener
-remains a separate integration.
+These checks use the trained loopback fixture on Intel RPL-U. Mixed/multi-GPU
+and AArch64 GPU execution remain unqualified in this gate.
 
 ### AMD Raphael serving qualification, 2026-10-27
 

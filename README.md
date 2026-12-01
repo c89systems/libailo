@@ -42,9 +42,10 @@ conversation/compaction operations are implemented; [docs/openai.md](docs/openai
 records their supported profile. The in-process `handle` dispatcher supplies
 model discovery and routes these operations without an output buffer. HTTP
 response lifecycle is supplied by the strict C89
-[serving handler](docs/serving.md), with a matching Lua receiver. Network
-server integration and release acceptance
-remain subsequent work. Native install-tree CMake/pkg-config consumers are available.
+[serving handler](docs/serving.md), with a matching Lua receiver. The
+[standalone HTTPS server](docs/serving.md#standalone-server) is packaged as a
+separate static x86-64 Linux musl archive. Native install-tree CMake/pkg-config
+consumers are available.
 
 `make test-openai-agent PRESET=x86_64-linux-gnu-release` exercises the handler
 through a test-only loopback HTTP bridge and real Codex multi-turn function-tool
@@ -241,8 +242,6 @@ entrypoints and disables external driver/layer discovery. The driver stack's
 host diagnostics also use the scoped native logging bridge, preserving
 WARN/ERROR severity and assigning routine driver detail to TRACE. These private
 details do not expand the exported libailo C ABI.
-
-No HTTP server, Kore integration, release, tag or push is part of this work.
 
 ## Native model evidence
 
