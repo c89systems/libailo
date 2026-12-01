@@ -43,6 +43,7 @@ include/ailo/tts_http.h
 include/ailo/audio_ws.h
 scripts/build-pipewire.sh
 src/ailo_audio_capture.c
+src/ailo_audio_capture_internal.h
 src/ailo_audio_playback.c
 src/ailo_tts.c
 src/ailo_tts_encode.cpp

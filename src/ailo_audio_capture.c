@@ -1,7 +1,7 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT.
  * PipeWire stream setup derived from PipeWire's audio-capture.c example,
  * Copyright (c) 2022 Wim Taymans, MIT. */
-#include "ailo/audio_capture.h"
+#include "ailo_audio_capture_internal.h"
 #include "ailo_error_internal.h"
 
 #include <errno.h>
@@ -207,7 +207,8 @@ ailo_status ailo_audio_capture_read(ailo_audio_capture *self, float *out,
     return ailo_error_set(error, AILO_IO_FAILED,
                           "Could not read the capture clock");
   pw_thread_loop_lock(capture->loop);
-  while (timeout_ms && !capture->failure && !capture->queued) {
+  while (capture->running && timeout_ms && !capture->failure &&
+         !capture->queued) {
     const int result = pw_thread_loop_timed_wait_full(capture->loop, &deadline);
     if (result == -ETIMEDOUT)
       break;
@@ -242,11 +243,20 @@ ailo_status ailo_audio_capture_read(ailo_audio_capture *self, float *out,
   return AILO_OK;
 }
 
+void ailo_audio_capture_stop(ailo_audio_capture *self) {
+  if (self) {
+    struct audio_capture_state *capture = self->state;
+    if (capture->running) {
+      pw_thread_loop_stop(capture->loop);
+      capture->running = 0;
+    }
+  }
+}
+
 void ailo_audio_capture_close(ailo_audio_capture *self) {
   if (self) {
     struct audio_capture_state *capture = self->state;
-    if (capture->running)
-      pw_thread_loop_stop(capture->loop);
+    ailo_audio_capture_stop(self);
     if (capture->stream)
       pw_stream_destroy(capture->stream);
     if (capture->loop)

@@ -75,6 +75,10 @@ int main(int argc, char **argv) {
     if (state.mode == "busy-lock")
       source.connect_timeout_ms = 25;
     std::string local;
+    if (state.mode == "local") {
+      source.local_path = argv[6];
+      source.repo = source.revision = source.filename = nullptr;
+    }
     if (state.mode == "sparse") {
       local = std::string(argv[3]) + "/sparse.gguf";
       std::filesystem::create_directories(argv[3]);

@@ -69,7 +69,10 @@ else
   "$root/scripts/package_source.sh" --output "$output/libailo-$version.tar.gz"
   "$root/scripts/package_lua.sh" --output-directory "$output"
 fi
+"$root/scripts/test_release_from_source.sh" "$output/libailo-$version.tar.gz"
 printf 'libailo-%s.tar.gz\nlua-ailo-%s.tar.gz\nlua-ailo-%s-1.rockspec\nlua-ailo-%s-1.src.rock\n' "$version" "$version" "$version" "$version" >> "$list"
 "$root/scripts/package_checksums.sh" "$output" "$version" "$list"
-"$root/scripts/verify_release_artifacts.sh" "$output/libailo-$version-CHECKSUMS"
+verify=()
+if ! "$development"; then verify+=(--release); fi
+"$root/scripts/verify_release_artifacts.sh" "${verify[@]}" "$output/libailo-$version-CHECKSUMS"
 printf 'Four Linux SDKs, the Apple Silicon SDK, and the static musl server verified\n'

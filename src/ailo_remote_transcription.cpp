@@ -1,5 +1,6 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #include "ailo/remote_transcription.h"
+#include "ailo_audio_capture_internal.h"
 
 #include "ailo/audio_capture.h"
 #include "ailo/audio_ws.h"
@@ -378,7 +379,19 @@ struct receiver {
   }
 
   void finish() {
-    capture.reset();
+    if (capture) {
+      ailo_audio_capture_stop(capture.get());
+      std::array<float, AILO_TRANSCRIPTION_FRAME_SAMPLES> samples;
+      size_t count = 0;
+      ailo_error error{};
+      do {
+        check(capture->read(capture.get(), samples.data(), samples.size(),
+                            &count, 0, &error),
+              error);
+        push(samples.data(), count);
+      } while (count);
+      capture.reset();
+    }
     if (used) {
       std::fill(pcm.begin() + used, pcm.end(), 0.0f);
       encode();

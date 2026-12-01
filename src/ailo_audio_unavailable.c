@@ -1,6 +1,6 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
-#include "ailo/audio_capture.h"
 #include "ailo/audio_playback.h"
+#include "ailo_audio_capture_internal.h"
 #include "ailo_error_internal.h"
 
 ailo_status ailo_audio_capture_open(ailo_audio_capture **out,
@@ -31,6 +31,7 @@ ailo_status ailo_audio_capture_read(ailo_audio_capture *capture, float *pcm,
                         "Capture read requires an open handle");
 }
 
+void ailo_audio_capture_stop(ailo_audio_capture *capture) { (void)capture; }
 void ailo_audio_capture_close(ailo_audio_capture *capture) { (void)capture; }
 
 ailo_status ailo_audio_playback_open(ailo_audio_playback **out,

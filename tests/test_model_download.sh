@@ -77,6 +77,15 @@ run() {
   [[ -z $(find "$work" -name '.ailo-partial-*' -print -quit) ]]
 }
 no_requests() { [[ $(request_count) -eq "$begin_count" ]]; }
+case_begin local-traversal
+mkdir -p "$work/target/nested"
+cp "$fixture" "$work/target/model.gguf"
+printf 'wrong local file\n' >"$work/model.gguf"
+ln -s target/nested "$work/alias"
+filename="$work/alias/../model.gguf" mode=local allow=0 run ok
+cmp "$path" "$fixture"
+no_requests
+
 case_begin offline
 filename=nested/model.gguf run ok
 cmp "$path" "$fixture"

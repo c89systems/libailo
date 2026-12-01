@@ -257,6 +257,12 @@ if [[ -n "$asr_pcm" && -n "$remote_sdk" ]]; then
         "$(dirname "$0")/test_speech_example.sh" "$remote_example" "" "$asr_wav" \
         "$work" cpu "$asr_punctuation" "" "$mode" "$asr_diarization" "" remote
     done
+    if command -v ffmpeg >/dev/null; then
+      AILO_SERVER_URL="wss://localhost:$port/v1/listen" AILO_API_KEY="$bob" \
+        AILO_CA_FILE="$work/ca.pem" dbus-run-session -- bash \
+        "$(dirname "$0")/test_speech_example.sh" "$remote_sdk" "" "$asr_wav" \
+        "$work" cpu "" "" mix "" "" remote-drain
+    fi
   fi
 fi
 kill -TERM "$server"

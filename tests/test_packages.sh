@@ -32,12 +32,32 @@ printf '%s\n' "${artifacts[@]}" > "$work/artifacts"
 "$root/scripts/package_checksums.sh" "$work/first" "$version" "$work/artifacts"
 manifest="$work/first/libailo-$version-CHECKSUMS"
 "$root/scripts/verify_release_artifacts.sh" "$manifest"
-"$root/scripts/release_upload_files.sh" "$manifest" > "$work/upload-set"
-{
-  for artifact in "${artifacts[@]}"; do printf '%s\n' "$work/first/$artifact"; done
-  printf '%s\n' "$manifest"
-} > "$work/upload-expected"
-diff -u "$work/upload-expected" "$work/upload-set"
+if "$root/scripts/release_upload_files.sh" "$manifest" >"$work/upload-set" 2>"$work/result"; then
+  printf 'package-test: incomplete release upload was accepted\n' >&2; exit 1
+fi
+rg -q 'complete artifact matrix' "$work/result"
+[[ ! -s "$work/upload-set" ]]
+if [[ ${#mode[@]} -gt 0 ]]; then
+  mkdir "$work/matrix"
+  cp "$work/first/$server" "$work/matrix/$server"
+  (
+    cd "$work/matrix"
+    for candidate in x86_64-linux-gnu x86_64-linux-musl aarch64-linux-gnu aarch64-linux-musl arm64-apple-darwin; do
+      : >"libailo-$version-$candidate.tar.gz"
+    done
+    for candidate in "libailo-$version.tar.gz" "lua-ailo-$version.tar.gz" \
+      "lua-ailo-$version-1.rockspec" "lua-ailo-$version-1.src.rock"; do
+      : >"$candidate"
+    done
+    sha256sum -- * >"libailo-$version-CHECKSUMS"
+  )
+  if "$root/scripts/release_upload_files.sh" "$work/matrix/libailo-$version-CHECKSUMS" \
+      >"$work/upload-set" 2>"$work/result"; then
+    printf 'package-test: development server archive accepted for release upload\n' >&2; exit 1
+  fi
+  rg -q 'development or unmarked runtime package' "$work/result"
+  [[ ! -s "$work/upload-set" ]]
+fi
 cp "$work/first/$name" "$work/original.tar.gz"
 printf 'corrupt\n' >> "$work/first/$name"
 if "$root/scripts/verify_release_artifacts.sh" "$manifest" >"$work/result" 2>&1; then

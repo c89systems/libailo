@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-[[ $# -eq 1 && -f "$1" ]] || { printf 'Usage: verify_release_artifacts.sh libailo-X.Y.Z-CHECKSUMS\n' >&2; exit 2; }
+release=false
+if [[ ${1:-} == --release ]]; then release=true; shift; fi
+[[ $# -eq 1 && -f "$1" ]] || { printf 'Usage: verify_release_artifacts.sh [--release] libailo-X.Y.Z-CHECKSUMS\n' >&2; exit 2; }
 manifest=$(realpath -- "$1")
 directory=${manifest%/*}
 name=${manifest##*/}
@@ -23,9 +25,32 @@ done < "$manifest"
 [[ -s "$work/expected" ]] || { printf 'artifact-verify: empty manifest\n' >&2; exit 1; }
 LC_ALL=C sort "$work/expected" -o "$work/expected"
 [[ -z $(uniq -d "$work/expected") ]] || { printf 'artifact-verify: duplicate artifact\n' >&2; exit 1; }
+if "$release"; then
+  {
+    for target in x86_64-linux-gnu x86_64-linux-musl aarch64-linux-gnu aarch64-linux-musl arm64-apple-darwin; do
+      printf 'libailo-%s-%s.tar.gz\n' "$version" "$target"
+    done
+    printf 'ailo-%s-x86_64-linux-musl.tar.gz\nlibailo-%s.tar.gz\nlua-ailo-%s.tar.gz\nlua-ailo-%s-1.rockspec\nlua-ailo-%s-1.src.rock\n' \
+      "$version" "$version" "$version" "$version" "$version"
+  } | LC_ALL=C sort > "$work/release"
+  cmp -s "$work/release" "$work/expected" || { printf 'artifact-verify: release requires the complete artifact matrix\n' >&2; exit 1; }
+fi
 find "$directory" -maxdepth 1 -type f \( -name 'ailo-*.tar.gz' -o -name 'libailo-*.tar.gz' -o -name 'lua-ailo-*.tar.gz' -o -name 'lua-ailo-*.rockspec' -o -name 'lua-ailo-*.src.rock' \) -printf '%f\n' | LC_ALL=C sort > "$work/actual"
 diff -u "$work/expected" "$work/actual" || { printf 'artifact-verify: stale or unlisted artifact\n' >&2; exit 1; }
 (cd "$directory" && sha256sum --strict -c "${manifest##*/}")
+if "$release"; then
+  while IFS= read -r file; do
+    case "$file" in
+      ailo-*.tar.gz|libailo-*-linux-*.tar.gz|libailo-*-apple-darwin.tar.gz)
+        tar -xOzf "$directory/$file" "${file%.tar.gz}/share/ailo/package.txt" >"$work/package.txt" || exit 1
+        [[ $(rg '^development=' "$work/package.txt") == development=false ]] || {
+          printf 'artifact-verify: development or unmarked runtime package %s\n' "$file" >&2
+          exit 1
+        }
+        ;;
+    esac
+  done < "$work/expected"
+fi
 while IFS= read -r file; do
   if [[ "$file" == ailo-* ]]; then
     "$root/scripts/verify_server_archive.sh" "$directory/$file"
@@ -37,4 +62,4 @@ while IFS= read -r file; do
     "$root/scripts/verify_sdk_archive.sh" "$directory/$file"
   fi
 done < "$work/expected"
-printf 'Checksum-listed artifact set verified; upload selection must use this manifest plus the manifest itself\n'
+printf 'Checksum-listed artifact set verified\n'

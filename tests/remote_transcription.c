@@ -1,6 +1,8 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
+#define _POSIX_C_SOURCE 200809L
 #include "ailo/remote_transcription.h"
 #include <ctype.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +45,48 @@ static int observe(void *user, const ailo_transcription_event *event) {
   return 1;
 }
 
+static volatile sig_atomic_t finish_requested;
+static void request_finish(int signal) {
+  (void)signal;
+  finish_requested = 1;
+}
+
+static int drain_capture(int mix) {
+  ailo_remote_transcription_config config = {0};
+  ailo_remote_transcription *client = NULL;
+  struct observations out = {0};
+  ailo_error error = {0};
+  struct sigaction action;
+  sigset_t blocked, previous;
+
+  memset(&action, 0, sizeof(action));
+  action.sa_handler = request_finish;
+  CHECK(sigemptyset(&action.sa_mask) == 0);
+  CHECK(sigaction(SIGINT, &action, NULL) == 0);
+  CHECK(sigemptyset(&blocked) == 0 && sigaddset(&blocked, SIGINT) == 0);
+  CHECK(sigprocmask(SIG_BLOCK, &blocked, &previous) == 0);
+  config.url = getenv("AILO_SERVER_URL");
+  config.bearer_token = getenv("AILO_API_KEY");
+  config.ca_file = getenv("AILO_CA_FILE");
+  config.input =
+      mix ? AILO_SPEECH_INPUT_PLAYBACK : AILO_SPEECH_INPUT_MICROPHONE;
+  CHECK(ailo_remote_transcription_new(&config, observe, &out, &client,
+                                      &error) == AILO_OK);
+  out.client = client;
+  out.turn = 1;
+  /* Do not poll before finishing. Only the device's queued audio can reach
+   * the server. The fixture signals after playing an utterance into it. */
+  while (!finish_requested)
+    sigsuspend(&previous);
+  CHECK(ailo_remote_transcription_finish(client, &error) == AILO_OK);
+  if (!out.fragments || !strstr(out.text, "quilter"))
+    fprintf(stderr, "Drained capture transcript: %s (%u fragments)\n", out.text,
+            out.fragments);
+  CHECK(out.fragments && strstr(out.text, "quilter"));
+  client->destroy(client);
+  return 0;
+}
+
 int main(int argc, char **argv) {
   ailo_remote_transcription_config config = {0};
   ailo_remote_transcription *client = NULL;
@@ -51,6 +95,8 @@ int main(int argc, char **argv) {
   float chunk[257];
   size_t count;
   FILE *audio;
+  if (argc >= 2 && !strcmp(argv[1], "--capture-drain"))
+    return drain_capture(argc == 3 && !strcmp(argv[2], "--mix"));
   CHECK(ailo_remote_transcription_new(&config, observe, &out, &client,
                                       &error) == AILO_INVALID_ARGUMENT);
   CHECK(!client && ailo_remote_transcription_poll(NULL, 0, &error) ==

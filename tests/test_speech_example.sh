@@ -7,6 +7,9 @@ wav=$3
 diarization=${9:-}
 mode=${11:-}
 work=$(mktemp -d "$4/pipewire-example.XXXXXXXX")
+if [[ "$mode" == remote-drain ]]; then
+  ffmpeg -nostdin -loglevel error -ss 0.45 -i "$wav" -t 1.55 "$work/short.wav"
+fi
 server= manager= loopback= listener= player=
 cleanup() {
   for pid in "$player" "$listener" "$loopback" "$manager" "$server"; do
@@ -42,6 +45,7 @@ wireplumber --profile=policy >"$work/manager.log" 2>&1 &
 manager=$!
 arguments=("$model")
 if [[ ${11:-} == remote ]]; then arguments=(); fi
+if [[ "$mode" == remote-drain ]]; then arguments=(--capture-drain); fi
 capture_node=ailo-default-input
 if [[ ${8:-} == mix ]]; then
   # No source exists in this fixture. Speech can only come from the sink monitor.
@@ -56,9 +60,9 @@ else
     >"$work/loopback.log" 2>&1 &
   loopback=$!
 fi
-if [[ ${11:-} == remote ]]; then
+if [[ "$mode" == remote ]]; then
   if [[ -n ${9:-} ]]; then arguments+=(--diarization); fi
-else
+elif [[ "$mode" != remote-drain ]]; then
   if [[ -n ${6:-} ]]; then
     arguments+=(--punctuation "$6/punctuation.mnn" "$6/vocab.gguf")
   fi
@@ -100,6 +104,13 @@ done
 if ! "$ready"; then
   cat "$work/listener.log" "$work/manager.log" "$work/loopback.log" >&2
   exit 1
+fi
+if [[ "$mode" == remote-drain ]]; then
+  timeout 5 pw-play --target ailo-fixture-sink "$work/short.wav"
+  kill -INT "$listener"
+  if ! wait "$listener"; then cat "$work/listener.log" >&2; exit 1; fi
+  listener=
+  exit 0
 fi
 signal_target=$listener
 utterances=1

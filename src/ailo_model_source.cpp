@@ -198,7 +198,8 @@ plan make_plan(const ailo_artifact_source *source, validation format) {
         io_failure("Cannot resolve local model cwd");
       primary = std::string(cwd.get()) + "/" + primary;
     }
-    primary = std::filesystem::path(primary).lexically_normal().string();
+    // Let the filesystem resolve caller paths. Collapsing `..` here would
+    // bypass a symlinked directory and can select a different local file.
   } else {
     if (!set(s.repo) || !set(s.revision) || !set(s.filename))
       throw failure(AILO_INVALID_ARGUMENT,

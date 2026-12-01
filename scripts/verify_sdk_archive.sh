@@ -61,6 +61,14 @@ if [[ -n $(find "$sdk" \( -name '*.rockspec' -o -name '*.rock' -o -type d -name 
   printf 'sdk-verify: downstream Lua facade belongs in its separate source product\n' >&2; exit 1
 fi
 rg -q "^version=$version$" "$sdk/share/ailo/package.txt"
+readme="$sdk/share/doc/ailo/README.md"
+[[ -s "$readme" ]] || { printf 'sdk-verify: missing installed README\n' >&2; exit 1; }
+while IFS= read -r link; do
+  case "$link" in *://*|\#*) continue ;; esac
+  [[ -f "$sdk/share/doc/ailo/${link%%#*}" ]] || {
+    printf 'sdk-verify: broken installed README link %s\n' "$link" >&2; exit 1
+  }
+done < <(rg -o '\]\([^ )]+' "$readme" | cut -c3-)
 rg -q "^target=$target$" "$sdk/share/ailo/package.txt"
 rg -q "#define AILO_VERSION \"$version\"" "$sdk/include/ailo/version.h"
 for file in include/ailo/speech.h include/ailo/audio_capture.h include/ailo/speech_receiver.h \
