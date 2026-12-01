@@ -533,8 +533,9 @@ terminal response for replay. Its ID and output index remain stable.
 
 Append output to input normally, or drop everything before the most recent
 automatic compaction item and append new input. Both forms restore the same
-authenticated canonical input. Each completed automatic envelope also carries
-the complete generated items preceding it in that response, including a message
+authenticated canonical input. Incomplete function calls remain visible in the
+response output and are ignored by Responses replay. Each completed automatic
+envelope also carries the complete generated items preceding it, including a message
 that continued across the checkpoint. This bounded state is finalized at response
 completion, so the compaction done event is deferred until then. Immediate deltas
 continue throughout generation. Standalone windows still require every retained

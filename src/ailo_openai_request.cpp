@@ -116,7 +116,7 @@ class decoder {
   bool input_present = false, stream_options = false, max_old = false,
        max_new = false, modalities = false, schema_wrapper = false,
        schema_fields = false, conversation_object = false;
-  size_t key_count = 0;
+  size_t key_count = 0, logprob_keys = 0;
   std::unique_ptr<bounded_json> capture;
   std::unique_ptr<bounded_json> item_capture;
   std::string *capture_target = nullptr;
@@ -194,6 +194,21 @@ class decoder {
       result.emplace_back(p->segments[i].data, p->segments[i].len);
     return result;
   }
+  bool unfinished_call(const item &value) const {
+    return !selected_items && out.protocol == openai_protocol::responses &&
+           value.type == "function_call" && value.status == "incomplete";
+  }
+  bool logprob_object(const lonejson_value_path &p) const {
+    if (chat || (p.segment_count != 6 && p.segment_count != 8))
+      return false;
+    const auto at = [&](size_t i) {
+      return std::string_view(p.segments[i].data, p.segments[i].len);
+    };
+    const auto root = at(0);
+    return (root == "input" || root == "output" || root == "items") &&
+           at(2) == "content" && at(4) == "logprobs" &&
+           (p.segment_count == 6 || at(6) == "top_logprobs");
+  }
   template <kind K>
   static lonejson_status begin(void *u, const lonejson_value_path *p,
                                lonejson_error *) {
@@ -251,11 +266,14 @@ class decoder {
         else
           self.item_capture->end_array();
         if (p->segment_count == 2) {
-          self.out.wire_items.push_back(self.item_capture->finish());
-          self.out.wire_status.push_back(self.input.back().status);
-          self.out.wire_simple.push_back(self.input.back().content_string &&
-                                         self.input.back().type !=
-                                             "function_call_output");
+          const auto &item = self.input.back();
+          auto captured = self.item_capture->finish();
+          if (!self.unfinished_call(item)) {
+            self.out.wire_items.push_back(std::move(captured));
+            self.out.wire_status.push_back(item.status);
+            self.out.wire_simple.push_back(item.content_string &&
+                                           item.type != "function_call_output");
+          }
           self.item_capture.reset();
         }
       }
@@ -300,7 +318,12 @@ class decoder {
       // the smaller bound for arbitrary caller-supplied request JSON.
       const size_t limit =
           self.selected_items ? 16 * openai_item_limit + 32 : 32768;
-      if (++self.key_count > limit) {
+      // The response's diagnostics have a separate bound. Their types and
+      // per-token alternatives are still checked by the message decoder.
+      if (self.logprob_object(*p)) {
+        if (++self.logprob_keys > 1048576)
+          invalid("API request exceeds its logprob object member limit");
+      } else if (++self.key_count > limit) {
         if (self.selected_items)
           throw failure(AILO_OUT_OF_RANGE,
                         "Retained response exceeds its object member limit");
@@ -1289,6 +1312,10 @@ class decoder {
         if (m.has_content || m.has_encrypted || !m.role.empty() ||
             !m.has_arguments || m.call_id.empty() || m.name.empty())
           invalid("Function call has missing or incompatible fields");
+        // An interrupted tool call is reported on the response wire, but
+        // its partial arguments cannot execute or wait for a tool result.
+        if (unfinished_call(m))
+          continue;
         value.kind = AILO_ITEM_FUNCTION_CALL;
         value.call_id = m.call_id.c_str();
         value.name = m.name.c_str();

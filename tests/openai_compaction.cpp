@@ -196,6 +196,7 @@ void truncated_automatic_call(const std::string &path,
   ailo_api_info info{};
   output seen;
   CHECK(generate(receiver.get(), body, seen, info) == AILO_OK);
+  const auto preflight = automatic(body, info.run.usage.prompt_tokens.lo);
   const auto inflight = automatic(body, info.run.usage.prompt_tokens.lo + 2);
   seen = {};
   seen.info = &info;
@@ -213,6 +214,23 @@ void truncated_automatic_call(const std::string &path,
   CHECK(generate(receiver.get(),
                  request({result.items[1], source.items.back()}, nullptr), seen,
                  info) == AILO_OK);
+  seen = {};
+  seen.info = &info;
+  CHECK(generate(receiver.get(), preflight, seen, info) == AILO_OK &&
+        info.run.usage.compaction_passes == 1 && seen.control_at == 0);
+  const auto before_call = terminal(seen.bytes);
+  const size_t first = before_call.find("\"output\":[");
+  CHECK(first != std::string::npos);
+  const size_t end = before_call.find("],\"parallel_tool_calls\":", first);
+  CHECK(end != std::string::npos);
+  CHECK(before_call.find("\"type\":\"function_call\",\"status\":\"incomplete\"",
+                         first) < end);
+  const auto replay =
+      std::string("{\"input\":") +
+      before_call.substr(first + 9, end - first - 9) +
+      R"(,{"role":"user","content":"Continue"}],"store":false,"max_output_tokens":2})";
+  seen = {};
+  CHECK(generate(receiver.get(), replay, seen, info) == AILO_OK);
 }
 void media_provenance_after_rebase(ailo_client *client) {
   auto &self = *static_cast<state *>(client->state);

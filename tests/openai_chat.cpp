@@ -779,6 +779,31 @@ int main(int argc, char **argv) {
               std::string::npos &&
           events.back().second.find("\"reason\":\"max_output_tokens\"") !=
               std::string::npos);
+    // Replay the service's own diagnostics, including more than 32,768 JSON
+    // object members, without admitting them into the model prompt.
+    const std::string many_logprobs =
+        R"({"input":"Hi","store":false,"max_output_tokens":850,"temperature":0,"include":["message.output_text.logprobs"],"top_logprobs":20})";
+    seen = {};
+    CHECK(receiver->responses(receiver.get(), many_logprobs.data(),
+                              many_logprobs.size(), output::send, &seen, &info,
+                              &error) == AILO_OK);
+    const size_t first = seen.bytes.find("\"output\":[");
+    CHECK(first != std::string::npos);
+    const size_t end = seen.bytes.find("],\"parallel_tool_calls\":", first);
+    CHECK(end != std::string::npos);
+    const auto recorded = seen.bytes.substr(first + 10, end - first - 10);
+    size_t pairs = 0;
+    for (size_t pos = recorded.find("\"logprob\":"); pos != std::string::npos;
+         pos = recorded.find("\"logprob\":", pos + 1))
+      ++pairs;
+    CHECK(pairs > 16384);
+    const auto long_replay =
+        std::string(R"({"input":[{"role":"user","content":"Hi"},)") + recorded +
+        R"(,{"role":"user","content":"Continue"}],"store":false,"max_output_tokens":2})";
+    seen = {};
+    CHECK(receiver->responses(receiver.get(), long_replay.data(),
+                              long_replay.size(), output::send, &seen, &info,
+                              &error) == AILO_OK);
     for (int action : {0, -1}) {
       seen = {};
       seen.info = &info;
