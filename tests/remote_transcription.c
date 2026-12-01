@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define CHECK(condition)                                                       \
   do {                                                                         \
@@ -87,6 +88,18 @@ static int drain_capture(int mix) {
   return 0;
 }
 
+static void check_idle(ailo_remote_transcription *client) {
+  ailo_error error = {0};
+  struct timespec start, now;
+  CHECK(clock_gettime(CLOCK_MONOTONIC, &start) == 0);
+  /* Exceed Knurl's 120-second default without sending audio. Only the SDK's
+   * scheduled KeepAlive messages should keep this socket open. */
+  do {
+    CHECK(client->poll(client, 1000, &error) == AILO_OK);
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
+  } while (now.tv_sec - start.tv_sec < 125);
+}
+
 int main(int argc, char **argv) {
   ailo_remote_transcription_config config = {0};
   ailo_remote_transcription *client = NULL;
@@ -116,7 +129,7 @@ int main(int argc, char **argv) {
 
   if (argc == 1)
     return 0;
-  CHECK(argc == 4);
+  CHECK(argc == 4 || (argc == 5 && !strcmp(argv[4], "--long-idle")));
   config.url = argv[1];
   config.ca_file = argv[2];
   config.bearer_token = "invalid";
@@ -129,6 +142,12 @@ int main(int argc, char **argv) {
                                       &error) == AILO_OK);
   out.client = client;
   out.turn = 1;
+  if (argc == 5) {
+    check_idle(client);
+    CHECK(!out.fragments && out.turn == 1);
+    puts("Same Listen session stayed open for more than two minutes without "
+         "audio");
+  }
   chunk[0] = 2.0f;
   CHECK(ailo_remote_transcription_push(client, chunk, 1, &error) ==
         AILO_INVALID_ARGUMENT);
@@ -145,6 +164,9 @@ int main(int argc, char **argv) {
   CHECK(client->poll(client, 0, &error) == AILO_INVALID_ARGUMENT);
   CHECK(out.turn > 2 && (out.speakers & 6U) == 6U && strchr(out.text, '.') &&
         strstr(out.text, "quilter") && strstr(out.text, "phoebe"));
+  if (argc == 5)
+    puts("Transcribed both speakers and finished the session after the idle "
+         "period");
   client->destroy(client);
   return 0;
 }
