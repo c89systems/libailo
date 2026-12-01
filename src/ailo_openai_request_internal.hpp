@@ -45,7 +45,7 @@ struct openai_request {
   const void *raw_json = nullptr;
   size_t raw_size = 0;
   std::vector<std::string> wire_items;
-  std::vector<bool> wire_status;
+  std::vector<std::string> wire_status;
   std::vector<bool> wire_simple;
   size_t compact_threshold = 0;
   size_t max_builtin_tool_calls = 0;

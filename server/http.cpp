@@ -20,24 +20,6 @@ constexpr unsigned vision_body_limit = 32U * 1024 * 1024;
 constexpr unsigned aggregate_body_limit = 64U * 1024 * 1024;
 constexpr unsigned target_limit = 16384;
 
-ailo_status resolve_voice(void *user, const char *model, const char *voice,
-                          const ailo_tts_model **engine, ailo_error *error) {
-  auto &app = *static_cast<runtime *>(user);
-  const char *speaker = app.options.speaker ? app.options.speaker : "af_heart";
-  if ((std::strcmp(model, "kokoro") && std::strcmp(model, "tts-1")) ||
-      (std::strcmp(voice, speaker) && std::strcmp(voice, "alloy")))
-    return AILO_OK; // The handler reports the missing binding.
-  ailo_error diagnostic{};
-  if (app.open_voice(&diagnostic) != AILO_OK) {
-    std::fprintf(stderr, "ailo: could not open speech model: %s\n",
-                 diagnostic.message);
-    return ailo_error_set(error, AILO_INTERNAL_ERROR,
-                          "Speech model is unavailable");
-  }
-  *engine = app.voice.get();
-  return AILO_OK;
-}
-
 std::string copy(knurl_bytes bytes) {
   return bytes.length
              ? std::string(static_cast<const char *>(bytes.data), bytes.length)
@@ -214,6 +196,31 @@ struct job {
         });
   }
 
+  static ailo_status resolve_voice(void *user, const char *model,
+                                   const char *voice,
+                                   const ailo_tts_model **engine,
+                                   ailo_error *error) {
+    auto &self = *static_cast<job *>(user);
+    auto &app = self.app;
+    const char *speaker =
+        app.options.speaker ? app.options.speaker : "af_heart";
+    if ((std::strcmp(model, "kokoro") && std::strcmp(model, "tts-1")) ||
+        (std::strcmp(voice, speaker) && std::strcmp(voice, "alloy")))
+      return AILO_OK; // The handler reports the missing binding.
+    ailo_error diagnostic{};
+    const auto status = app.open_voice(self.native, &diagnostic);
+    if (status == AILO_CANCELLED)
+      return ailo_error_set(error, status, diagnostic.message);
+    if (status != AILO_OK) {
+      std::fprintf(stderr, "ailo: could not open speech model: %s\n",
+                   diagnostic.message);
+      return ailo_error_set(error, AILO_INTERNAL_ERROR,
+                            "Speech model is unavailable");
+    }
+    *engine = app.voice.get();
+    return AILO_OK;
+  }
+
   knurl_status run() {
     if (disconnected.load())
       return KNURL_CANCELLED;
@@ -223,15 +230,19 @@ struct job {
                                     type.c_str(),   encoding.c_str(),
                                     body.data(),    body.size()};
     const ailo_http_transport transport{this, begin, write, finish, abort};
-    ailo_routes mounted{};
-    const auto dispatch = [&] {
-      return ailo_routes_handle(&mounted, &request, &transport, &info,
-                                &diagnostic);
-    };
     ailo_status status;
     if (route == AILO_ROUTE_SPEECH) {
-      mounted.speech = app.speech.get();
-      status = dispatch();
+      ailo_tts_http_handler *raw = nullptr;
+      status = tts::http_handler_new(resolve_voice, this, &raw, &diagnostic);
+      const std::unique_ptr<ailo_tts_http_handler,
+                            decltype(&ailo_tts_http_handler_destroy)>
+          speech(raw, ailo_tts_http_handler_destroy);
+      if (status == AILO_OK) {
+        ailo_routes mounted{};
+        mounted.speech = raw;
+        status = ailo_routes_handle(&mounted, &request, &transport, &info,
+                                    &diagnostic);
+      }
     } else if (route == AILO_ROUTE_ROBOFLOW) {
       // The handler arbitrates the shared vision engine and writes 503 when
       // it is busy. A departing request only cancels its own operation.
@@ -432,26 +443,31 @@ knurl_status headers(knurl_request *request, knurl_request_plan *plan,
 }
 } // namespace
 
-ailo_status runtime::open_voice(ailo_error *error) {
-  std::lock_guard<std::mutex> lock(tts_mutex);
+ailo_status runtime::open_voice(knurl_task *task, ailo_error *error) {
+  std::unique_lock<std::timed_mutex> lock(tts_mutex, std::defer_lock);
+  // An admitted HTTP or Speak task can leave while another loads the voice.
+  while (!knurl_task_cancelled(task) &&
+         !lock.try_lock_for(std::chrono::milliseconds(50))) {
+  }
+  if (knurl_task_cancelled(task))
+    return ailo_error_set(error, AILO_CANCELLED, "Speech setup cancelled");
   if (voice)
     return AILO_OK;
   ailo_tts_model_config config{};
   config.source.local_path = options.tts_model;
   config.source.offline = options.offline;
+  config.source.progress = [](void *user, unsigned, unsigned, ailo_u64,
+                              ailo_u64) {
+    return knurl_task_cancelled(static_cast<knurl_task *>(user)) ? 0 : 1;
+  };
+  config.source.user_data = task;
   config.speaker = options.speaker;
   ailo_tts_model *raw = nullptr;
   const auto status = ailo_tts_model_open(&config, &raw, error);
   if (status == AILO_OK)
     voice.reset(raw);
-  return status;
-}
-
-ailo_status runtime::open_speech_handler(ailo_error *error) {
-  ailo_tts_http_handler *raw = nullptr;
-  const auto status = tts::http_handler_new(resolve_voice, this, &raw, error);
-  if (status == AILO_OK)
-    speech.reset(raw);
+  if (knurl_task_cancelled(task))
+    return ailo_error_set(error, AILO_CANCELLED, "Speech setup cancelled");
   return status;
 }
 

@@ -57,8 +57,8 @@ typedef struct ailo_conversation_change {
   size_t input_count;
 } ailo_conversation_change;
 /** Query OUTPUT is an array of original wire items, ordered and scoped to this
- * namespace/conversation. Return at most limit+1 rows for pagination. A zero
- * limit is an internal ascending full-history read for context reconstruction.
+ * namespace/conversation. Return at most limit+1 rows. Reconstruction also
+ * uses a finite limit; zero requests the complete ascending history.
  * Deleting a conversation retains its item rows; queries may read those rows.
  * Reject expired parents before returning a handle. Admitted read/close handles
  * remain stable across expiry and cleanup. Preserve stored

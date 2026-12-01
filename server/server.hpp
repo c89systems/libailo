@@ -55,14 +55,10 @@ struct runtime {
   // An idle live stream holds a worker. Reserve HTTP capacity independently.
   knurl_task_pool *audio_pool = nullptr;
   unsigned active_audio = 0;
-  std::mutex tts_mutex;
+  std::timed_mutex tts_mutex;
   std::unique_ptr<ailo_tts_model, decltype(&ailo_tts_model_close)> voice{
       nullptr, ailo_tts_model_close};
-  std::unique_ptr<ailo_tts_http_handler,
-                  decltype(&ailo_tts_http_handler_destroy)>
-      speech{nullptr, ailo_tts_http_handler_destroy};
-  ailo_status open_voice(ailo_error *);
-  ailo_status open_speech_handler(ailo_error *);
+  ailo_status open_voice(knurl_task *, ailo_error *);
   std::unique_ptr<ailo_vision_rfdetr, decltype(&ailo_vision_rfdetr_destroy)>
       rfdetr{nullptr, ailo_vision_rfdetr_destroy};
   std::unique_ptr<ailo_vision_yolo26, decltype(&ailo_vision_yolo26_destroy)>

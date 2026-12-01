@@ -15,6 +15,10 @@ terminal
 jq -e '.output[0].content[0].text=="AILO_RECALLED:violet"' "$work/terminal.json" >/dev/null
 http 200 GET "/responses/$parent/input_items?limit=1&order=asc"
 check '.data[0].role=="user"'
+http 200 POST /responses '{"input":[{"role":"user","status":"incomplete","content":"Unfinished"},{"role":"assistant","content":"Recorded"}],"store":true}'
+status_response=$(jq -r .id "$body_file")
+http 200 GET "/responses/$status_response/input_items?order=asc"
+check '(.data|map(.status))==["incomplete","completed"] and .data[0].content[0].text=="Unfinished"'
 http 200 POST /chat/completions '{"model":"ailo-fixture","messages":[{"role":"user","content":"hello"}],"store":true,"metadata":{"owner":"initial"}}'
 chat=$(jq -r .id "$body_file")
 http 200 GET "/chat/completions/$chat"
@@ -65,7 +69,11 @@ jq -e '.effective|contains("Historical conversation summary") and contains("New 
 
 http 200 POST /conversations '{}'
 pages=$(jq -r .id "$body_file")
-http 200 POST "/conversations/$pages/items" '{"items":[{"id":"page-a","role":"user","content":"first"},{"id":"page-b","role":"assistant","content":"second"},{"id":"page-c","role":"user","content":"third"}]}'
+http 400 POST "/conversations/$pages/items" '{"items":[{"id":"cannot\nroute","role":"user","content":"invalid"}]}'
+http 200 POST "/conversations/$pages/items" '{"items":[{"id":"page-a","role":"user","status":"incomplete","content":"first"},{"id":"page-b","role":"assistant","content":"second"},{"id":"page-c","role":"user","content":"third"}]}'
+check '(.data|map(.status))==["incomplete","completed","completed"]'
+http 200 GET "/conversations/$pages/items/page-a"
+check '.status=="incomplete" and .content[0].text=="first"'
 http 200 GET "/conversations/$pages/items?limit=1&order=asc"
 check '.data[0].id=="page-a" and .has_more'
 http 200 GET "/conversations/$pages/items?limit=1&order=desc&after=page-c"
@@ -74,6 +82,8 @@ http 200 DELETE "/conversations/$pages/items/page-b"
 http 404 GET "/conversations/$pages/items?limit=1&after=page-b"
 http 200 GET "/conversations/$pages/items?limit=1&order=asc&after=page-a"
 check '.data[0].id=="page-c" and (.has_more|not)'
+http 413 POST /responses "$(jq -nc --arg id "$pages" '{conversation:$id,input:[range(4095)|{role:"user",content:"x"}],store:false}')"
+check '.error.message|contains("4096 items")'
 [[ -s "$work/pouch-config/pouch.key" ]]
 [[ $(stat -c %a "$work/pouch-config/pouch.key") == 600 ]]
 printf 'Production encrypted Pouch HTTP continuation, conversation archive and deletion: passed\n'

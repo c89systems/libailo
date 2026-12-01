@@ -21,8 +21,13 @@ vision_image=${17:-}
 server=
 reader=
 listener=
+cold_owner=
 cleanup() {
   local status=$?
+  if [[ -n "$cold_owner" ]]; then
+    kill -TERM "$cold_owner" 2>/dev/null || :
+    wait "$cold_owner" || :
+  fi
   if [[ -n "$listener" ]]; then
     kill -TERM "$listener" 2>/dev/null || :
     wait "$listener" || :
@@ -294,7 +299,31 @@ server=
 store="$work/independent-auth"
 "$binary" key init "$store"
 other_alice=$("$binary" key issue "$store" alice)
-start_server
+if [[ -n "$audio_fixture" ]] && command -v flock >/dev/null; then
+  cache="$work/cold-cache"
+  derived="$cache/ailo/derived/kokoro-v1.0-vox-v0.19.5-misaki-0.9.4-native"
+  mkdir -p "$derived"
+  exec {cold_lock}>"$derived/.ailo-kokoro.lock"
+  flock -n "$cold_lock"
+  XDG_CACHE_HOME="$cache" start_server {cold_lock}>&-
+  # One worker waits in model acquisition while the rest wait for the voice.
+  # Keep the cache lock held while testing resets and cancelled Speak waiters.
+  "$audio_fixture" reset-cold "https://localhost:$port" "$work/ca.pem" <<<"$other_alice"
+  printf 'header = "Authorization: Bearer %s"\n' "$other_alice" >"$work/cold.curl"
+  curl "${curl_options[@]}" --config "$work/cold.curl" --max-time 10 \
+    --json '{"model":"kokoro","voice":"alloy","input":"Hello."}' \
+    "https://localhost:$port/v1/audio/speech" >"$work/cold-owner" 2>&1 &
+  cold_owner=$!
+  sleep 0.1
+  "$audio_fixture" drop-cold "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$other_alice"
+  kill -0 "$cold_owner"
+  kill -TERM "$cold_owner"
+  wait "$cold_owner" || :
+  cold_owner=
+  exec {cold_lock}>&-
+else
+  start_server
+fi
 request 200 "$other_alice" /v1/models
 request 404 "$other_alice" "/v1/conversations/$conversation"
 request 404 "$other_alice" "/v1/responses/$response"

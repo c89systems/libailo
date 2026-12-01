@@ -252,7 +252,7 @@ class decoder {
           self.item_capture->end_array();
         if (p->segment_count == 2) {
           self.out.wire_items.push_back(self.item_capture->finish());
-          self.out.wire_status.push_back(!self.input.back().status.empty());
+          self.out.wire_status.push_back(self.input.back().status);
           self.out.wire_simple.push_back(self.input.back().content_string &&
                                          self.input.back().type !=
                                              "function_call_output");
@@ -474,7 +474,9 @@ class decoder {
         expect(k, kind::array);
       return;
     }
-    const size_t i = index(p[1], 4096);
+    const size_t i = index(p[1], selected_items ? 4097 : 4096);
+    if (i == 4096)
+      throw failure(AILO_OUT_OF_RANGE, "Retained input exceeds 4096 items");
     if (p.size() == 2) {
       expect(k, kind::object);
       if (i != input.size())
@@ -522,6 +524,9 @@ class decoder {
           m.type = v;
         } else if (!chat && field == "id") {
           text_limit(v, 256, true);
+          for (unsigned char ch : v)
+            if (ch < 32 || ch == 127)
+              invalid("Input item ID contains a control character");
           m.id = v;
         } else if (!chat && field == "call_id") {
           text_limit(v, 256, true);

@@ -363,12 +363,15 @@ void api_response_input_page(state &self, openai_request &request,
     if (!ids.insert(item.id).second)
       throw failure(AILO_INVALID_ARGUMENT, "Duplicate response input ID");
     const size_t raw = n - first;
-    if (n >= first && raw < original.wire_items.size() &&
-        !original.wire_simple[raw]) {
+    const bool captured = n >= first && raw < original.wire_items.size();
+    const auto *status = captured && !original.wire_status[raw].empty()
+                             ? original.wire_status[raw].c_str()
+                             : nullptr;
+    if (captured && !original.wire_simple[raw]) {
       api_input_wire(out, original, item, original.wire_items[raw],
-                     original.wire_status[raw]);
+                     status != nullptr);
     } else
-      api_canonical_item(out, item);
+      api_canonical_item(out, item, status ? status : "completed");
   }
   if (request.compaction_trigger) {
     ailo_api_info identity{};

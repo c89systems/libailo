@@ -47,8 +47,12 @@ void incoming(openai_request &request, conversation_snapshot &snapshot) {
       throw failure(AILO_INVALID_ARGUMENT, "Duplicate conversation input ID");
     add(snapshot.incoming, item);
     const size_t row = i - request.instruction_items;
+    const bool captured = row < request.wire_items.size();
+    const auto *status = captured && !request.wire_status[row].empty()
+                             ? request.wire_status[row].c_str()
+                             : nullptr;
     std::string wire;
-    if (row < request.wire_items.size() && !request.wire_simple[row]) {
+    if (captured && !request.wire_simple[row]) {
       wire_json out([&](const void *p, size_t n) {
         if (n > 8 * 1024 * 1024 - wire.size())
           throw failure(AILO_OUT_OF_RANGE,
@@ -56,18 +60,15 @@ void incoming(openai_request &request, conversation_snapshot &snapshot) {
         wire.append(static_cast<const char *>(p), n);
       });
       api_input_wire(out, request, snapshot.incoming.items.back()->view(),
-                     request.wire_items[row], request.wire_status[row]);
+                     request.wire_items[row], status != nullptr);
       out.finish();
     } else {
       wire_json out([&](const void *p, size_t n) {
         wire.append(static_cast<const char *>(p), n);
       });
-      api_canonical_item(out, snapshot.incoming.items.back()->view());
+      api_canonical_item(out, snapshot.incoming.items.back()->view(),
+                         status ? status : "completed");
       out.finish();
-      if (item.kind != AILO_ITEM_COMPACTION) {
-        wire.pop_back();
-        wire += ",\"status\":\"completed\"}";
-      }
     }
     snapshot.wire_items.push_back(std::move(wire));
   }
@@ -224,12 +225,17 @@ api_attach_conversation(state &self, openai_request &request) {
   for (size_t i = 0; i < request.instruction_items; ++i)
     add(merged, request.items[i]);
   if (s->rebuild) {
+    const size_t reserved = merged.items.size() + s->incoming.items.size();
+    if (reserved > 4096)
+      throw failure(AILO_OUT_OF_RANGE,
+                    "Conversation context exceeds 4096 items");
+    const size_t available = 4096 - reserved;
     std::string bytes = "{\"input\":";
     ailo_conversation_query query{self.openai->policy.namespace_id.c_str(),
                                   s->id.c_str(),
                                   nullptr,
                                   nullptr,
-                                  0,
+                                  std::max(size_t(1), available),
                                   0,
                                   1};
     query_conversation(
@@ -245,6 +251,9 @@ api_attach_conversation(state &self, openai_request &request) {
     bytes += '}';
     openai_request rebuilt(openai_protocol::responses, bytes.data(),
                            bytes.size(), self.id, "input");
+    if (rebuilt.items.size() > available)
+      throw failure(AILO_OUT_OF_RANGE,
+                    "Conversation context exceeds 4096 items");
     for (const auto &item : rebuilt.items)
       add(merged, item);
   } else {

@@ -77,7 +77,8 @@ void probability_json(wire_json &out, const response_probability &p) {
   out.end_array();
   out.end_object();
 }
-void canonical_item(wire_json &out, const ailo_item &item) {
+void canonical_item(wire_json &out, const ailo_item &item,
+                    const char *status = nullptr) {
   out.object();
   if (item.id) {
     out.key("id");
@@ -146,6 +147,10 @@ void canonical_item(wire_json &out, const ailo_item &item) {
       out.end_object();
     }
     out.end_array();
+  }
+  if (status && item.kind != AILO_ITEM_COMPACTION) {
+    out.key("status");
+    out.string(status);
   }
   out.end_object();
 }
@@ -1052,8 +1057,9 @@ public:
   }
 };
 } // namespace
-void api_canonical_item(wire_json &out, const ailo_item &item) {
-  canonical_item(out, item);
+void api_canonical_item(wire_json &out, const ailo_item &item,
+                        const char *status) {
+  canonical_item(out, item, status);
 }
 void api_prior_input(state &self, openai_request &request) {
   prior_input(self, request);

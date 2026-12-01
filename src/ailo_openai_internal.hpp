@@ -34,7 +34,8 @@ void read_record_handle(openai_state &, void *, ailo_record_section, byte_sink,
                         size_t limit);
 void read_conversation_snapshot(openai_state &, const char *, byte_sink state,
                                 byte_sink header);
-void api_canonical_item(wire_json &, const ailo_item &);
+void api_canonical_item(wire_json &, const ailo_item &,
+                        const char *status = nullptr);
 void api_prior_input(state &, openai_request &);
 void api_expand_compaction(state &, openai_request &);
 void api_expand_reasoning(state &, openai_request &);

@@ -4,6 +4,7 @@
 #include <curl/curl.h>
 #include <opus.h>
 #include <poll.h>
+#include <sys/socket.h>
 
 #include <algorithm>
 #include <array>
@@ -52,9 +53,7 @@ bool ready(curl_socket_t fd, short events, clock_type::time_point deadline) {
 
 using curl_handle = std::unique_ptr<CURL, decltype(&curl_easy_cleanup)>;
 
-curl_handle expect_upload(const char *url, const char *ca,
-                          const std::string &token, unsigned bytes,
-                          unsigned expected, bool chunked = false) {
+curl_handle connect_http(const char *url, const char *ca) {
   curl_handle curl(curl_easy_init(), curl_easy_cleanup);
   CHECK(curl);
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_URL, url));
@@ -65,9 +64,37 @@ curl_handle expect_upload(const char *url, const char *ca,
                               CURL_HTTP_VERSION_1_1));
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_CONNECT_ONLY, 1L));
   check_curl(curl_easy_perform(curl.get()));
+  return curl;
+}
+
+curl_socket_t http_socket(CURL *curl) {
   curl_socket_t fd = CURL_SOCKET_BAD;
-  check_curl(curl_easy_getinfo(curl.get(), CURLINFO_ACTIVESOCKET, &fd));
+  check_curl(curl_easy_getinfo(curl, CURLINFO_ACTIVESOCKET, &fd));
   CHECK(fd != CURL_SOCKET_BAD);
+  return fd;
+}
+
+void send_http(CURL *curl, std::string_view bytes,
+               clock_type::time_point deadline) {
+  const auto fd = http_socket(curl);
+  while (!bytes.empty()) {
+    size_t sent = 0;
+    const auto code = curl_easy_send(curl, bytes.data(), bytes.size(), &sent);
+    if (code == CURLE_AGAIN) {
+      CHECK(ready(fd, POLLOUT, deadline));
+      continue;
+    }
+    check_curl(code);
+    CHECK(sent > 0 && sent <= bytes.size());
+    bytes.remove_prefix(sent);
+  }
+}
+
+curl_handle expect_upload(const char *url, const char *ca,
+                          const std::string &token, unsigned bytes,
+                          unsigned expected, bool chunked = false) {
+  auto curl = connect_http(url, ca);
+  const auto fd = http_socket(curl.get());
 
   std::string headers =
       bytes || chunked ? "POST /v1/chat/completions" : "GET /v1/models";
@@ -80,19 +107,7 @@ curl_handle expect_upload(const char *url, const char *ca,
   }
   headers += "\r\n";
   const auto deadline = clock_type::now() + 5s;
-  std::string_view remaining(headers);
-  while (!remaining.empty()) {
-    size_t sent = 0;
-    const auto code =
-        curl_easy_send(curl.get(), remaining.data(), remaining.size(), &sent);
-    if (code == CURLE_AGAIN) {
-      CHECK(ready(fd, POLLOUT, deadline));
-      continue;
-    }
-    check_curl(code);
-    CHECK(sent > 0 && sent <= remaining.size());
-    remaining.remove_prefix(sent);
-  }
+  send_http(curl.get(), headers, deadline);
 
   std::string response;
   while (response.find("\r\n") == std::string::npos) {
@@ -129,6 +144,30 @@ void upload_admission(const char *url, const char *ca,
   for (unsigned i = 0; i < 16; ++i)
     active.push_back(expect_upload(url, ca, token, 1, 100));
   expect_upload(url, ca, token, 1, 503);
+}
+
+void reset_cold_speech(const char *url, const char *ca,
+                       const std::string &token) {
+  const std::string body =
+      R"({"model":"kokoro","voice":"alloy","input":"Hello."})";
+  const auto request =
+      "POST /v1/audio/speech HTTP/1.1\r\nHost: localhost\r\nAuthorization: "
+      "Bearer " +
+      token + "\r\nContent-Type: application/json\r\nContent-Length: " +
+      std::to_string(body.size()) + "\r\n\r\n" + body;
+  std::vector<curl_handle> active;
+  for (unsigned i = 0; i < 6; ++i) {
+    auto peer = connect_http(url, ca);
+    send_http(peer.get(), request, clock_type::now() + 5s);
+    active.push_back(std::move(peer));
+  }
+  std::this_thread::sleep_for(300ms);
+  const linger reset{1, 0};
+  for (const auto &peer : active)
+    CHECK(setsockopt(http_socket(peer.get()), SOL_SOCKET, SO_LINGER, &reset,
+                     sizeof(reset)) == 0);
+  active.clear();
+  expect_upload(url, ca, token, 0, 200);
 }
 
 struct frame {
@@ -365,14 +404,20 @@ int main(int argc, char **argv) {
     const std::string_view mode(argv[1]);
     if (mode == "upload-admission") {
       upload_admission(argv[2], argv[3], token);
-    } else if (mode == "drop") {
+    } else if (mode == "reset-cold") {
+      reset_cold_speech(argv[2], argv[3], token);
+    } else if (mode == "drop" || mode == "drop-cold") {
       // Exceed the server's admission bound over time. Each peer drops
       // without sending a close frame, including one active synthesis.
       for (unsigned i = 0; i < 9; ++i) {
         {
           websocket wire(argv[2], argv[3], token);
-          CHECK(has(wire.receive(), R"("type":"Metadata")"));
-          if (i == 0) {
+          if (mode == "drop-cold")
+            std::this_thread::sleep_for(50ms);
+          else {
+            CHECK(has(wire.receive(), R"("type":"Metadata")"));
+          }
+          if (mode == "drop" && i == 0) {
             wire.text(
                 R"({"type":"Speak","text":"The window is open. Please take a moment to listen carefully. "})");
             CHECK(wire.receive().flags & CURLWS_BINARY);

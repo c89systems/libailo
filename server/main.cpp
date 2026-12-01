@@ -142,10 +142,6 @@ knurl_status start_worker(knurl_server *server, const knurl_process_context *,
                  diagnostic.message);
     return KNURL_STATE;
   }
-  if (app.open_speech_handler(&diagnostic) != AILO_OK) {
-    std::fprintf(stderr, "ailo: speech setup failed: %s\n", diagnostic.message);
-    return KNURL_STATE;
-  }
   if (app.options.has_vision()) {
     if (app.open_vision(&diagnostic) != AILO_OK) {
       std::fprintf(stderr, "ailo: vision setup failed: %s\n",
