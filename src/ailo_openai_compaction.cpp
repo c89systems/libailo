@@ -304,7 +304,7 @@ AILO_PUBLIC ailo_status ailo_client_response_compact(
     identify_cache(self, true);
     log_scope logs(self.logging.get(), log_phase::compact);
     auto tools = prepare_tools(request.generation);
-    const auto input = prepare_replay(self, request.generation, true);
+    const auto input = prepare_replay(self, request.generation, true, true);
     const auto prompt =
         render_prompt(self, input, tools, request.generation).prompt;
     if ((input.media.empty() ? prompt_token_count(self, prompt)
@@ -316,6 +316,7 @@ AILO_PUBLIC ailo_status ailo_client_response_compact(
     ailo_compaction_info compact{};
     ailo_usage work{};
     compaction_task task{};
+    task.allow_unanswered_reasoning = true;
     task.instructions =
         request.instructions.empty() ? nullptr : request.instructions.c_str();
     task.usage = &work;

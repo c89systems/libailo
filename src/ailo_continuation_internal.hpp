@@ -35,6 +35,7 @@ struct transcript {
 struct continuation_state {
   std::atomic<bool> active{false};
   ailo_continuation_config config;
+  bool allow_unanswered_reasoning = false;
   std::string identity;
   std::shared_ptr<compaction_state> compactor;
   std::shared_ptr<const transcript> current;
@@ -48,7 +49,8 @@ struct continuation_guard {
 };
 continuation_state &get_continuation(ailo_continuation *);
 ailo_continuation *new_window(state &, const ailo_continuation_config &,
-                              const ailo_item *, size_t);
+                              const ailo_item *, size_t,
+                              bool allow_unanswered_reasoning = false);
 std::shared_ptr<const transcript> stage_append(continuation_state &,
                                                const ailo_item *, size_t);
 struct continuation_transaction {

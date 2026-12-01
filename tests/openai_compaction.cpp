@@ -559,6 +559,32 @@ void reasoning_cases(const std::string &base, ailo_openai_config profile,
   seen = {};
   CHECK(generate(partial.get(), request(incomplete, nullptr), seen, info) ==
         AILO_OK);
+  auto keep = request(incomplete, nullptr);
+  const auto store = keep.find("\"store\":false");
+  CHECK(store != std::string::npos);
+  keep.replace(store, std::strlen("\"store\":false"), "\"store\":true");
+  seen = {};
+  CHECK(generate(partial.get(), keep, seen, info) == AILO_OK && info.stored);
+  const auto child =
+      std::string(R"({"previous_response_id":")") + info.id +
+      R"(","input":"Continue.","store":true,"max_output_tokens":2,"temperature":0})";
+  seen = {};
+  CHECK(generate(partial.get(), child, seen, info) == AILO_OK && info.stored);
+  const std::string child_id = info.id;
+  seen = {};
+  const std::string query = R"({"order":"asc"})";
+  CHECK(ailo_client_response_input_items_list(
+            partial.get(), child_id.c_str(), query.data(), query.size(),
+            output::send, &seen, &info, &error) == AILO_OK);
+  openai_request page(openai_protocol::responses, seen.bytes.data(),
+                      seen.bytes.size(), "local-model", "data");
+  CHECK(page.items.size() >= 3 &&
+        page.items.front().kind == AILO_ITEM_REASONING &&
+        page.items[1].role == AILO_ROLE_USER &&
+        page.items.back().role == AILO_ROLE_USER);
+  for (const auto &item : page.items)
+    CHECK(item.kind != AILO_ITEM_MESSAGE || item.role != AILO_ROLE_ASSISTANT ||
+          item.content_count != 0);
   seen = {};
   CHECK(generate(receiver.get(), request(incomplete, nullptr), seen, info) ==
             AILO_INVALID_ARGUMENT &&
@@ -703,7 +729,7 @@ void large_reasoning_replay(const std::string &path,
   openai_request replay(openai_protocol::responses, body.data(), body.size(),
                         "local-model");
   api_expand_reasoning(state, replay);
-  CHECK(replay.items.size() == 2 &&
+  CHECK(replay.items.size() == 1 &&
         replay.items[0].kind == AILO_ITEM_REASONING &&
         replay.items[0].content_count == 1 &&
         replay.items[0].content[0].size == history.size() &&

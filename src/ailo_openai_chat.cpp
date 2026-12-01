@@ -330,7 +330,7 @@ class chat_writer {
         }
         out.end_array();
       }
-      if (call_only) {
+      if (call_only || (message && message->null_content)) {
         if (page) {
           out.key("content");
           out.null();

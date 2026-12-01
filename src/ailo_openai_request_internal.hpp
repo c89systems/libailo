@@ -31,6 +31,7 @@ struct openai_request {
   struct chat_message_range {
     size_t end;
     std::string name;
+    bool null_content;
   };
   const openai_protocol protocol;
   ailo_request generation = ailo_request_default();

@@ -177,7 +177,8 @@ stage_append(continuation_state &owner, const ailo_item *items, size_t count) {
   request.item_count = views.size();
   // Validate before copying payload, including null pointers/unsupported kinds.
   const auto validated =
-      prepare_replay(request, owner.compactor, owner.identity, true);
+      prepare_replay(request, owner.compactor, owner.identity, true, nullptr,
+                     owner.allow_unanswered_reasoning);
   auto next = std::make_shared<transcript>(*owner.current);
   for (size_t i = 0; i < count; ++i)
     next->items.push_back(std::make_shared<owned_item>(
@@ -219,9 +220,11 @@ void continuation_transaction::replace(const continuation_state &replacement) {
 }
 ailo_continuation *new_window(state &client,
                               const ailo_continuation_config &limits,
-                              const ailo_item *items, size_t count) {
+                              const ailo_item *items, size_t count,
+                              bool allow_unanswered_reasoning) {
   auto value = std::make_unique<continuation_state>();
   value->config = limits;
+  value->allow_unanswered_reasoning = allow_unanswered_reasoning;
   value->identity = client.conversation_identity;
   value->compactor = client.compactor;
   value->current = std::make_shared<transcript>();
@@ -275,6 +278,7 @@ AILO_PUBLIC ailo_status ailo_continuation_clone(ailo_continuation *source,
     ailo::client::continuation_guard guard(self);
     auto value = std::make_unique<ailo::client::continuation_state>();
     value->config = self.config;
+    value->allow_unanswered_reasoning = self.allow_unanswered_reasoning;
     value->identity = self.identity;
     value->compactor = self.compactor;
     value->current = self.current;

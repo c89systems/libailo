@@ -249,8 +249,10 @@ void generate(state &self, const ailo_request &request, ailo_event_sink sink,
   if (request.auto_compaction)
     automatic = std::make_unique<automatic_compaction>(
         self, *history, *request.auto_compaction, task);
+  const bool allow_unanswered_reasoning =
+      task && task->allow_unanswered_reasoning;
   auto tools = prepare_tools(request);
-  auto input = prepare_replay(self, request);
+  auto input = prepare_replay(self, request, false, allow_unanswered_reasoning);
   auto reasoning = render_prompt(self, input, tools, request);
   auto prepared =
       std::make_unique<prompt_evaluation>(self, input, reasoning.prompt);
@@ -263,7 +265,7 @@ void generate(state &self, const ailo_request &request, ailo_event_sink sink,
     preflight = std::make_unique<compaction_change>(automatic->propose(0));
     automatic->adopt(*preflight);
     tools = prepare_tools(request);
-    input = prepare_replay(self, request);
+    input = prepare_replay(self, request, false, allow_unanswered_reasoning);
     reasoning = render_prompt(self, input, tools, request);
     prepared =
         std::make_unique<prompt_evaluation>(self, input, reasoning.prompt);
@@ -424,7 +426,8 @@ void generate(state &self, const ailo_request &request, ailo_event_sink sink,
       refreshed.items = change.items.data();
       refreshed.item_count = change.items.size();
       auto refreshed_tools = prepare_tools(refreshed);
-      const auto refreshed_input = prepare_replay(self, refreshed);
+      const auto refreshed_input =
+          prepare_replay(self, refreshed, false, allow_unanswered_reasoning);
       const auto refreshed_reasoning =
           render_prompt(self, refreshed_input, refreshed_tools, refreshed);
       auto refreshed_grammar = refreshed_tools.definitions.empty()

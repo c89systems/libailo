@@ -65,14 +65,16 @@ parse_summary(const std::string &, size_t source_items, bool generated = false);
 conversation prepare_replay(const ailo_request &,
                             const std::shared_ptr<compaction_state> &,
                             const std::string &identity,
-                            bool allow_pending = false,
-                            state *client = nullptr);
+                            bool allow_pending = false, state *client = nullptr,
+                            bool allow_unanswered_reasoning = false);
 conversation prepare_replay(state &, const ailo_request &,
-                            bool allow_pending = false);
+                            bool allow_pending = false,
+                            bool allow_unanswered_reasoning = false);
 ailo_compaction_policy resolve_compaction_policy(state &,
                                                  ailo_compaction_policy);
 struct compaction_task {
   const char *instructions = nullptr;
+  bool allow_unanswered_reasoning = false;
   ailo_usage *usage = nullptr;
   std::function<void()> begin;
   std::function<void()> progress;

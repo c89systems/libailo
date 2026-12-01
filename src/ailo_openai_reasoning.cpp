@@ -18,10 +18,6 @@ void add(transcript &out, const ailo_item &item) {
   out.items.push_back(std::make_shared<owned_item>(
       item, out.bytes, openai_replay_limit, out.parts));
 }
-bool follows_reasoning(const ailo_item &item) {
-  return item.kind == AILO_ITEM_FUNCTION_CALL ||
-         (item.kind == AILO_ITEM_MESSAGE && item.role == AILO_ROLE_ASSISTANT);
-}
 } // namespace
 void api_require_replay_storage(state &self, bool forever) {
   self.ensure_replay_compactor();
@@ -41,8 +37,8 @@ void api_prepare_reasoning(state &self, const openai_request &request,
   self.ensure_loaded();
   auto tools = prepare_tools(request.generation);
   const auto plan =
-      render_prompt(self, prepare_replay(self, request.generation), tools,
-                    request.generation);
+      render_prompt(self, prepare_replay(self, request.generation, false, true),
+                    tools, request.generation);
   if (plan.active) {
     self.ensure_replay_compactor();
     if (store || forever)
@@ -107,16 +103,6 @@ void api_expand_reasoning(state &self, openai_request &request) {
       add(expanded, value);
     } else
       add(expanded, item);
-    // An incomplete response can contain reasoning without a visible answer.
-    // Close that historical assistant turn internally; no fabricated message
-    // is returned on the wire and no generated answer text is introduced.
-    if (item.kind == AILO_ITEM_REASONING &&
-        (i + 1 == request.items.size() ||
-         !follows_reasoning(request.items[i + 1]))) {
-      ailo_item empty{};
-      empty.role = AILO_ROLE_ASSISTANT;
-      add(expanded, empty);
-    }
   }
   request.input = std::move(expanded);
   request.items = request.input.views();

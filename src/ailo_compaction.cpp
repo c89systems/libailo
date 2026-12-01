@@ -69,7 +69,7 @@ void provenance(bounded_json &json, const summary_fact &item) {
   }
 }
 std::vector<bool> select(const ailo_request &request, size_t recent,
-                         size_t pending) {
+                         size_t pending, bool allow_unanswered_reasoning) {
   struct group {
     size_t first, last;
     bool user, protect, complete;
@@ -97,8 +97,10 @@ std::vector<bool> select(const ailo_request &request, size_t recent,
            (item.role == AILO_ROLE_SYSTEM || item.role == AILO_ROLE_DEVELOPER));
     }
     const auto &last = request.items[g.last - 1];
-    g.complete = g.user && last.kind == AILO_ITEM_MESSAGE &&
-                 last.role == AILO_ROLE_ASSISTANT;
+    g.complete =
+        g.user &&
+        ((last.kind == AILO_ITEM_MESSAGE && last.role == AILO_ROLE_ASSISTANT) ||
+         (allow_unanswered_reasoning && last.kind == AILO_ITEM_REASONING));
     g.protect = g.protect || !g.complete;
   }
   for (auto it = groups.rbegin(); it != groups.rend(); ++it)
@@ -450,8 +452,10 @@ ailo_continuation *compact_window(state &self, const ailo_request &input,
   const auto limits = bounds    ? *bounds
                       : history ? history->owner.config
                                 : ailo_continuation_default_config();
-  const auto conversation = prepare_replay(
-      request, self.compactor, self.conversation_identity, true, &self);
+  const bool allow_unanswered_reasoning =
+      task && task->allow_unanswered_reasoning;
+  const auto conversation =
+      prepare_replay(self, request, true, allow_unanswered_reasoning);
   auto tools = prepare_tools(request);
   const auto before_prompt =
       render_prompt(self, conversation, tools, request).prompt;
@@ -463,10 +467,12 @@ ailo_continuation *compact_window(state &self, const ailo_request &input,
   info.retained_items = request.item_count;
   if (info.before_tokens <= policy.target_tokens) {
     check_cancelled(self);
-    return new_window(self, limits, request.items, request.item_count);
+    return new_window(self, limits, request.items, request.item_count,
+                      allow_unanswered_reasoning);
   }
   const auto removed =
-      select(request, policy.recent_turns, conversation.pending_calls);
+      select(request, policy.recent_turns, conversation.pending_calls,
+             allow_unanswered_reasoning);
   compaction_payload payload;
   payload.source_items = request.item_count;
   std::vector<ailo_item> items;
@@ -492,7 +498,8 @@ ailo_continuation *compact_window(state &self, const ailo_request &input,
     protected_request.items = items.data();
     protected_request.item_count = items.size();
     auto protected_tools = prepare_tools(protected_request);
-    const auto protected_input = prepare_conversation(protected_request, true);
+    const auto protected_input = prepare_conversation(
+        protected_request, true, allow_unanswered_reasoning);
     const auto protected_prompt =
         render_prompt(self, protected_input, protected_tools, protected_request)
             .prompt;
@@ -516,8 +523,8 @@ ailo_continuation *compact_window(state &self, const ailo_request &input,
   after.items = items.data();
   after.item_count = items.size();
   auto after_tools = prepare_tools(after);
-  const auto replay = prepare_replay(after, self.compactor,
-                                     self.conversation_identity, true, &self);
+  const auto replay =
+      prepare_replay(self, after, true, allow_unanswered_reasoning);
   const auto after_prompt =
       render_prompt(self, replay, after_tools, after).prompt;
   info.after_tokens = replay.media.empty()
@@ -533,7 +540,8 @@ ailo_continuation *compact_window(state &self, const ailo_request &input,
   info.retained_items = payload.retained.size();
   info.removed_items = payload.removed_items;
   check_cancelled(self);
-  return new_window(self, limits, items.data(), items.size());
+  return new_window(self, limits, items.data(), items.size(),
+                    allow_unanswered_reasoning);
 }
 } // namespace client
 } // namespace ailo

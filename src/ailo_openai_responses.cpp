@@ -923,16 +923,18 @@ public:
       throw failure(AILO_INVALID_ARGUMENT,
                     "compaction_trigger requires context to compact");
     auto tools = prepare_tools(request.generation);
-    const auto rendered =
-        render_prompt(self, prepare_replay(self, request.generation, true),
-                      tools, request.generation);
-    if (prompt_token_count(self, rendered.prompt) >
+    const auto input = prepare_replay(self, request.generation, true, true);
+    const auto prompt =
+        render_prompt(self, input, tools, request.generation).prompt;
+    if ((input.media.empty() ? prompt_token_count(self, prompt)
+                             : media_token_count(self, input, prompt)) >
         llama_n_ctx(self.context.get()))
       throw failure(
           AILO_CONTEXT_LIMIT,
           "Triggered Responses compaction input exceeds the model context");
     ailo_compaction_info compact{};
     compaction_task task{};
+    task.allow_unanswered_reasoning = true;
     task.instructions =
         request.instructions.empty() ? nullptr : request.instructions.c_str();
     task.begin = [&] { compact_begin(); };
@@ -1141,6 +1143,7 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
         native.top_logprobs = 20;
       auto automatic = ailo_auto_compaction_default_policy();
       compaction_task task{};
+      task.allow_unanswered_reasoning = true;
       std::unique_ptr<ailo_continuation, decltype(&ailo_continuation_destroy)>
           window(nullptr, ailo_continuation_destroy);
       std::unique_ptr<continuation_transaction> history;
@@ -1158,7 +1161,7 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
                                       resolved.output_reserve_tokens;
         }
         window.reset(new_window(call.self, ailo_continuation_default_config(),
-                                native.items, native.item_count));
+                                native.items, native.item_count, true));
         native.items = nullptr;
         native.item_count = 0;
         native.continuation = window.get();

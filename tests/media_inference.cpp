@@ -1,12 +1,16 @@
 #include "ailo/cache.h"
 #include "ailo/client.h"
 #include "ailo/openai.h"
+#include "ailo_compaction_internal.hpp"
 #include "ailo_continuation_internal.hpp"
 #include "ailo_media_internal.hpp"
+#include "ailo_reasoning_internal.hpp"
+#include "ailo_tools_internal.hpp"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -316,6 +320,57 @@ int main(int argc, char **argv) {
     std::fflush(stdout);
     std::string previous = api_info.id;
     CHECK(!vision || reference.calls == 1);
+    if (vision) {
+      // Fill the text-only prompt close to the context limit. The actual
+      // image tokens make the original input too large even before reduction.
+      const auto context = llama_n_ctx(native.context.get());
+      std::string padding;
+      for (size_t i = 0; i < context; ++i)
+        padding += " image";
+      ailo_content crowded[] = {parts[0], parts[0], parts[1]};
+      auto crowded_item = item;
+      crowded_item.content = crowded;
+      crowded_item.content_count = 3;
+      auto crowded_request = request;
+      crowded_request.items = &crowded_item;
+      const auto input_at = [&](size_t repeats) {
+        crowded[2] = {AILO_CONTENT_TEXT, padding.data(), repeats * 6, nullptr};
+        return prepare_replay(native, crowded_request, true);
+      };
+      const auto prompt_for = [&](const conversation &input) {
+        auto tools = prepare_tools(crowded_request);
+        return render_prompt(native, input, tools, crowded_request).prompt;
+      };
+      size_t low = 0, high = context;
+      while (high - low > 1) {
+        const size_t middle = (low + high) / 2;
+        // The text tokenization of the synthetic media marker varies slightly
+        // with each generated marker, so leave a small text-only margin.
+        if (prompt_token_count(native, prompt_for(input_at(middle))) <=
+            context - 32)
+          low = middle;
+        else
+          high = middle;
+      }
+      const auto crowded_input = input_at(low);
+      const auto prompt = prompt_for(crowded_input);
+      CHECK(prompt_token_count(native, prompt) <= context &&
+            media_token_count(native, crowded_input, prompt) > context);
+      const std::string image_part =
+          R"({"type":"input_image","image_url":"data:image/png;base64,)" + b64 +
+          R"("})";
+      const std::string trigger =
+          R"({"input":[{"role":"user","content":[)" + image_part + "," +
+          image_part + R"(,{"type":"input_text","text":")" +
+          padding.substr(0, low * 6) +
+          R"("}]},{"type":"compaction_trigger"}],"store":false})";
+      observations rejected;
+      CHECK(raw->responses(raw, trigger.data(), trigger.size(),
+                           observations::wire, &rejected, &api_info,
+                           &error) == AILO_CONTEXT_LIMIT &&
+            !api_info.started &&
+            std::strstr(error.message, "Triggered Responses compaction input"));
+    }
     client.reset();
     cache.reset();
     std::puts("Closed original owners");

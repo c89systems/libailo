@@ -130,7 +130,9 @@ void validate_arguments(const std::string &value) {
 } // namespace
 
 conversation prepare_conversation(const ailo_request &request,
-                                  bool allow_pending) {
+                                  bool allow_pending,
+                                  bool allow_unanswered_reasoning,
+                                  size_t compaction_position) {
   if (!request.items || !request.item_count || request.item_count > 4096)
     throw failure(AILO_INVALID_ARGUMENT,
                   "Request needs between 1 and 4096 items");
@@ -155,8 +157,24 @@ conversation prepare_conversation(const ailo_request &request,
     bool answered = false;
   };
   std::map<std::string, call_state> calls;
+  const auto finish_reasoning_turn = [&] {
+    // A length-truncated Responses turn can contain only reasoning. Give the
+    // template an assistant turn without creating a stored conversation item.
+    chat_message message;
+    message.role = "assistant";
+    message.reasoning = std::move(reasoning);
+    message.has_reasoning = true;
+    pending_reasoning = false;
+    reasoning.clear();
+    output.messages.push_back(std::move(message));
+  };
   for (size_t i = 0; i < request.item_count; ++i) {
     const auto &item = request.items[i];
+    if (pending_reasoning && allow_unanswered_reasoning &&
+        (i == compaction_position || (item.kind != AILO_ITEM_FUNCTION_CALL &&
+                                      !(item.kind == AILO_ITEM_MESSAGE &&
+                                        item.role == AILO_ROLE_ASSISTANT))))
+      finish_reasoning_turn();
     if (item.encrypted_content)
       throw failure(
           AILO_INVALID_ARGUMENT,
@@ -293,9 +311,12 @@ conversation prepare_conversation(const ailo_request &request,
     throw failure(
         AILO_INVALID_ARGUMENT,
         "Unresolved function calls need their results before generation");
-  if (pending_reasoning)
-    throw failure(AILO_INVALID_ARGUMENT,
-                  "Reasoning history needs its assistant message or call");
+  if (pending_reasoning) {
+    if (!allow_unanswered_reasoning)
+      throw failure(AILO_INVALID_ARGUMENT,
+                    "Reasoning history needs its assistant message or call");
+    finish_reasoning_turn();
+  }
   output.pending_calls = pending.size();
   return output;
 }

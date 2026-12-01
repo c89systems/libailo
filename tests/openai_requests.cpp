@@ -146,6 +146,16 @@ int main(int argc, char **argv) {
     CHECK(reasoning_replay.items.size() == 3 &&
           reasoning_replay.items[0].kind == AILO_ITEM_REASONING &&
           prepare_conversation(reasoning_replay.generation).pending_calls == 0);
+    const std::string named_calls =
+        R"({"model":"local-model","messages":[{"role":"user","content":"Hi"},{"role":"assistant","name":"helper","content":null,"tool_calls":[{"id":"call_a","type":"function","function":{"name":"lookup","arguments":"{}"}}]}]})";
+    openai_request named(openai_protocol::chat, named_calls.data(),
+                         named_calls.size(), "local-model");
+    const auto rendered_named = prepare_conversation(named.generation, true);
+    CHECK(rendered_named.messages.size() == 2 &&
+          rendered_named.messages[1].name == "helper" &&
+          rendered_named.messages[1].calls.size() == 1 &&
+          named.chat_messages.size() == 2 &&
+          named.chat_messages[1].null_content);
     reject(
         responses,
         R"({"input":[{"role":"assistant","content":[{"type":"output_text","text":"x","logprobs":[{"token":"x","logprob":1}]}]}]})",

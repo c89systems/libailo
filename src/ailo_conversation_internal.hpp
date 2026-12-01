@@ -25,7 +25,9 @@ struct conversation {
   std::vector<std::shared_ptr<const media_part>> media;
 };
 conversation prepare_conversation(const ailo_request &request,
-                                  bool allow_pending = false);
+                                  bool allow_pending = false,
+                                  bool allow_unanswered_reasoning = false,
+                                  size_t compaction_position = SIZE_MAX);
 struct template_options {
   bool thinking = false;
   const char *effort = nullptr;

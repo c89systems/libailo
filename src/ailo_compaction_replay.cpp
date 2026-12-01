@@ -241,9 +241,10 @@ std::vector<summary_fact> parse_summary(const std::string &summary,
 conversation prepare_replay(const ailo_request &request,
                             const std::shared_ptr<compaction_state> &owner,
                             const std::string &identity, bool allow_pending,
-                            state *client) {
+                            state *client, bool allow_unanswered_reasoning) {
   if (!request.items || !request.item_count || request.item_count > 4096)
-    return prepare_conversation(request, allow_pending);
+    return prepare_conversation(request, allow_pending,
+                                allow_unanswered_reasoning);
   size_t position = request.item_count;
   for (size_t i = 0; i < request.item_count; ++i)
     if (request.items[i].kind == AILO_ITEM_COMPACTION) {
@@ -253,12 +254,14 @@ conversation prepare_replay(const ailo_request &request,
       position = i;
     }
   if (position == request.item_count)
-    return prepare_conversation(request, allow_pending);
+    return prepare_conversation(request, allow_pending,
+                                allow_unanswered_reasoning);
   const auto &item = request.items[position];
   if (!owner || !item.id || !item.encrypted_content ||
       item.role != AILO_ROLE_USER || item.content || item.content_count ||
       item.call_id || item.name || item.arguments ||
-      (position && request.items[position - 1].kind == AILO_ITEM_REASONING))
+      (!allow_unanswered_reasoning && position &&
+       request.items[position - 1].kind == AILO_ITEM_REASONING))
     throw failure(AILO_INVALID_ARGUMENT,
                   "Compaction needs an ID, encrypted content and no "
                   "message/function fields");
@@ -282,12 +285,14 @@ conversation prepare_replay(const ailo_request &request,
   items[position] = expanded;
   auto input = request;
   input.items = items.data();
-  auto result = prepare_conversation(input, allow_pending);
+  auto result = prepare_conversation(input, allow_pending,
+                                     allow_unanswered_reasoning, position);
   result.compaction_text = text;
   return result;
 }
 conversation prepare_replay(state &client, const ailo_request &request,
-                            bool allow_pending) {
+                            bool allow_pending,
+                            bool allow_unanswered_reasoning) {
   if (request.items && request.item_count <= 4096)
     for (size_t i = 0; i < request.item_count; ++i)
       if (request.items[i].kind == AILO_ITEM_COMPACTION) {
@@ -296,7 +301,7 @@ conversation prepare_replay(state &client, const ailo_request &request,
         break;
       }
   return prepare_replay(request, client.compactor, client.conversation_identity,
-                        allow_pending, &client);
+                        allow_pending, &client, allow_unanswered_reasoning);
 }
 } // namespace client
 } // namespace ailo
