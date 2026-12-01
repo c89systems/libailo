@@ -71,7 +71,11 @@ test:
 MAKE
 stage_smoke() {
   printf '%s\n' "$1" >"$fixture/payload.c"
-  (cd "$fixture" && sha256sum Makefile VERSION cmake/source-manifest.txt payload.c >SOURCE-MANIFEST.sha256)
+  (
+    cd "$fixture"
+    while IFS= read -r file; do sha256sum -- "$file"; done <cmake/source-manifest.txt
+    sha256sum VERSION
+  ) >"$fixture/SOURCE-MANIFEST.sha256"
   tar -czf "$smoke_archive" -C "$work/smoke" libailo-0.0.0
 }
 stage_smoke unformatted
@@ -83,4 +87,12 @@ if rg -q 'fixture tests ran' "$work/result"; then exit 1; fi
 stage_smoke formatted
 "$root/scripts/test_release_from_source.sh" "$smoke_archive" >"$work/result" 2>&1
 rg -q 'fixture tests ran' "$work/result"
+mkdir "$fixture/.github"
+printf '%s\n' "$root/private" >"$fixture/.github/hidden.txt"
+printf '%s\n' .github/hidden.txt >>"$fixture/cmake/source-manifest.txt"
+stage_smoke formatted
+if "$root/scripts/verify_source_archive.sh" "$smoke_archive" >"$work/result" 2>&1; then
+  printf 'source-test: local path in manifest-listed hidden file was accepted\n' >&2; exit 1
+fi
+rg -q 'local path in source payload' "$work/result"
 printf 'Deterministic source staging and negative source archive fixtures: passed\n'

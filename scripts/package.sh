@@ -33,6 +33,7 @@ if "$development"; then
   [[ -n "$output_directory" ]] || { printf 'package: development output directory must be explicit\n' >&2; exit 2; }
   version=$("$root/scripts/release_version.sh")
 else
+  release_head=$(git -C "$root" rev-parse HEAD)
   version=$("$root/scripts/release_version.sh" --require-release)
   python3 "$root/scripts/generate_native.py" --check --require-complete
   output_directory=${output_directory:-"$root/dist"}
@@ -46,11 +47,20 @@ fi
 if ! "$no_build"; then "$root/scripts/build.sh" --preset "$preset" "${build_options[@]}"; fi
 binary="$root/build/$preset"
 [[ -f "$binary/install/test-settings.txt" ]] || { printf 'package: configure/build the selected preset first\n' >&2; exit 2; }
-target= strip_tool= built_version=
+target= strip_tool= built_version= built_commit=
 while IFS='=' read -r key value; do
-  case "$key" in target) target=$value ;; strip) strip_tool=$value ;; version) built_version=$value ;; esac
+  case "$key" in
+    target) target=$value ;;
+    strip) strip_tool=$value ;;
+    version) built_version=$value ;;
+    source_commit) built_commit=$value ;;
+  esac
 done < "$binary/install/test-settings.txt"
 [[ "$version" == "$built_version" && -x "$strip_tool" ]] || { printf 'package: stale configured version or missing selected strip tool; rebuild the preset\n' >&2; exit 2; }
+if ! "$development" && [[ "$built_commit" != "$release_head" || $(git -C "$root" rev-parse HEAD) != "$release_head" ]]; then
+  printf 'package: configured source does not match the signed release commit\n' >&2
+  exit 2
+fi
 if [[ "$target" == arm64-apple-darwin && $(uname -s) != Linux ]]; then
   printf 'package: build Darwin SDK archives locally with Linux-host osxcross\n' >&2
   exit 2
@@ -85,6 +95,9 @@ pack() {
     cp "$root/docs/facade-coverage.json" "$prefix/share/ailo/facade-coverage.json"
   fi
   printf 'version=%s\ntarget=%s\ndevelopment=%s\n' "$version" "$target" "$development" > "$prefix/share/ailo/package.txt"
+  if ! "$development"; then
+    printf 'source_commit=%s\n' "$built_commit" >>"$prefix/share/ailo/package.txt"
+  fi
   (
     cd -- "$prefix"
     find . -type l -printf '%P\t%l\n' | LC_ALL=C sort > PACKAGE-SYMLINKS.txt

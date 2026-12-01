@@ -417,6 +417,7 @@ The development `scripts/package.sh --development --preset NAME --no-build
 --output-directory build/PATH` surface stages a configured build for verification.
 It creates a deterministic stripped archive containing payload and symlink
 ledgers plus explicit development/capability metadata; it cannot write to `dist/`.
+Release SDK and server archives carry the configured source commit.
 
 `make package-checksums ARTIFACT_DIRECTORY=path ARTIFACT_VERSION=X.Y.Z
 ARTIFACT_LIST=path` derives the sole `libailo-X.Y.Z-CHECKSUMS` file from an explicit

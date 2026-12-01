@@ -72,10 +72,10 @@ git -C "$fixture" config gpg.format ssh
 git -C "$fixture" config gpg.ssh.allowedSignersFile "$work/allowed-signers"
 git -C "$fixture" config user.signingkey "$work/signing"
 mkdir "$fixture/scripts" "$fixture/cmake"
-cp "$root/scripts/"{release_version,version_parser,verify_source_archive}.sh "$fixture/scripts/"
+cp "$root/scripts/"{release_version,version_parser,verify_source_archive,verify_release_artifacts}.sh "$fixture/scripts/"
 printf '/build/\n' >"$fixture/.gitignore"
 printf '%s\n' .gitignore cmake/source-manifest.txt payload \
-  scripts/release_version.sh scripts/verify_source_archive.sh scripts/version_parser.sh \
+  scripts/release_version.sh scripts/verify_release_artifacts.sh scripts/verify_source_archive.sh scripts/version_parser.sh \
   >"$fixture/cmake/source-manifest.txt"
 git -C "$fixture" add .gitignore cmake scripts
 git -C "$fixture" commit -qS -m 'Signed release fixture'
@@ -96,6 +96,41 @@ stage_archive() {
 }
 stage_archive
 "$fixture/scripts/verify_source_archive.sh" --release "$test_archive"
+chmod u-x "$payload/scripts/release_version.sh"
+stage_archive
+if "$fixture/scripts/verify_source_archive.sh" --release "$test_archive" >"$work/result" 2>"$work/error"; then
+  printf 'version test: release accepted a changed executable bit\n' >&2
+  exit 1
+fi
+rg -q 'executable mode differs from the signed commit' "$work/error"
+chmod u+x "$payload/scripts/release_version.sh"
+stage_archive
+
+# Supply the complete inventory with internally consistent checksums, but
+# give the server package the prior source identity.
+matrix=$work/matrix
+runtime=$work/runtime
+mkdir "$matrix" "$runtime"
+cp "$test_archive" "$matrix/"
+signed_commit=$(git -C "$fixture" rev-parse HEAD)
+prior_commit=$(git -C "$fixture" rev-parse HEAD^)
+for product in ailo-2.3.5-x86_64-linux-musl libailo-2.3.5-{x86_64-linux-gnu,x86_64-linux-musl,aarch64-linux-gnu,aarch64-linux-musl,arm64-apple-darwin}; do
+  commit=$signed_commit
+  if [[ "$product" == ailo-* ]]; then commit=$prior_commit; fi
+  mkdir -p "$runtime/$product/share/ailo"
+  printf 'development=false\nsource_commit=%s\n' "$commit" >"$runtime/$product/share/ailo/package.txt"
+  tar -czf "$matrix/$product.tar.gz" -C "$runtime" "$product"
+done
+touch "$matrix/"lua-ailo-2.3.5{.tar.gz,-1.rockspec,-1.src.rock}
+manifest=$matrix/libailo-2.3.5-CHECKSUMS
+(cd "$matrix" && sha256sum -- *) >"$work/matrix-checksums"
+mv "$work/matrix-checksums" "$manifest"
+if "$fixture/scripts/verify_release_artifacts.sh" --release "$manifest" >"$work/result" 2>"$work/error"; then
+  printf 'version test: release accepted a runtime from an older commit\n' >&2
+  exit 1
+fi
+rg -q 'ailo-2.3.5-x86_64-linux-musl.tar.gz was built from a different source commit' "$work/error"
+
 printf 'unrelated bytes\n' >"$payload/payload"
 stage_archive
 "$fixture/scripts/verify_source_archive.sh" "$test_archive"

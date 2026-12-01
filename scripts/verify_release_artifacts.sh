@@ -43,19 +43,27 @@ if "$release"; then
   while IFS= read -r file; do
     case "$file" in
       ailo-*.tar.gz|libailo-*-linux-*.tar.gz|libailo-*-apple-darwin.tar.gz)
-        tar -xOzf "$directory/$file" "${file%.tar.gz}/share/ailo/package.txt" >"$work/package.txt" || exit 1
-        [[ $(rg '^development=' "$work/package.txt") == development=false ]] || {
+        tar -xOzf "$directory/$file" "${file%.tar.gz}/share/ailo/package.txt" >"$work/$file.txt" || exit 1
+        [[ $(rg '^development=' "$work/$file.txt") == development=false ]] || {
           printf 'artifact-verify: development or unmarked runtime package %s\n' "$file" >&2
           exit 1
         }
         ;;
     esac
   done < "$work/expected"
+  signed_commit=$(git -C "$root" rev-parse HEAD)
   signed_version=$("$root/scripts/release_version.sh" --require-release)
-  [[ "$version" == "$signed_version" ]] || {
+  [[ "$version" == "$signed_version" && $(git -C "$root" rev-parse HEAD) == "$signed_commit" ]] || {
     printf 'artifact-verify: version disagrees with the signed release\n' >&2
     exit 1
   }
+  for metadata in "$work/"*.tar.gz.txt; do
+    [[ $(rg '^source_commit=' "$metadata") == "source_commit=$signed_commit" ]] || {
+      file=${metadata##*/}
+      printf 'artifact-verify: %s was built from a different source commit\n' "${file%.txt}" >&2
+      exit 1
+    }
+  done
   source_mode+=(--release)
 fi
 while IFS= read -r file; do
@@ -69,4 +77,8 @@ while IFS= read -r file; do
     "$root/scripts/verify_sdk_archive.sh" "$directory/$file"
   fi
 done < "$work/expected"
+if "$release" && [[ $(git -C "$root" rev-parse HEAD) != "$signed_commit" ]]; then
+  printf 'artifact-verify: the signed release commit changed during verification\n' >&2
+  exit 1
+fi
 printf 'Checksum-listed artifact set verified\n'

@@ -75,21 +75,32 @@ fi
 home_uri='file://'
 home_uri+='$HOME'
 scan_status=0
-rg -a -l -F -e "$root" -e "$HOME" -e "$home_uri" "$source_root" || scan_status=$?
+rg --hidden --no-ignore -a -l -F -e "$root" -e "$HOME" -e "$home_uri" "$source_root" || scan_status=$?
 if [[ "$scan_status" == 0 || "$scan_status" -gt 1 ]]; then
   printf 'source-verify: local path in source payload\n' >&2
   exit 1
 fi
 if "$release"; then
-  git -C "$root" ls-tree -r --name-only "$signed_commit" | LC_ALL=C sort >"$work/tracked"
+  git -C "$root" ls-tree -r "$signed_commit" >"$work/tree"
+  cut -f2 "$work/tree" | LC_ALL=C sort >"$work/tracked"
   sed '/^VERSION$/d' "$work/ledger-actual" >"$work/archived-tracked"
   diff -u "$work/tracked" "$work/archived-tracked"
   # Read blobs directly, without checkout filters or git archive substitution.
-  while IFS= read -r file; do
+  while IFS=$'\t' read -r entry file; do
+    case "${entry%% *}" in
+      100644) executable=0 ;;
+      100755) executable=0100 ;;
+      *) printf 'source-verify: invalid signed file mode for %s\n' "$file" >&2; exit 1 ;;
+    esac
+    mode=$(stat -c %a -- "$source_root/$file")
+    if (( (8#$mode & 0100) != executable )); then
+      printf 'source-verify: executable mode differs from the signed commit for %s\n' "$file" >&2
+      exit 1
+    fi
     if ! git -C "$root" cat-file blob "$signed_commit:$file" | cmp -s -- "$source_root/$file" -; then
       printf 'source-verify: %s differs from the signed commit\n' "$file" >&2
       exit 1
     fi
-  done <"$work/tracked"
+  done <"$work/tree"
 fi
 printf 'Source archive root, exact inclusion manifest, checksums, version and privacy: passed\n'
