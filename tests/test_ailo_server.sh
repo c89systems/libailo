@@ -101,6 +101,79 @@ request() {
     { printf '%s: expected HTTP %s, got %s\n' "$path" "$expected" "$status" >&2; return 1; }
 }
 
+check_speech_formats() {
+  local token=$1 format mime codec rate request_body audio from_events size pcm_size
+  local input='The window is open. Please take a moment to listen carefully.'
+  local -a decode_options
+  for format in pcm wav flac mp3 opus aac; do
+    case "$format" in
+      pcm) mime=audio/pcm; codec=pcm_s16le; rate=24000 ;;
+      wav) mime=audio/wav; codec=pcm_s16le; rate=24000 ;;
+      flac) mime=audio/flac; codec=flac; rate=24000 ;;
+      mp3) mime=audio/mpeg; codec=mp3; rate=24000 ;;
+      opus) mime=audio/ogg; codec=opus; rate=48000 ;;
+      aac) mime=audio/aac; codec=aac; rate=24000 ;;
+    esac
+    audio="$work/response.$format"
+    from_events="$work/events.$format"
+    request_body=$(jq -nc --arg input "$input" --arg format "$format" \
+      '{model:"kokoro",voice:"alloy",input:$input} +
+        (if $format == "mp3" then {} else {response_format:$format} end)')
+    request 200 "$token" /v1/audio/speech --http1.1 --dump-header "$work/speech.headers" --json "$request_body"
+    rg --crlf -ixq "content-type: $mime" "$work/speech.headers"
+    rg --crlf -ixq 'transfer-encoding: chunked' "$work/speech.headers"
+    mv -- "$work/speech.pcm" "$audio"
+    [[ $(wc -c <"$audio") -gt 1024 ]]
+
+    request_body=$(jq -c --arg format "$format" \
+      '. + {response_format:$format,stream_format:"sse"}' <<<"$request_body")
+    request 200 "$token" /v1/audio/speech --http1.1 --dump-header "$work/speech.headers" --json "$request_body"
+    rg --crlf -ixq 'content-type: text/event-stream' "$work/speech.headers"
+    rg --crlf -ixq 'transfer-encoding: chunked' "$work/speech.headers"
+    # Each event encodes a chunk separately. The client decodes all chunks in
+    # order and checks that the only terminal event follows the audio.
+    sed -n 's/^data: //p' "$work/speech.pcm" | jq -ers '
+      if length > 2 and .[-1].type == "speech.audio.done" and
+        .[-1].usage == {input_tokens:0,output_tokens:0,total_tokens:0} and
+        all(.[0:-1][]; .type == "speech.audio.delta" and (.audio | type == "string" and length > 0))
+      then .[0:-1][].audio else error("Unexpected speech SSE sequence") end' |
+      base64 --decode >"$from_events"
+
+    if [[ $format == opus ]]; then
+      # Each Ogg stream has a distinct serial number and page CRCs.
+      rg -aq 'OpusHead' "$audio"
+      rg -aq 'OpusHead' "$from_events"
+    else
+      cmp -- "$audio" "$from_events"
+    fi
+    if [[ $format == pcm ]]; then
+      pcm_size=$(wc -c <"$audio")
+      [[ "$pcm_size" -gt 48000 && $((pcm_size % 2)) == 0 ]]
+    elif command -v ffprobe ffmpeg >/dev/null; then
+      [[ $(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,sample_rate,channels \
+        -of csv=p=0 "$audio") == "$codec,$rate,1" ]]
+      # Streaming WAV declares an unknown RIFF size. Decode through EOF and
+      # verify its samples against the raw PCM instead of using -xerror.
+      decode_options=(-xerror)
+      if [[ $format == wav ]]; then decode_options=(); fi
+      ffmpeg -nostdin -v error "${decode_options[@]}" -i "$audio" \
+        -ar 24000 -acodec pcm_s16le -f s16le "$work/decoded.$format.pcm"
+      if [[ $format == wav || $format == flac ]]; then
+        cmp -- "$work/response.pcm" "$work/decoded.$format.pcm"
+      else
+        size=$(wc -c <"$work/decoded.$format.pcm")
+        [[ $size -ge $((pcm_size - 2)) && $size -le $((pcm_size + 12000)) ]]
+      fi
+      if [[ $format == opus ]]; then
+        ffmpeg -nostdin -v error -xerror -i "$from_events" \
+          -ar 24000 -acodec pcm_s16le -f s16le "$work/decoded.opus-sse.pcm"
+        cmp -- "$work/decoded.opus.pcm" "$work/decoded.opus-sse.pcm"
+      fi
+    fi
+    printf 'Verified HTTPS speech format %s as audio and SSE\n' "$format"
+  done
+}
+
 start_server "${opts[@]}"
 request 401 '' /v1/models
 request 401 invalid /v1/models
@@ -184,10 +257,7 @@ jq -e '.usage.prompt_tokens_details.cached_tokens > 0' "$work/body" >/dev/null
 mv -- "$work/retained.gguf" "$configured_model"
 
 if [[ -n "$tts_model" ]]; then
-  request 200 "$next_alice" /v1/audio/speech --json \
-    '{"model":"kokoro","voice":"alloy","input":"The window is open. Please take a moment to listen carefully.","response_format":"pcm"}'
-  size=$(wc -c <"$work/speech.pcm")
-  [[ "$size" -gt 48000 && $((size % 2)) == 0 ]]
+  check_speech_formats "$next_alice"
 fi
 
 if [[ -n "$tts_model" && -n "$asr_pcm" ]]; then
