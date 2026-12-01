@@ -47,6 +47,33 @@ http 200 GET "/conversations/$conversation/items?limit=1"
 check '.data|length==1'
 http 200 DELETE "/responses/$parent"
 http 404 GET "/responses/$parent"
+http 200 POST /conversations '{}'
+compacted=$(jq -r .id "$body_file")
+history=$(jq -nc '[{role:"system",content:"Protected policy"},{role:"user",content:("AILO_REMEMBER:maple "+("x"*12000))},{role:"assistant",content:"Earlier answer"}]')
+http 200 POST /responses "$(jq -nc --arg id "$compacted" --argjson history "$history" '{conversation:$id,input:($history+[{role:"user",content:"AILO_EXPECT:maple"}]),context_management:[{type:"compaction",compact_threshold:10000}],store:false}')"
+check 'any(.output[];.type=="compaction")'
+http 200 POST "/conversations/$compacted/items" '{"items":[]}'
+check '.data==[]'
+http 200 POST /responses "$(jq -nc --arg id "$compacted" '{conversation:$id,input:"After empty append",store:false}')"
+generation=$(jq -r .generations "$work/latest.json")
+jq -e '.effective|contains("Historical conversation summary") and (contains("Earlier answer")|not)' "$work/generation-$generation.json" >/dev/null
+http 200 POST "/conversations/$compacted/items" '{"items":[{"role":"user","content":"New archived note"}]}'
+check '.data|length==1'
+http 200 POST /responses "$(jq -nc --arg id "$compacted" '{conversation:$id,input:"After real append",store:false}')"
+generation=$(jq -r .generations "$work/latest.json")
+jq -e '.effective|contains("Historical conversation summary") and contains("New archived note") and (contains("Earlier answer")|not)' "$work/generation-$generation.json" >/dev/null
+
+http 200 POST /conversations '{}'
+pages=$(jq -r .id "$body_file")
+http 200 POST "/conversations/$pages/items" '{"items":[{"id":"page-a","role":"user","content":"first"},{"id":"page-b","role":"assistant","content":"second"},{"id":"page-c","role":"user","content":"third"}]}'
+http 200 GET "/conversations/$pages/items?limit=1&order=asc"
+check '.data[0].id=="page-a" and .has_more'
+http 200 GET "/conversations/$pages/items?limit=1&order=desc&after=page-c"
+check '.data[0].id=="page-b" and .has_more'
+http 200 DELETE "/conversations/$pages/items/page-b"
+http 404 GET "/conversations/$pages/items?limit=1&after=page-b"
+http 200 GET "/conversations/$pages/items?limit=1&order=asc&after=page-a"
+check '.data[0].id=="page-c" and (.has_more|not)'
 [[ -s "$work/pouch-config/pouch.key" ]]
 [[ $(stat -c %a "$work/pouch-config/pouch.key") == 600 ]]
 printf 'Production encrypted Pouch HTTP continuation, conversation archive and deletion: passed\n'

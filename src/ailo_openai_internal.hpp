@@ -24,7 +24,7 @@ int api_http_status(ailo_status);
 byte_sink api_sink(state &, ailo_output_sink, void *, ailo_api_info &);
 void read_record(openai_state &, ailo_record_protocol, const char *,
                  ailo_record_section, byte_sink);
-void erase_record(openai_state &, ailo_record_protocol, const char *);
+void erase_record(state &, ailo_record_protocol, const char *);
 void query_conversation(openai_state &, const ailo_conversation_query &,
                         byte_sink, size_t limit);
 size_t api_page_bytes(size_t record_limit, size_t rows);

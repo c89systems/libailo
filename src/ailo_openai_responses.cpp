@@ -1206,7 +1206,7 @@ AILO_PUBLIC ailo_status ailo_client_response_delete(
   }
   auto status = boundary(error, [&] {
     operation call(client);
-    erase_record(*call.self.openai, AILO_RECORD_RESPONSE, id);
+    erase_record(call.self, AILO_RECORD_RESPONSE, id);
     info->content_type = "application/json";
     wire_json out(api_sink(call.self, sink, user, *info));
     out.object();

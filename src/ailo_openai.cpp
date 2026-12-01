@@ -337,17 +337,23 @@ void read_record(openai_state &owner, ailo_record_protocol protocol,
     std::rethrow_exception(output.problem);
   api_check(result, &error);
 }
-void erase_record(openai_state &owner, ailo_record_protocol protocol,
-                  const char *id) {
+void erase_record(state &self, ailo_record_protocol protocol, const char *id) {
+  auto &owner = *self.openai;
   live_repository(owner, id);
   {
     record_handle handle(owner, protocol, id);
   }
+  if (self.is_cancelled())
+    throw failure(AILO_CANCELLED, "Cancelled before retained record deletion");
   ailo_error error{};
-  api_check(owner.repository.erase(owner.repository.user_data,
-                                   owner.policy.namespace_id.c_str(), protocol,
-                                   id, &error),
-            &error);
+  const auto ns = owner.policy.namespace_id.c_str();
+  const auto result =
+      owner.local_repository
+          ? erase_local_repository(owner.repository.user_data, ns, protocol, id,
+                                   &self, &error)
+          : owner.repository.erase(owner.repository.user_data, ns, protocol, id,
+                                   &error);
+  api_check(result, &error);
 }
 void query_conversation(openai_state &owner,
                         const ailo_conversation_query &query, byte_sink sink,
@@ -438,8 +444,7 @@ AILO_PUBLIC ailo_status ailo_client_chat_delete(ailo_client *client,
   }
   auto status = boundary(error, [&] {
     operation call(client);
-    auto &owner = *call.self.openai;
-    erase_record(owner, AILO_RECORD_CHAT, id);
+    erase_record(call.self, AILO_RECORD_CHAT, id);
     info->content_type = "application/json";
     wire_json out(api_sink(call.self, sink, user, *info));
     out.object();

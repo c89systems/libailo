@@ -195,6 +195,7 @@ struct repository {
   unsigned reserves = 0, commits = 0, aborts = 0, opens = 0, closes = 0;
   int fail = 0;
   ailo_client *cancel_during_output = nullptr;
+  ailo_client *cancel_during_open = nullptr;
   bool ignore_rejection = false;
   bool fail_output_read = false;
   ailo_record_repository api{};
@@ -245,6 +246,8 @@ struct repository {
       ++s.opens;
       *handle = &found->second;
       *expires = found->second.expires;
+      if (s.cancel_during_open)
+        ailo_client_cancel(s.cancel_during_open);
       return AILO_OK;
     };
     api.read = [](void *owner, void *handle, ailo_record_section section,
@@ -724,6 +727,12 @@ int main(int argc, char **argv) {
                                 &retrieved, &info, &error) == AILO_NOT_FOUND &&
           !info.started && repo.opens == repo.closes);
     repo.records.begin()->second.expires = ailo_u64_from_ulong(0);
+    repo.cancel_during_open = retained.get();
+    CHECK(retained->chat_delete(retained.get(), id.c_str(), output::send,
+                                &retrieved, &info, &error) == AILO_CANCELLED &&
+          !info.started && repo.records.size() == 1 &&
+          repo.opens == repo.closes);
+    repo.cancel_during_open = nullptr;
     CHECK(retained->chat_delete(retained.get(), id.c_str(), output::send,
                                 &retrieved, &info, &error) == AILO_OK &&
           repo.records.empty());
@@ -963,6 +972,12 @@ int main(int argc, char **argv) {
                                &info, &error) == AILO_CANCELLED &&
           info.stored);
     retrieved = {};
+    repo.cancel_during_open = responses.get();
+    CHECK(responses->response_delete(responses.get(), response_id.c_str(),
+                                     output::send, &retrieved, &info,
+                                     &error) == AILO_CANCELLED &&
+          !info.started && repo.opens == repo.closes);
+    repo.cancel_during_open = nullptr;
     CHECK(responses->response_delete(responses.get(), response_id.c_str(),
                                      output::send, &retrieved, &info,
                                      &error) == AILO_OK);

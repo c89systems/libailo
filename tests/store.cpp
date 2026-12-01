@@ -561,6 +561,9 @@ int main(int argc, char **argv) {
             AILO_IO_FAILED);
       first.api.abort(first.api.user_data, t);
       auto config = ailo_client_default_config();
+      auto policy = ailo_openai_default_config();
+      policy.namespace_id = "tenant";
+      config.openai = &policy;
       config.source.local_path = argv[2];
       config.lazy = 1;
       ailo_client *raw = nullptr;
@@ -575,6 +578,14 @@ int main(int argc, char **argv) {
             !cancel_marker.load());
       first.api.abort(first.api.user_data, t);
       CHECK(first.missing("response-two"));
+      cancel_marker = client.get();
+      ailo_api_info deletion{};
+      CHECK(ailo_client_response_delete(
+                client.get(), "response-one",
+                [](void *, const void *, size_t) { return 1; }, nullptr,
+                &deletion, nullptr) == AILO_CANCELLED &&
+            !deletion.started && !cancel_marker.load() &&
+            !first.missing("response-one"));
       current = first.open("conversation", AILO_RECORD_CONVERSATION);
       CHECK(
           first.read(current, AILO_RECORD_INPUT).find("\"ailo_revision\":1") !=
@@ -589,8 +600,8 @@ int main(int argc, char **argv) {
     // Reopen after the deliberately interrupted multi-record publication.
     {
       repository r;
-      CHECK(r.missing("response-two") && r.missing("aborted") &&
-            r.missing("expired") &&
+      CHECK(!r.missing("response-one") && r.missing("response-two") &&
+            r.missing("aborted") && r.missing("expired") &&
             r.missing("expired-chat", AILO_RECORD_CHAT));
       auto old = r.open("conversation", AILO_RECORD_CONVERSATION);
       CHECK(r.read(old, AILO_RECORD_INPUT).find("\"ailo_revision\":1") !=

@@ -312,8 +312,21 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     s->deleted = true;
     s->metadata.clear();
   }
-  if (action == AILO_CONVERSATION_APPEND ||
-      action == AILO_CONVERSATION_DELETE_ITEM)
+  const bool appending = action == AILO_CONVERSATION_APPEND;
+  std::unique_ptr<openai_request> saved_input;
+  if (action == AILO_CONVERSATION_UPDATE ||
+      (appending &&
+       (request.items.empty() || (!s->rebuild && !compacted(request.items))))) {
+    saved_input = std::make_unique<openai_request>(
+        openai_protocol::responses, s->state_json.data(), s->state_json.size(),
+        self.id, "input");
+    // Keep an authenticated compacted prefix and append ordinary items after
+    // its bound window. Uncompacted archives can still grow independently of
+    // the inference checkpoint's byte budget.
+    if (appending && !request.items.empty() && !compacted(saved_input->items))
+      saved_input.reset();
+  }
+  if ((appending && !saved_input) || action == AILO_CONVERSATION_DELETE_ITEM)
     s->rebuild = true;
   record_transaction tx(owner, change(owner, *s, action, item_id));
   {
@@ -321,29 +334,30 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     api_conversation_header(object, *s);
     object.finish();
   }
-  if (action == AILO_CONVERSATION_UPDATE) {
-    // Metadata-only updates preserve the exact checkpoint but advance revision.
-    openai_request input(openai_protocol::responses, s->state_json.data(),
-                         s->state_json.size(), self.id, "input");
+  if (saved_input) {
     openai_request output(openai_protocol::responses, s->state_json.data(),
                           s->state_json.size(), self.id, "output");
     wire_json saved(tx.section(AILO_RECORD_CONVERSATION_STATE),
                     owner.record_limit);
     saved.object();
     state_header(saved, *s);
-    if (!input.record_identity.empty()) {
+    if (!saved_input->record_identity.empty()) {
       saved.key("ailo_model_identity");
-      saved.string(input.record_identity);
+      saved.string(saved_input->record_identity);
     }
-    for (auto part : {std::pair<const char *, const std::vector<ailo_item> &>{
-                          "input", input.items},
-                      {"output", output.items}}) {
-      saved.key(part.first);
-      saved.array();
-      for (const auto &i : part.second)
+    saved.key("input");
+    saved.array();
+    for (const auto &i : saved_input->items)
+      api_canonical_item(saved, i);
+    saved.end_array();
+    saved.key("output");
+    saved.array();
+    for (const auto &i : output.items)
+      api_canonical_item(saved, i);
+    if (appending)
+      for (const auto &i : request.items)
         api_canonical_item(saved, i);
-      saved.end_array();
-    }
+    saved.end_array();
     saved.end_object();
     saved.finish();
   } else
