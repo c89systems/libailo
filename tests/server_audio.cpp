@@ -265,6 +265,24 @@ bool has(const frame &message, std::string_view field) {
          message.bytes.find(field) != std::string::npos;
 }
 
+void flushed_audio(websocket &voice, unsigned sequence) {
+  size_t pcm_bytes = 0;
+  bool nonzero = false;
+  for (;;) {
+    const auto message = voice.receive();
+    if (!(message.flags & CURLWS_BINARY)) {
+      CHECK(has(message, R"("type":"Flushed","sequence_id":)" +
+                             std::to_string(sequence) + "}"));
+      break;
+    }
+    CHECK(message.bytes.size() % 2 == 0);
+    pcm_bytes += message.bytes.size();
+    nonzero = nonzero || std::any_of(message.bytes.begin(), message.bytes.end(),
+                                     [](char value) { return value != 0; });
+  }
+  CHECK(nonzero && pcm_bytes > 1024);
+}
+
 void speak(websocket &voice) {
   auto message = voice.receive();
   CHECK(has(message, R"("type":"Metadata")") &&
@@ -290,24 +308,13 @@ void speak(websocket &voice) {
 
   voice.text(R"({"type":"Speak","text":"Ready again"})");
   voice.text(R"({"type":"Flush"})");
-  size_t pcm_bytes = 0;
-  bool nonzero = false;
-  for (;;) {
-    message = voice.receive();
-    if (!(message.flags & CURLWS_BINARY))
-      break;
-    CHECK(message.bytes.size() % 2 == 0);
-    pcm_bytes += message.bytes.size();
-    nonzero = nonzero || std::any_of(message.bytes.begin(), message.bytes.end(),
-                                     [](char value) { return value != 0; });
-  }
-  CHECK(nonzero && pcm_bytes > 1024 &&
-        has(message, R"("type":"Flushed","sequence_id":2)"));
+  flushed_audio(voice, 2);
   voice.text(R"({"type":"Close"})");
   voice.close(voice.receive(), 1000);
 }
 
-void listen(websocket &speech, const char *path) {
+template <class OnTranscript>
+void listen(websocket &speech, const char *path, OnTranscript on_first) {
   auto metadata = speech.receive();
   CHECK(has(metadata, R"("type":"Metadata")") &&
         has(metadata, R"("encoding":"opus")") &&
@@ -325,7 +332,7 @@ void listen(websocket &speech, const char *path) {
   CHECK(opus_encoder_ctl(encoder.get(), OPUS_SET_BITRATE(24000)) == OPUS_OK);
   std::array<float, AILO_TRANSCRIPTION_FRAME_SAMPLES> samples;
   std::array<unsigned char, AILO_TRANSCRIPTION_MAX_PACKET_BYTES> packet;
-  unsigned sent = 0, first = 0, turn = 1, speakers = 0, fragments = 0;
+  unsigned sent = 0, first = 0, last = 0, turn = 1, speakers = 0, fragments = 0;
   std::string transcript;
   const auto event = [&](const frame &message) {
     const std::string id = "\"turn_id\":" + std::to_string(turn) + ",";
@@ -339,10 +346,10 @@ void listen(websocket &speech, const char *path) {
       CHECK(end != std::string::npos && end > begin);
       transcript.append(" ").append(message.bytes, begin, end - begin);
       ++fragments;
+      last = sent;
       if (!first) {
         first = sent;
-        std::puts("live transcript");
-        std::fflush(stdout);
+        on_first();
       }
     } else if (has(message, R"("type":"Diarization")")) {
       CHECK(!has(message, R"("text":)") && has(message, R"("overlap":)"));
@@ -378,7 +385,7 @@ void listen(websocket &speech, const char *path) {
       event(*message);
   }
   CHECK(!ferror(audio.get()));
-  CHECK(first && first < sent / 2 && fragments > 4);
+  CHECK(first && first < sent / 2 && last > sent / 2 && fragments > 4);
   speech.text(R"({"type":"CloseStream"})");
   for (;;) {
     auto message = speech.receive();
@@ -395,6 +402,89 @@ void listen(websocket &speech, const char *path) {
         transcript.find("quilter") != std::string::npos &&
         transcript.find("phoebe") != std::string::npos);
 }
+
+void stream_chat(const std::string &base, const char *ca,
+                 const std::string &token) {
+  struct body {
+    std::array<char, 8192> bytes;
+    size_t used = 0;
+  } output;
+  const std::string url = base + "/v1/chat/completions";
+  const auto authorization = "Authorization: Bearer " + token;
+  std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers{
+      curl_slist_append(nullptr, authorization.c_str()), curl_slist_free_all};
+  CHECK(headers);
+  CHECK(curl_slist_append(headers.get(), "Content-Type: application/json"));
+  curl_handle curl(curl_easy_init(), curl_easy_cleanup);
+  CHECK(curl);
+  check_curl(curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str()));
+  check_curl(curl_easy_setopt(curl.get(), CURLOPT_CAINFO, ca));
+  check_curl(curl_easy_setopt(curl.get(), CURLOPT_NOPROXY, "*"));
+  check_curl(curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, 15000L));
+  check_curl(curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, headers.get()));
+  check_curl(curl_easy_setopt(
+      curl.get(), CURLOPT_POSTFIELDS,
+      R"({"model":"ailo","messages":[{"role":"user","content":"Hello"}],"stream":true,"max_tokens":8,"temperature":0})"));
+  check_curl(curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &output));
+  check_curl(curl_easy_setopt(
+      curl.get(), CURLOPT_WRITEFUNCTION,
+      +[](char *data, size_t size, size_t count, void *user) -> size_t {
+        auto &out = *static_cast<body *>(user);
+        if (size != 1 || count > out.bytes.size() - out.used)
+          return 0;
+        std::copy_n(data, count, out.bytes.data() + out.used);
+        out.used += count;
+        return count;
+      }));
+  check_curl(curl_easy_perform(curl.get()));
+  long status = 0;
+  check_curl(curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status));
+  CHECK(status == 200);
+  const std::string_view events(output.bytes.data(), output.used);
+  const auto delta = events.find(R"("object":"chat.completion.chunk")");
+  constexpr std::string_view text = R"("delta":{"content":")";
+  const auto content = events.find(text);
+  const auto done = events.find("data: [DONE]\n\n");
+  CHECK(delta < content && content < done && done != std::string_view::npos);
+  CHECK(events[content + text.size()] != '"');
+}
+
+void concurrent(const std::string &base, const char *ca, const char *path,
+                const std::string &asr, const std::string &tts,
+                const std::string &llm) {
+  CHECK(base.rfind("https://", 0) == 0);
+  CHECK(asr != tts && asr != llm && tts != llm);
+  const auto wss = "wss:" + base.substr(6);
+  websocket speech((wss + AILO_LISTEN_WS_PATH).c_str(), ca, asr);
+  websocket voice((wss + AILO_SPEAK_WS_PATH).c_str(), ca, tts);
+  CHECK(has(voice.receive(), R"("type":"Metadata")"));
+  listen(speech, path, [&] {
+    voice.text(
+        R"({"type":"Speak","text":"The window is open. Please take a moment to listen carefully. "})");
+    const auto pcm = voice.receive();
+    CHECK((pcm.flags & CURLWS_BINARY) && !pcm.bytes.empty());
+
+    // Both audio sessions have returned trained output. Keep them open
+    // with more input pending while the independent Chat request runs.
+    voice.text(R"({"type":"Speak","text":"There is more to hear. "})");
+    stream_chat(base, ca, llm);
+
+    voice.text(R"({"type":"Clear"})");
+    frame ack;
+    do {
+      ack = voice.receive();
+    } while (ack.flags & CURLWS_BINARY);
+    CHECK(has(ack, R"("type":"Cleared","sequence_id":0)"));
+    // Clear fences old audio. Only the text below can satisfy the PCM check.
+    voice.text(R"({"type":"Speak","text":"Ready again"})");
+    voice.text(R"({"type":"Flush"})");
+    flushed_audio(voice, 1);
+    // Listen will continue submitting audio and checking new events.
+  });
+  voice.text(R"({"type":"Close"})");
+  voice.close(voice.receive(), 1000);
+  std::puts("Three Bearer clients completed concurrent Chat, Speak and Listen");
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -406,6 +496,11 @@ int main(int argc, char **argv) {
     const std::string_view mode(argv[1]);
     if (mode == "upload-admission") {
       upload_admission(argv[2], argv[3], token);
+    } else if (mode == "concurrent") {
+      std::string tts, llm;
+      CHECK(argc == 5 && std::getline(std::cin, tts) && !tts.empty() &&
+            std::getline(std::cin, llm) && !llm.empty());
+      concurrent(argv[2], argv[3], argv[4], token, tts, llm);
     } else if (mode == "close-cold" || mode == "reset-cold") {
       disconnect_cold_speech(argv[2], argv[3], token, mode == "reset-cold");
     } else if (mode == "drop" || mode == "drop-cold") {
@@ -459,7 +554,7 @@ int main(int argc, char **argv) {
         wire.close(wire.receive(), 1007);
       } else {
         CHECK(mode == "listen" && argc == 5);
-        listen(wire, argv[4]);
+        listen(wire, argv[4], [] {});
       }
     }
     curl_global_cleanup();

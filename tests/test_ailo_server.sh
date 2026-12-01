@@ -21,8 +21,6 @@ vision_image=${17:-}
 kokoro_upstream=${18:-}
 kokoro_lexicons=${19:-}
 server=
-reader=
-listener=
 cold_owner=
 cleanup() {
   local status=$?
@@ -30,21 +28,12 @@ cleanup() {
     kill -TERM "$cold_owner" 2>/dev/null || :
     wait "$cold_owner" || :
   fi
-  if [[ -n "$listener" ]]; then
-    kill -TERM "$listener" 2>/dev/null || :
-    wait "$listener" || :
-  fi
-  if [[ -n "$reader" ]]; then
-    kill -TERM "$reader" 2>/dev/null || :
-    wait "$reader" || :
-  fi
   if [[ -n "$server" ]]; then
     kill -TERM "$server" 2>/dev/null || :
     wait "$server" || :
   fi
   if ((status != 0)); then
     tail -45 "$work/server.log" >&2 || :
-    if [[ -f "$work/listen.log" ]]; then cat "$work/listen.log" >&2; fi
     if [[ -s "$work/body" ]]; then head -c 1024 "$work/body" >&2; fi
   fi
   rm -rf -- "$work"
@@ -195,45 +184,25 @@ jq -e '.usage.prompt_tokens_details.cached_tokens > 0' "$work/body" >/dev/null
 mv -- "$work/retained.gguf" "$configured_model"
 
 if [[ -n "$tts_model" ]]; then
-  sentence="The window is open. Please take a moment to listen carefully."
-  tts_request=$(jq -nc --arg s "$sentence $sentence $sentence $sentence" \
-    '{model:"kokoro", voice:"alloy", input:$s, response_format:"pcm"}')
-  printf 'header = "Authorization: Bearer %s"\n' "$next_alice" >"$work/voice.curl"
-  curl "${curl_options[@]}" --config "$work/voice.curl" --limit-rate 48k \
-    --json "$tts_request" --output "$work/speech.pcm" --write-out '%{http_code}' \
-    "https://localhost:$port/v1/audio/speech" >"$work/voice.status" &
-  reader=$!
-  for ((attempt=0; attempt<400; ++attempt)); do
-    [[ ! -s "$work/speech.pcm" ]] || break
-    kill -0 "$reader" || break
-    sleep 0.05
-  done
-  [[ -s "$work/speech.pcm" ]]
+  request 200 "$next_alice" /v1/audio/speech --json \
+    '{"model":"kokoro","voice":"alloy","input":"The window is open. Please take a moment to listen carefully.","response_format":"pcm"}'
+  size=$(wc -c <"$work/speech.pcm")
+  [[ "$size" -gt 48000 && $((size % 2)) == 0 ]]
 fi
 
-chatter=$bob
-if [[ -n "$asr_pcm" ]]; then
-  printf '%s\n' "$bob" >"$work/listen.key"
-  "$audio_fixture" listen "wss://localhost:$port/v1/listen" "$work/ca.pem" \
-    "$asr_pcm" <"$work/listen.key" >"$work/listen.log" 2>&1 &
-  listener=$!
-  for ((attempt=0; attempt<500; ++attempt)); do
-    if rg -q '^live transcript$' "$work/listen.log"; then break; fi
-    kill -0 "$listener" || break
-    sleep 0.05
-  done
-  rg -q '^live transcript$' "$work/listen.log"
-  chatter=$("$binary" key issue "$store" carol)
-fi
-request 200 "$chatter" /v1/chat/completions --json \
-  '{"model":"ailo","messages":[{"role":"user","content":"Hello"}],"stream":true,"max_tokens":8,"temperature":0}'
-rg -q '^data: \[DONE\]' "$work/body"
-rg -q '"object":"chat\.completion\.chunk"' "$work/body"
-if [[ -n "$reader" ]]; then
-  kill -0 "$reader"
-fi
-if [[ -n "$listener" ]]; then
-  kill -0 "$listener"
+if [[ -n "$tts_model" && -n "$asr_pcm" ]]; then
+  carol=$("$binary" key issue "$store" carol)
+  printf '%s\n' "$bob" "$next_alice" "$carol" | "$audio_fixture" concurrent \
+    "https://localhost:$port" "$work/ca.pem" "$asr_pcm"
+else
+  request 200 "$bob" /v1/chat/completions --json \
+    '{"model":"ailo","messages":[{"role":"user","content":"Hello"}],"stream":true,"max_tokens":8,"temperature":0}'
+  rg -q '^data: \[DONE\]' "$work/body"
+  rg -q '"object":"chat\.completion\.chunk"' "$work/body"
+  if [[ -n "$asr_pcm" ]]; then
+    "$audio_fixture" listen "wss://localhost:$port/v1/listen" "$work/ca.pem" \
+      "$asr_pcm" <<<"$bob"
+  fi
 fi
 if [[ -n "$tts_model" && -n "$audio_fixture" ]]; then
   "$audio_fixture" speak "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$next_alice"
@@ -241,18 +210,6 @@ if [[ -n "$tts_model" && -n "$audio_fixture" ]]; then
   "$audio_fixture" overload "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$next_alice"
   "$audio_fixture" drop "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$next_alice"
 fi
-if [[ -n "$listener" ]]; then
-  wait "$listener"
-  listener=
-fi
-if [[ -n "$reader" ]]; then
-  wait "$reader"
-  reader=
-  [[ $(<"$work/voice.status") == 200 ]]
-  size=$(wc -c <"$work/speech.pcm")
-  [[ "$size" -gt 48000 && $((size % 2)) == 0 ]]
-fi
-
 if [[ -n "$asr_pcm" && -n "$remote_sdk" ]]; then
   AILO_API_KEY="$bob" "$remote_sdk" "wss://localhost:$port/v1/listen" \
     "$work/ca.pem" "$asr_pcm"
