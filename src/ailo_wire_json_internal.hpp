@@ -16,6 +16,7 @@ class wire_json {
                                                               lonejson_free};
   lonejson_writer writer{};
   byte_sink sink;
+  size_t remaining;
   std::exception_ptr problem;
   static lonejson_status forward(void *, const void *, size_t,
                                  lonejson_error *) noexcept;

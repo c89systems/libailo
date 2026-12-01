@@ -8,7 +8,11 @@ lonejson_status wire_json::forward(void *user, const void *data, size_t size,
                                    lonejson_error *) noexcept {
   auto &self = *static_cast<wire_json *>(user);
   try {
+    // The sink writer does not enforce the runtime's buffered output limit.
+    if (size > self.remaining)
+      throw failure(AILO_OUT_OF_RANGE, "API JSON exceeds its byte limit");
     self.sink(data, size);
+    self.remaining -= size;
     return LONEJSON_STATUS_OK;
   } catch (...) {
     self.problem = std::current_exception();
@@ -24,7 +28,8 @@ void wire_json::check(lonejson_status status) {
                       : AILO_OUT_OF_RANGE,
                   "API JSON exceeds its serialization limits");
 }
-wire_json::wire_json(byte_sink output, size_t limit) : sink(std::move(output)) {
+wire_json::wire_json(byte_sink output, size_t limit)
+    : sink(std::move(output)), remaining(limit) {
   auto config = lonejson_default_config();
   config.write_max_output_bytes = limit;
   runtime.reset(lonejson_new(&config, nullptr));

@@ -89,6 +89,25 @@ void tools() {
     }
   }
   {
+    std::string written;
+    wire_json output(
+        [&](const void *bytes, size_t size) {
+          written.append(static_cast<const char *>(bytes), size);
+        },
+        8);
+    bool exceeded = false;
+    try {
+      output.string_begin();
+      output.string_chunk("abcd", 4);
+      output.string_chunk("efgh", 4);
+      output.string_end();
+      output.finish();
+    } catch (const failure &problem) {
+      exceeded = problem.status == AILO_OUT_OF_RANGE;
+    }
+    CHECK(exceeded && written.size() <= 8);
+  }
+  {
     // No argument capture: a large unfinished argument must reach the sink
     // immediately while no call has completed.
     size_t bytes = 0, ends = 0, encoded = 0;
