@@ -266,6 +266,7 @@ serving_resources::open_client(const char *namespace_id,
   if (status == AILO_OK) {
     auto &state = get_state(*out);
     state.replay_repository = repository_owner;
+    state.openai->local_repository = repository_owner;
     state.shared_model = shared_model;
     state.request_cancelled = disconnected;
   }

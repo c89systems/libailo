@@ -1,11 +1,19 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #include "ailo/audio_ws.h"
 #include "ailo/version.h"
+#include "ailo_model_internal.hpp"
 #include "server.hpp"
 
+#include <array>
+#include <cerrno>
 #include <charconv>
 #include <cstdio>
+#include <cstdlib>
+#include <openssl/rand.h>
+#include <stdexcept>
 #include <string_view>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace ailo::server {
 namespace {
@@ -160,8 +168,57 @@ int finish_worker(knurl_server *, const knurl_process_context *, void *opaque) {
   return 0;
 }
 
+std::string bearer_realm(const char *store) {
+  // Knurl authenticates the store. Ailo's random realm survives credential
+  // rotation and moves with that store, independently of its path or client
+  // IDs.
+  constexpr char name[] = "ailo-tenant-id";
+  std::array<char, 32> id{};
+  const std::unique_ptr<char, decltype(&std::free)> absolute(
+      realpath(store, nullptr), std::free);
+  if (!absolute)
+    model::io_failure("Cannot resolve the Bearer store directory");
+  auto root = model::directory(absolute.get(), false);
+  auto key = model::existing_file(root.get(), name);
+  if (!key) {
+    model::plan policy{};
+    policy.lock_name = ".ailo-tenant.lock";
+    policy.connect_ms = 15000;
+    const model::publication_lock lock(root.get(), policy);
+    key = model::existing_file(root.get(), name);
+    if (!key) {
+      if (RAND_bytes(reinterpret_cast<unsigned char *>(id.data()), id.size()) !=
+          1)
+        throw std::runtime_error("Cannot generate the Bearer store identity");
+      model::partial_file partial(root.get(), name);
+      ssize_t n;
+      do {
+        n = write(partial.get(), id.data(), id.size());
+      } while (n == -1 && errno == EINTR);
+      if (n != static_cast<ssize_t>(id.size()))
+        throw std::runtime_error("Cannot write the Bearer store identity");
+      partial.publish(name);
+      return {id.data(), id.size()};
+    }
+  }
+  struct stat info{};
+  if (fstat(key.get(), &info) || !S_ISREG(info.st_mode) ||
+      info.st_uid != geteuid() || (info.st_mode & 077) || info.st_nlink != 1 ||
+      info.st_size != static_cast<off_t>(id.size()))
+    throw std::runtime_error("Invalid Bearer store identity file");
+  ssize_t n;
+  do {
+    n = read(key.get(), id.data(), id.size());
+  } while (n == -1 && errno == EINTR);
+  if (n != static_cast<ssize_t>(id.size()))
+    throw std::runtime_error("Cannot read the Bearer store identity");
+  return {id.data(), id.size()};
+}
+
 knurl_status serve(const settings &options, knurl_error *error) {
   runtime app(options);
+  const char *auth_path =
+      options.auth_store ? options.auth_store : "auth-state";
   knurl_auth_config auth_config;
   knurl_auth_config_init(&auth_config);
   auth_config.name = auth_policy;
@@ -174,9 +231,7 @@ knurl_status serve(const settings &options, knurl_error *error) {
     auth_config.oidc.ca_file = options.oauth_ca;
     auth_config.oidc.scope = options.oauth_scope;
   } else {
-    const auto status = knurl_auth_json_open(
-        options.auth_store ? options.auth_store : "auth-state", &raw_store,
-        error);
+    const auto status = knurl_auth_json_open(auth_path, &raw_store, error);
     if (status != KNURL_OK)
       return status;
     auth_config.method = KNURL_AUTH_BEARER;
@@ -184,6 +239,16 @@ knurl_status serve(const settings &options, knurl_error *error) {
   }
   const std::unique_ptr<knurl_auth_json, decltype(&knurl_auth_json_close)>
       store(raw_store, knurl_auth_json_close);
+  if (store) {
+    try {
+      app.auth_realm = bearer_realm(auth_path);
+    } catch (const std::exception &problem) {
+      error->status = KNURL_IO;
+      std::snprintf(error->message, sizeof(error->message), "%s",
+                    problem.what());
+      return KNURL_IO;
+    }
+  }
   knurl_auth *raw_auth = nullptr;
   auto status = knurl_auth_new(&auth_config, &raw_auth, error);
   if (status != KNURL_OK)

@@ -284,3 +284,15 @@ rg -q 'could not open speech model' "$work/server.log"
 kill -TERM "$server"
 wait "$server"
 server=
+
+store="$work/independent-auth"
+"$binary" key init "$store"
+other_alice=$("$binary" key issue "$store" alice)
+start_server
+request 200 "$other_alice" /v1/models
+request 404 "$other_alice" "/v1/conversations/$conversation"
+request 404 "$other_alice" "/v1/responses/$response"
+request 400 "$other_alice" /v1/responses --json "@$work/replay.json"
+kill -TERM "$server"
+wait "$server"
+server=

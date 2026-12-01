@@ -155,6 +155,28 @@ bool multipart_file(std::string_view headers) {
   }
   return file;
 }
+
+bool image_form(std::string_view body) {
+  while (!body.empty()) {
+    const auto end = body.find('&');
+    const auto pair = body.substr(0, end);
+    const auto equal = pair.find('=');
+    if (equal != std::string_view::npos && equal <= 18) {
+      const auto key = pair.substr(0, equal);
+      if (key == "image" || key == "base64")
+        return true;
+      if (key.find('%') != std::string_view::npos) {
+        const auto decoded = decode_component(key, true);
+        if (decoded == "image" || decoded == "base64")
+          return true;
+      }
+    }
+    if (end == std::string_view::npos)
+      break;
+    body.remove_prefix(end + 1);
+  }
+  return false;
+}
 } // namespace
 
 std::string media_type(const char *input) {
@@ -413,14 +435,18 @@ inference_request request_legacy(const ailo_http_request &input,
         boundary->find_first_of("\r\n;") != std::string::npos)
       invalid("Invalid multipart boundary");
     const std::string delimiter = "--" + *boundary;
+    const std::string part_boundary = "\r\n" + delimiter;
     size_t pos = 0;
-    bool found = false;
+    bool found = false, closed = false;
     while (pos < body.size()) {
       if (body.substr(pos, delimiter.size()) != delimiter)
         invalid("Invalid multipart framing");
       pos += delimiter.size();
-      if (body.substr(pos, 2) == "--")
+      if (body.substr(pos, 2) == "--") {
+        const auto tail = body.substr(pos + 2);
+        closed = tail.empty() || tail.substr(0, 2) == "\r\n";
         break;
+      }
       if (body.substr(pos, 2) != "\r\n")
         invalid("Invalid multipart framing");
       pos += 2;
@@ -428,7 +454,13 @@ inference_request request_legacy(const ailo_http_request &input,
       if (headers == std::string_view::npos || headers - pos > 16384)
         invalid("Invalid multipart headers");
       const auto start = headers + 4;
-      const auto end = body.find("\r\n" + delimiter, start);
+      auto end = body.find(part_boundary, start);
+      while (end != std::string_view::npos) {
+        const auto suffix = body.substr(end + part_boundary.size(), 2);
+        if (suffix == "\r\n" || suffix == "--")
+          break;
+        end = body.find(part_boundary, end + 1);
+      }
       if (end == std::string_view::npos)
         invalid("Unterminated multipart file");
       if (multipart_file(body.substr(pos, headers - pos))) {
@@ -440,12 +472,13 @@ inference_request request_legacy(const ailo_http_request &input,
       }
       pos = end + 2;
     }
+    if (!closed)
+      invalid("Multipart closing boundary is required");
     if (!found)
       invalid("Multipart file part is required");
     return r;
   }
-  if (mime == "application/x-www-form-urlencoded" &&
-      (body.substr(0, 6) == "image=" || body.substr(0, 7) == "base64=")) {
+  if (mime == "application/x-www-form-urlencoded" && image_form(body)) {
     auto fields = query(body);
     r.images.push_back(
         {false, fields.at(fields.count("image") ? "image" : "base64")});

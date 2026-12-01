@@ -19,19 +19,23 @@ namespace fs = std::filesystem;
   } while (0)
 namespace {
 std::atomic<bool> fail_marker{false};
+std::atomic<ailo_client *> cancel_marker{nullptr};
 using acquire_fn = decltype(lc_client::acquire);
 std::map<lc_client *, acquire_fn> acquires;
 int acquire(lc_client *c, const lc_acquire_req *r, lc_lease **out,
             lc_error *e) {
   const auto rc = acquires.at(c)(c, r, out, e);
-  if (rc == LC_OK && std::string(r->key).compare(0, 2, "c-") == 0 &&
-      fail_marker.exchange(false))
-    (*out)->update = [](lc_lease *, lc_source *, const lc_update_opts *,
-                        lc_error *e) {
-      return lc_error_set(e, LC_ERR_TRANSPORT, 0,
-                          "injected commit write failure", nullptr, nullptr,
-                          nullptr);
-    };
+  if (rc == LC_OK && std::string(r->key).compare(0, 2, "c-") == 0) {
+    if (auto *client = cancel_marker.exchange(nullptr))
+      ailo_client_cancel(client);
+    if (fail_marker.exchange(false))
+      (*out)->update = [](lc_lease *, lc_source *, const lc_update_opts *,
+                          lc_error *e) {
+        return lc_error_set(e, LC_ERR_TRANSPORT, 0,
+                            "injected commit write failure", nullptr, nullptr,
+                            nullptr);
+      };
+  }
   return rc;
 }
 struct repository {
@@ -545,6 +549,20 @@ int main(int argc, char **argv) {
       fail_marker = true;
       CHECK(first.api.commit(first.api.user_data, t, nullptr) ==
             AILO_IO_FAILED);
+      first.api.abort(first.api.user_data, t);
+      auto config = ailo_client_default_config();
+      config.source.local_path = argv[2];
+      config.lazy = 1;
+      ailo_client *raw = nullptr;
+      CHECK(ailo_client_new(&config, &raw, nullptr) == AILO_OK);
+      const std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> client(
+          raw, ailo_client_destroy);
+      t = append();
+      cancel_marker = client.get();
+      CHECK(commit_local_repository(
+                t, static_cast<ailo::client::state *>(client->state),
+                nullptr) == AILO_CANCELLED &&
+            !cancel_marker.load());
       first.api.abort(first.api.user_data, t);
       CHECK(first.missing("response-two"));
       current = first.open("conversation", AILO_RECORD_CONVERSATION);

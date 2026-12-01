@@ -7,6 +7,7 @@
 #include <knurl/knurl.h>
 #include <memory>
 #include <mutex>
+#include <string>
 
 namespace ailo::server {
 inline constexpr const char *auth_policy = "ailo";
@@ -46,6 +47,7 @@ struct settings {
 struct runtime {
   explicit runtime(const settings &options) : options(options) {}
   const settings options;
+  std::string auth_realm;
   knurl_task_pool *pool = nullptr; // Owner loop only, owned by libknurl.
   unsigned active_http = 0;
   unsigned reserved_body_bytes = 0;

@@ -12,7 +12,9 @@ ailo serve --auth-store ./auth-state --tls-cert ./cert.pem --tls-key ./key.pem
 Save the token printed by `issue` and send it as `Authorization: Bearer TOKEN`.
 Use `ailo key rotate` or `ailo key revoke` with the same store and client ID.
 Changes apply to subsequent requests without a restart. Rotation preserves the
-client's conversation namespace.
+client's conversation namespace. Keep `ailo-tenant-id` with the credential
+store when moving or backing it up. Independently initialized stores have
+separate retained records even if they issue the same client ID.
 
 For OAuth2 clients, set `--oauth-issuer`, `--oauth-audience`, and
 `--oauth-scope` in place of `--auth-store`. Use the issuer's JWT access

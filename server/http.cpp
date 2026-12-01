@@ -1,5 +1,6 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #include "ailo_error_internal.h"
+#include "ailo_http_exchange_internal.h"
 #include "ailo_tts_http_internal.hpp"
 #include "server.hpp"
 
@@ -49,13 +50,16 @@ std::string header(const knurl_request *request, const char *name) {
   return copy(bytes);
 }
 
-std::string tenant(const knurl_auth_identity &identity,
-                   const settings &options) {
+std::string tenant(const knurl_auth_identity &identity, const runtime &app) {
   std::string input =
       identity.method == KNURL_AUTH_BEARER ? "bearer" : "oauth2";
   input.push_back('\0');
-  if (options.issuer)
-    input.append(options.issuer);
+  if (app.options.issuer) {
+    input.append(app.options.issuer);
+    input.push_back('\0');
+    input.append(app.options.audience);
+  } else
+    input.append(app.auth_realm);
   input.push_back('\0');
   input.append(identity.subject);
   unsigned char digest[SHA256_DIGEST_LENGTH];
@@ -248,8 +252,8 @@ struct job {
         const std::unique_ptr<ailo_handler, decltype(&ailo_handler_destroy)>
             receiver(handler, ailo_handler_destroy);
         if (status == AILO_OK) {
-          mounted.openai = handler;
-          status = dispatch();
+          status = ailo_handler_handle_finish_failed_event(
+              handler, &request, &transport, &info, &diagnostic);
         }
       }
       if (status != AILO_OK && status != AILO_CANCELLED &&
@@ -411,7 +415,7 @@ knurl_status headers(knurl_request *request, knurl_request_plan *plan,
     state->route = route;
     state->type = header(request, "Content-Type");
     state->encoding = header(request, "Content-Encoding");
-    state->identity = tenant(*identity, app.options);
+    state->identity = tenant(*identity, app);
     if (state->identity.empty())
       return KNURL_IO;
     knurl_body_policy_init_stream(&plan->body);

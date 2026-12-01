@@ -15,6 +15,7 @@ typedef struct ailo_http_exchange_config {
   void *user;
   size_t max_body_bytes;
   size_t max_target_bytes;
+  int finish_failed_event;
 } ailo_http_exchange_config;
 
 /* The caller holds any engine-specific admission until the exchange returns. */
@@ -23,6 +24,15 @@ ailo_status ailo_http_exchange_run(const ailo_http_exchange_config *,
                                    const ailo_http_request *,
                                    const ailo_http_transport *,
                                    ailo_handler_info *, ailo_error *);
+
+/* Mark a complete SSE application failure, after the final delimiter reaches
+ * the sink. Plain API output callbacks need no special handling. */
+void ailo_http_terminal_failure(ailo_output_sink, void *);
+ailo_status ailo_handler_handle_finish_failed_event(ailo_handler *,
+                                                    const ailo_http_request *,
+                                                    const ailo_http_transport *,
+                                                    ailo_handler_info *,
+                                                    ailo_error *);
 
 #ifdef __cplusplus
 }

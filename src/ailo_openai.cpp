@@ -185,9 +185,11 @@ void record_transaction::commit(const state &self) {
     throw failure(AILO_CANCELLED,
                   "Cancelled before retained record publication");
   ailo_error error{};
-  api_check(
-      owner.repository.commit(owner.repository.user_data, transaction, &error),
-      &error);
+  const auto status = owner.local_repository
+                          ? commit_local_repository(transaction, &self, &error)
+                          : owner.repository.commit(owner.repository.user_data,
+                                                    transaction, &error);
+  api_check(status, &error);
   transaction = nullptr;
 }
 } // namespace client

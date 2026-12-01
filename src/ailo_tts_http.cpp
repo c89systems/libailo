@@ -289,7 +289,7 @@ AILO_PUBLIC ailo_status ailo_tts_http_handler_handle(
                           "A speech handler is required");
   }
   const ailo_http_exchange_config config{dispatch, handler->state, body_limit,
-                                         target_limit};
+                                         target_limit, 0};
   return ailo_http_exchange_run(&config, AILO_OK, request, transport, info,
                                 error);
 }

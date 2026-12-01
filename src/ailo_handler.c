@@ -20,6 +20,7 @@ typedef struct exchange {
   const ailo_http_transport *transport;
   ailo_handler_info *info;
   ailo_status transport_failure;
+  int terminal_failure;
 } exchange;
 
 static ailo_status rejected(int accepted) {
@@ -73,6 +74,11 @@ static int forward(void *user, const void *data, size_t size) {
   call->info->bytes_written.hi +=
       added.hi + (call->info->bytes_written.lo < prior);
   return accepted;
+}
+
+void ailo_http_terminal_failure(ailo_output_sink sink, void *user) {
+  if (sink == forward)
+    ((exchange *)user)->terminal_failure = 1;
 }
 static lonejson_status error_bytes(void *user, const void *data, size_t size,
                                    lonejson_error *error) {
@@ -288,6 +294,7 @@ ailo_status ailo_http_exchange_run(const ailo_http_exchange_config *config,
   call.transport = transport;
   call.info = info;
   call.transport_failure = AILO_OK;
+  call.terminal_failure = 0;
   reply_ready = 0;
   memset(&diagnostic, 0, sizeof(diagnostic));
   if (admission != AILO_OK) {
@@ -300,6 +307,8 @@ ailo_status ailo_http_exchange_run(const ailo_http_exchange_config *config,
                                 &info->api, &diagnostic);
   }
   if (status == AILO_OK)
+    reply_ready = 1;
+  if (config->finish_failed_event && call.terminal_failure)
     reply_ready = 1;
   if (call.transport_failure == AILO_OK && !info->started &&
       status != AILO_CANCELLED) {
@@ -348,10 +357,11 @@ static ailo_status llm_dispatch(void *user, const ailo_http_request *request,
                             sink, sink_user, info, error);
 }
 
-ailo_status ailo_handler_handle(ailo_handler *receiver,
-                                const ailo_http_request *request,
-                                const ailo_http_transport *transport,
-                                ailo_handler_info *info, ailo_error *error) {
+static ailo_status handle(ailo_handler *receiver,
+                          const ailo_http_request *request,
+                          const ailo_http_transport *transport,
+                          ailo_handler_info *info, ailo_error *error,
+                          int finish_failed_event) {
   handler_state *state;
   ailo_http_exchange_config config;
   ailo_status status;
@@ -366,6 +376,7 @@ ailo_status ailo_handler_handle(ailo_handler *receiver,
   config.user = state->config.client;
   config.max_body_bytes = state->config.max_body_bytes;
   config.max_target_bytes = state->config.max_target_bytes;
+  config.finish_failed_event = finish_failed_event;
   lock = pthread_mutex_trylock(&state->mutex);
   status = ailo_http_exchange_run(&config,
                                   !lock           ? AILO_OK
@@ -375,4 +386,18 @@ ailo_status ailo_handler_handle(ailo_handler *receiver,
   if (!lock)
     pthread_mutex_unlock(&state->mutex);
   return status;
+}
+
+ailo_status ailo_handler_handle(ailo_handler *receiver,
+                                const ailo_http_request *request,
+                                const ailo_http_transport *transport,
+                                ailo_handler_info *info, ailo_error *error) {
+  return handle(receiver, request, transport, info, error, 0);
+}
+
+ailo_status ailo_handler_handle_finish_failed_event(
+    ailo_handler *receiver, const ailo_http_request *request,
+    const ailo_http_transport *transport, ailo_handler_info *info,
+    ailo_error *error) {
+  return handle(receiver, request, transport, info, error, 1);
 }

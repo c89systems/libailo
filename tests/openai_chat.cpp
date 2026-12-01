@@ -1,4 +1,5 @@
 #include "ailo/openai.h"
+#include "ailo_http_exchange_internal.h"
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -7,6 +8,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #define CHECK(c)                                                               \
@@ -77,6 +79,54 @@ void valid_json(const std::string &json) {
   CHECK(parser &&
         lonejson_validate_buffer(parser.get(), json.data(), json.size(),
                                  nullptr) == LONEJSON_STATUS_OK);
+}
+
+void failed_response_transport(ailo_client *client, const std::string &body) {
+  ailo_error error{};
+  const ailo_handler_config config{client, 0, 0};
+  ailo_handler *raw = nullptr;
+  CHECK(ailo_handler_new(&config, &raw, &error) == AILO_OK);
+  const std::unique_ptr<ailo_handler, decltype(&ailo_handler_destroy)> handler(
+      raw, ailo_handler_destroy);
+  const ailo_http_request request{"POST",  "/v1/responses", "application/json",
+                                  nullptr, body.data(),     body.size()};
+  for (int mode = 0; mode < 3; ++mode) {
+    struct transport_state {
+      std::string bytes;
+      int finished = 0, aborted = 0;
+      bool broken = false;
+    } state;
+    state.broken = mode == 2;
+    const ailo_http_transport transport{
+        &state,
+        [](void *, const ailo_http_response *head) {
+          return head->status == 200 ? 1 : -1;
+        },
+        [](void *user, const void *bytes, size_t count) {
+          auto &s = *static_cast<transport_state *>(user);
+          const std::string_view chunk(static_cast<const char *>(bytes), count);
+          if (s.broken && chunk == "response.failed")
+            return -1;
+          s.bytes.append(chunk);
+          return 1;
+        },
+        [](void *user) {
+          ++static_cast<transport_state *>(user)->finished;
+          return 1;
+        },
+        [](void *user) { ++static_cast<transport_state *>(user)->aborted; }};
+    ailo_handler_info info{};
+    const auto dispatch =
+        mode ? ailo_handler_handle_finish_failed_event : ailo_handler_handle;
+    CHECK(dispatch(raw, &request, &transport, &info, &error) ==
+          (mode == 2 ? AILO_SINK_FAILED : AILO_IO_FAILED));
+    CHECK(state.finished == (mode == 1) && state.aborted == (mode != 1));
+    CHECK(info.completed == (mode == 1) && info.aborted == (mode != 1));
+    CHECK(state.bytes.find("event: response.completed") == std::string::npos);
+    if (mode != 2)
+      CHECK(state.bytes.find("event: response.failed\n") != std::string::npos &&
+            state.bytes.substr(state.bytes.size() - 2) == "\n\n");
+  }
 }
 void valid_sse(const std::string &bytes, bool padding) {
   size_t cursor = 0, frames = 0;
@@ -763,6 +813,7 @@ int main(int argc, char **argv) {
       CHECK(repo.aborts == before + 1 && !info.stored &&
             seen.bytes.find("event: response.incomplete") == std::string::npos);
     }
+    failed_response_transport(responses.get(), stored_response);
     repo.fail = 0;
     const auto prior_responses_commits = repo.commits;
     const auto prior_responses_aborts = repo.aborts;

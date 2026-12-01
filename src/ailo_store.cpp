@@ -26,6 +26,10 @@ namespace fs = std::filesystem;
 [[noreturn]] void fail(const char *s, ailo_status status = AILO_IO_FAILED) {
   throw failure(status, s);
 }
+void check_publication_cancelled(const state *request) {
+  if (request && request->is_cancelled())
+    fail("Cancelled before Pouch publication", AILO_CANCELLED);
+}
 void checked(int rc, lc_error &error) {
   std::unique_ptr<lc_error, decltype(&lc_error_cleanup)> cleanup(
       &error, lc_error_cleanup);
@@ -111,12 +115,14 @@ struct store {
   void initialize();
   bool get(const std::string &, byte_sink, const char *ns = nullptr);
   std::string get(const std::string &);
-  void put(const std::string &, std::string_view, const char *ns = nullptr);
+  void put(const std::string &, std::string_view, const char *ns = nullptr,
+           const state *request = nullptr);
   void remove(const std::string &);
   std::vector<std::string> keys(const char *, const char *);
   void read(const blob &, byte_sink);
   void publish(const std::vector<std::shared_ptr<record>> &,
-               const std::vector<std::string> & = {}, uint64_t = 0);
+               const std::vector<std::string> & = {}, uint64_t = 0,
+               const state *request = nullptr);
   void collect();
   void pin(const std::shared_ptr<record> &r) { versions.push_back(r); }
   std::shared_ptr<record> find(const char *, int, const char *, uint64_t);
@@ -304,7 +310,8 @@ void attributes(store &s, record &r) {
     parser.finish();
   }
 }
-void store::put(const std::string &key, std::string_view text, const char *ns) {
+void store::put(const std::string &key, std::string_view text, const char *ns,
+                const state *request) {
   lc_error error{};
   lc_acquire_req req{};
   req.ns = ns ? ns : space(key);
@@ -321,6 +328,7 @@ void store::put(const std::string &key, std::string_view text, const char *ns) {
     opts.content_type = "application/json";
     if (!ns)
       objects.insert(key);
+    check_publication_cancelled(request);
     checked(lease->update(lease, source, &opts, &error), error);
     source->close(source);
     source = nullptr;
@@ -487,7 +495,7 @@ std::shared_ptr<record> store::find(const char *ns, int protocol,
 }
 void store::publish(const std::vector<std::shared_ptr<record>> &changed,
                     const std::vector<std::string> &removed,
-                    uint64_t previous_expiry) {
+                    uint64_t previous_expiry, const state *request) {
   const auto marker = unique("c-");
   // Prepare every potentially allocating in-memory update before publication.
   auto next = records;
@@ -530,7 +538,7 @@ void store::publish(const std::vector<std::shared_ptr<record>> &changed,
         r->expires <= time)
       fail("Conversation expired before publication", AILO_NOT_FOUND);
   // One durable KV publication governs all response/conversation/item aliases.
-  put(marker, "{\"kind\":\"commit\"}");
+  put(marker, "{\"kind\":\"commit\"}", nullptr, request);
   records.swap(next);
 }
 store::store(std::string path, std::string key, std::function<uint64_t()> time)
@@ -698,7 +706,7 @@ std::shared_ptr<record> fresh(const ailo_record_metadata &m) {
   r->expires = detail::to_native(m.expires_at);
   return r;
 }
-void complete(transaction &tx) {
+void complete(transaction &tx, const state *request) {
   auto &s = *tx.owner;
   const auto time = s.now();
   const auto previous_expiry =
@@ -787,7 +795,7 @@ void complete(transaction &tx) {
         n += p.second.size;
       }
     }
-  s.publish(changed, removed, previous_expiry);
+  s.publish(changed, removed, previous_expiry, request);
 }
 struct provider {
   std::string root, key_file;
@@ -879,6 +887,18 @@ void select(reader &out, const std::vector<row> &rows, const char *after,
 } // namespace
 } // namespace storage
 using namespace storage;
+ailo_status commit_local_repository(void *transaction_handle,
+                                    const state *request, ailo_error *error) {
+  return storage::boundary(error, [&] {
+    auto tx = static_cast<transaction *>(transaction_handle);
+    auto s = tx->owner;
+    std::lock_guard<std::mutex> lock(s->mutex);
+    check_publication_cancelled(request);
+    complete(*tx, request);
+    delete tx;
+  });
+}
+
 std::shared_ptr<void> default_repository(const ailo_openai_config &config,
                                          ailo_record_repository &api,
                                          std::function<uint64_t()> clock) {
@@ -913,13 +933,7 @@ std::shared_ptr<void> default_repository(const ailo_openai_config &config,
     });
   };
   api.commit = [](void *, void *t, ailo_error *e) {
-    return storage::boundary(e, [&] {
-      auto tx = static_cast<transaction *>(t);
-      auto s = tx->owner;
-      std::lock_guard<std::mutex> lock(s->mutex);
-      complete(*tx);
-      delete tx;
-    });
+    return commit_local_repository(t, nullptr, e);
   };
   api.abort = [](void *, void *t) {
     if (t) {

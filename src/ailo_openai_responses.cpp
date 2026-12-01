@@ -1,5 +1,6 @@
 #include "ailo_cache_internal.hpp"
 #include "ailo_compaction_internal.hpp"
+#include "ailo_http_exchange_internal.h"
 #include "ailo_logging_internal.hpp"
 #include "ailo_media_internal.hpp"
 #include "ailo_openai_internal.hpp"
@@ -1025,17 +1026,19 @@ public:
     if (problem)
       std::rethrow_exception(problem);
   }
-  void failed(ailo_status status) noexcept {
-    if (!info.started || frame_open || status == AILO_CANCELLED ||
-        status == AILO_SINK_FAILED)
-      return;
+  bool failed(ailo_status status) noexcept {
+    if (!request.streaming || !info.started || frame_open ||
+        status == AILO_CANCELLED || status == AILO_SINK_FAILED)
+      return false;
     completed_at = 0;
     try {
       frame("response.failed", [&](wire_json &out) {
         out.key("response");
         response(out, "failed", status);
       });
+      return true;
     } catch (...) {
+      return false;
     }
   }
 };
@@ -1140,13 +1143,16 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
       }
       output.rethrow();
     } catch (const failure &e) {
-      output.failed(e.status);
+      if (output.failed(e.status))
+        ailo_http_terminal_failure(sink, user);
       throw;
     } catch (const std::bad_alloc &) {
-      output.failed(AILO_NO_MEMORY);
+      if (output.failed(AILO_NO_MEMORY))
+        ailo_http_terminal_failure(sink, user);
       throw;
     } catch (...) {
-      output.failed(AILO_INTERNAL_ERROR);
+      if (output.failed(AILO_INTERNAL_ERROR))
+        ailo_http_terminal_failure(sink, user);
       throw;
     }
   });

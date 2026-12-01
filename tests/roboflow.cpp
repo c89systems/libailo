@@ -143,23 +143,38 @@ void parser_contract() {
       "\r\n\r\nIGNORED\r\n"
       "--ailo\r\ncontent-disposition: form-data; filename=\"x;image.png\"; "
       "NAME = file\r\nContent-Type: "
-      "image/png\r\n\r\nPNG-BYTES\r\n--ailo--\r\n";
+      "image/png\r\n\r\nPNG-BYTES\r\n--ailo-false\r\n--ailo--\r\n";
   const ailo_http_request upload{
       "POST",  "/dog/1",         "multipart/form-data; boundary=ailo",
       nullptr, multipart.data(), multipart.size()};
   const auto legacy = rf::request_legacy(
       upload, "dog/1",
       rf::query("confidence=0.2&tradeoff=0&maskmode=accurate"));
-  require(legacy.images.size() == 1 && legacy.images[0].bytes == "PNG-BYTES" &&
+  require(legacy.images.size() == 1 &&
+              legacy.images[0].bytes == "PNG-BYTES\r\n--ailo-false" &&
               std::fabs(legacy.options.score_threshold - .2f) < 1e-6,
           "legacy multipart/query");
-  const std::string form = "image=YWI%3D";
+  auto truncated = upload;
+  truncated.body_size -= 4; // Leave the delimiter prefix, without its close.
+  bool rejected = false;
+  try {
+    (void)rf::request_legacy(truncated, "dog/1", {});
+  } catch (const ailo::client::failure &error) {
+    rejected = error.status == AILO_INVALID_ARGUMENT;
+  }
+  require(rejected, "missing multipart close");
+  const std::string form = "note=upload&%69mage=YWI%3D";
   const ailo_http_request form_request{
       "POST",  "/dog/1",    "application/x-www-form-urlencoded",
       nullptr, form.data(), form.size()};
   require(rf::request_legacy(form_request, "dog/1", {}).images[0].bytes ==
               "YWI=",
           "legacy form field");
+  auto raw = form_request;
+  raw.body = "YWI=";
+  raw.body_size = 4;
+  require(rf::request_legacy(raw, "dog/1", {}).images[0].bytes == "YWI=",
+          "legacy raw base64 preserves padding");
   require(rf::request_legacy(form_request, "dog/1",
                              rf::query("confidence=50&overlap=30"))
                   .options.score_threshold == .5f,
