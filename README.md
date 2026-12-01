@@ -397,7 +397,8 @@ remains independently controlled. Candidate overrides never create tags.
 The explicit `cmake/source-manifest.txt` controls inclusion; staging injects
 `VERSION` and `SOURCE-MANIFEST.sha256`. Archives are deterministic and verification
 rejects extra/missing files, generated directories, duplicate/escaping entries,
-links, checksum corruption and local source paths. `make test-source-archive`
+links, filename and version mismatches, checksum corruption and local source
+paths. `make test-source-archive`
 tests this with development archives under `build/`, without producing releases.
 
 `make package-source-smoke SOURCE_ARCHIVE=path` extracts, checks and reconstructs

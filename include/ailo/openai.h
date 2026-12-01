@@ -71,8 +71,8 @@ typedef struct ailo_conversation_query {
   const char *after;
   size_t limit;
   ailo_bool descending;
-  /** Internal context reconstruction selects stored canonical item views;
-   * generated compaction control rows have no canonical item and are skipped.
+  /** Internal context reconstruction selects stored canonical item views.
+   * Generated compaction controls and unfinished calls have no canonical item.
    */
   ailo_bool canonical;
 } ailo_conversation_query;

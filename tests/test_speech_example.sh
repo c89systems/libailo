@@ -7,7 +7,7 @@ wav=$3
 diarization=${9:-}
 mode=${11:-}
 work=$(mktemp -d "$4/pipewire-example.XXXXXXXX")
-if [[ "$mode" == remote-drain ]]; then
+if [[ "$mode" == *-drain ]]; then
   ffmpeg -nostdin -loglevel error -ss 0.45 -i "$wav" -t 1.55 "$work/short.wav"
 fi
 server= manager= loopback= listener= player=
@@ -46,6 +46,7 @@ manager=$!
 arguments=("$model")
 if [[ ${11:-} == remote ]]; then arguments=(); fi
 if [[ "$mode" == remote-drain ]]; then arguments=(--capture-drain); fi
+if [[ "$mode" == local-drain ]]; then arguments=(--capture-drain "$model" "$7"); fi
 capture_node=ailo-default-input
 if [[ ${8:-} == mix ]]; then
   # No source exists in this fixture. Speech can only come from the sink monitor.
@@ -62,7 +63,7 @@ else
 fi
 if [[ "$mode" == remote ]]; then
   if [[ -n ${9:-} ]]; then arguments+=(--diarization); fi
-elif [[ "$mode" != remote-drain ]]; then
+elif [[ "$mode" != *-drain ]]; then
   if [[ -n ${6:-} ]]; then
     arguments+=(--punctuation "$6/punctuation.mnn" "$6/vocab.gguf")
   fi
@@ -105,11 +106,14 @@ if ! "$ready"; then
   cat "$work/listener.log" "$work/manager.log" "$work/loopback.log" >&2
   exit 1
 fi
-if [[ "$mode" == remote-drain ]]; then
+if [[ "$mode" == *-drain ]]; then
   timeout 5 pw-play --target ailo-fixture-sink "$work/short.wav"
   kill -INT "$listener"
   if ! wait "$listener"; then cat "$work/listener.log" >&2; exit 1; fi
   listener=
+  if [[ "$mode" == local-drain ]]; then
+    grep -qi 'quilter' "$work/transcript" || fail_transcript 'Expected queued speech at finish'
+  fi
   exit 0
 fi
 signal_target=$listener

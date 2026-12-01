@@ -2,7 +2,9 @@
 #include "ailo_http_exchange_internal.h"
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <lonejson.h>
 #include <map>
 #include <memory>
@@ -297,6 +299,104 @@ std::string string_at(const std::string &json,
                       nullptr) == LONEJSON_STATUS_OK);
   return found.bytes;
 }
+void retained_history_and_pages(const char *model,
+                                const std::string &tool_model,
+                                const char *tool_source) {
+  namespace fs = std::filesystem;
+  auto work = (fs::path(model).parent_path() / "retained.XXXXXX").string();
+  CHECK(mkdtemp(work.data()));
+  struct cleanup {
+    std::string path;
+    ~cleanup() {
+      std::error_code error;
+      fs::remove_all(path, error);
+    }
+  } directory{work};
+  const auto store = work + "/store";
+  const auto key = work + "/config/pouch.key";
+  auto api = ailo_openai_default_config();
+  api.state_directory = store.c_str();
+  api.encryption_key_file = key.c_str();
+  auto tool = create(tool_model.c_str(), &api, false, tool_source);
+  ailo_api_info info{};
+  output seen;
+  auto respond = [&](const std::string &body) {
+    seen = {};
+    return tool->responses(tool.get(), body.data(), body.size(), output::send,
+                           &seen, &info, &error);
+  };
+  auto tool_body = [](int tokens, const std::string &conversation) {
+    return R"({"input":"Hi","store":true,"max_output_tokens":)" +
+           std::to_string(tokens) +
+           R"(,"temperature":0,"tools":[{"type":"function","name":"lookup","strict":true,"parameters":{"type":"object","properties":{"text":{"const":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},"required":["text"],"additionalProperties":false}}],"tool_choice":{"type":"function","name":"lookup"},"parallel_tool_calls":false)" +
+           (conversation.empty()
+                ? "}"
+                : ",\"conversation\":\"" + conversation + "\"}");
+  };
+  CHECK(respond(tool_body(3, {})) == AILO_OK && info.stored);
+  const std::string truncated = info.id;
+  CHECK(string_at(seen.bytes, {"output", "0", "type"}) == "function_call" &&
+        string_at(seen.bytes, {"output", "0", "status"}) == "incomplete");
+  const std::string next =
+      R"(,"input":"Next","max_output_tokens":3,"store":false})";
+  CHECK(respond("{\"previous_response_id\":\"" + truncated + "\"" + next) ==
+        AILO_OK);
+
+  CHECK(respond(tool_body(7, {})) == AILO_OK && info.stored);
+  const std::string parent = info.id;
+  CHECK(string_at(seen.bytes, {"output", "0", "status"}) == "completed" &&
+        string_at(seen.bytes, {"output", "1", "type"}) == "message");
+  const auto call = string_at(seen.bytes, {"output", "0", "call_id"});
+  const std::string prefix = "{\"previous_response_id\":\"" + parent + "\"";
+  CHECK(respond(prefix + next) == AILO_INVALID_ARGUMENT && !info.started);
+  CHECK(respond(prefix +
+                R"(,"input":[{"type":"function_call_output","call_id":")" +
+                call +
+                R"(","output":"ok"}],"max_output_tokens":3,"store":false})") ==
+        AILO_OK);
+
+  seen = {};
+  CHECK(ailo_client_conversation_create(tool.get(), "{}", 2, output::send,
+                                        &seen, &info, &error) == AILO_OK);
+  const auto conversation = string_at(seen.bytes, {"id"});
+  CHECK(!conversation.empty());
+  CHECK(respond(tool_body(3, conversation)) == AILO_OK && info.stored);
+  const auto item = string_at(seen.bytes, {"output", "0", "id"});
+  seen = {};
+  CHECK(ailo_client_conversation_item_retrieve(
+            tool.get(), conversation.c_str(), item.c_str(), nullptr, 0,
+            output::send, &seen, &info, &error) == AILO_OK &&
+        string_at(seen.bytes, {"status"}) == "incomplete");
+  const std::string attached = "{\"conversation\":\"" + conversation + "\"";
+  CHECK(respond(attached + next) == AILO_OK);
+  const std::string additions =
+      R"({"items":[{"role":"user","content":"Note"}]})";
+  seen = {};
+  CHECK(ailo_client_conversation_items_create(
+            tool.get(), conversation.c_str(), additions.data(),
+            additions.size(), output::send, &seen, &info, &error) == AILO_OK);
+  CHECK(respond(attached + next) == AILO_OK);
+  tool.reset();
+
+  api.max_record_bytes = 700;
+  auto chat = create(model, &api);
+  const std::string message =
+      R"({"model":"local-model","messages":[{"role":"user","content":"Hi"}],"store":true,"max_completion_tokens":2,"temperature":0})";
+  for (int i = 0; i != 2; ++i) {
+    seen = {};
+    CHECK(chat->chat_completions(chat.get(), message.data(), message.size(),
+                                 output::send, &seen, &info,
+                                 &error) == AILO_OK &&
+          info.stored && seen.bytes.size() > api.max_record_bytes / 2);
+  }
+  const std::string page = R"({"limit":1})";
+  seen = {};
+  CHECK(ailo_client_chat_list(chat.get(), page.data(), page.size(),
+                              output::send, &seen, &info, &error) == AILO_OK);
+  CHECK(!string_at(seen.bytes, {"data", "0", "id"}).empty() &&
+        string_at(seen.bytes, {"data", "1", "id"}).empty() &&
+        seen.bytes.find("\"has_more\":true") != std::string::npos);
+}
 std::vector<std::pair<std::string, std::string>>
 response_frames(const std::string &sse, bool padded = false) {
   std::vector<std::pair<std::string, std::string>> frames;
@@ -422,6 +522,7 @@ int main(int argc, char **argv) {
         "tojson}}{% endif %}}</call>{% endfor %}{% endif %}|{% endfor %}{% if "
         "add_generation_prompt %}assistant:{% endif %}";
     std::string tool_path = std::string(argv[1]) + "-auto-compaction";
+    retained_history_and_pages(argv[1], tool_path, tool_source);
     auto tool_client = create(tool_path.c_str(), nullptr, false, tool_source);
     const std::string tools =
         R"({"model":"local-model","messages":[{"role":"user","content":"Hi"}],"store":false,"stream":true,"max_completion_tokens":32,"temperature":0,"logit_bias":{"2":100},"tools":[{"type":"function","function":{"name":"lookup","strict":true,"parameters":{"type":"object","properties":{"text":{"const":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},"required":["text"],"additionalProperties":false}}}],"tool_choice":{"type":"function","function":{"name":"lookup"}},"parallel_tool_calls":false,"stream_options":{"include_obfuscation":false}})";

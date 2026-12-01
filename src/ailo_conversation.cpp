@@ -170,13 +170,27 @@ conversation prepare_conversation(const ailo_request &request,
         throw failure(AILO_INVALID_ARGUMENT,
                       "Reasoning history must precede an assistant message or "
                       "function call");
-      if (!pending.empty())
-        throw failure(AILO_INVALID_ARGUMENT,
-                      "Function call groups need complete results before "
-                      "another message");
       if (item.call_id || item.arguments)
         throw failure(AILO_INVALID_ARGUMENT,
                       "Message items cannot contain function call fields");
+      if (!pending.empty()) {
+        if (results_started || item.role != AILO_ROLE_ASSISTANT)
+          throw failure(AILO_INVALID_ARGUMENT,
+                        "Function call groups need complete results before "
+                        "another turn");
+        // Responses preserves output order. Trailing assistant text still
+        // belongs to the same assistant turn as its pending calls.
+        auto &message = output.messages.back();
+        auto speaker = name(item.name);
+        if (!speaker.empty()) {
+          if (!message.name.empty() && message.name != speaker)
+            throw failure(AILO_INVALID_ARGUMENT,
+                          "Assistant turn has conflicting names");
+          message.name = std::move(speaker);
+        }
+        message.content += content(item, total, output, media_prefix);
+        continue;
+      }
       chat_message message;
       message.role = role_name(item.role);
       message.name = name(item.name);

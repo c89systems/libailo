@@ -5,6 +5,7 @@
 #include "ailo/speech_receiver.h"
 #include <ctype.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -485,6 +486,44 @@ static int managed_turn(void *user, ailo_speech_event event, unsigned speaker,
   return collect(&state->text, text, size);
 }
 
+static volatile sig_atomic_t finish_requested;
+static void request_finish(int signal) {
+  (void)signal;
+  finish_requested = 1;
+}
+
+static void drain_capture(const char *model, const char *vad) {
+  ailo_artifact_source recognizer = {0}, detector = {0};
+  ailo_speech_receiver_config config = {0};
+  struct managed_turns state = {0};
+  struct sigaction action;
+  sigset_t blocked, previous;
+  ailo_error error;
+
+  memset(&action, 0, sizeof(action));
+  action.sa_handler = request_finish;
+  CHECK(sigemptyset(&action.sa_mask) == 0);
+  CHECK(sigaction(SIGINT, &action, NULL) == 0);
+  CHECK(sigemptyset(&blocked) == 0 && sigaddset(&blocked, SIGINT) == 0);
+  CHECK(pthread_sigmask(SIG_BLOCK, &blocked, &previous) == 0);
+  recognizer.local_path = model;
+  detector.local_path = vad;
+  config.recognizer = &recognizer;
+  config.vad = &detector;
+  config.enable_vad = 1;
+  config.input = AILO_SPEECH_INPUT_PLAYBACK;
+  state.text.accept = 1;
+  CHECK(ailo_speech_receiver_new(&config, managed_turn, &state, &state.receiver,
+                                 &error) == AILO_OK);
+  /* The fixture queues one short utterance without calling poll. */
+  while (!finish_requested)
+    sigsuspend(&previous);
+  CHECK(state.receiver->finish(state.receiver, &error) == AILO_OK);
+  CHECK(state.finals > 0);
+  puts(state.text.text);
+  state.receiver->destroy(state.receiver);
+}
+
 static void trained_receiver(const char *asr_path, const char *pcm_path,
                              const char *diar_path, const char *vad_path,
                              const char *punctuation_dir) {
@@ -577,6 +616,9 @@ static void *train_worker(void *data) {
 int main(int argc, char **argv) {
   if (argc == 1)
     arguments();
+  else if (argc == 5 && strcmp(argv[1], "--capture-drain") == 0 &&
+           strcmp(argv[4], "--mix") == 0)
+    drain_capture(argv[2], argv[3]);
   else if (argc == 4 ||
            (argc == 5 && (strcmp(argv[4], "events") == 0 ||
                           strcmp(argv[4], "punctuation") == 0)) ||

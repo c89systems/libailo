@@ -27,8 +27,10 @@ void read_record(openai_state &, ailo_record_protocol, const char *,
 void erase_record(openai_state &, ailo_record_protocol, const char *);
 void query_conversation(openai_state &, const ailo_conversation_query &,
                         byte_sink);
-void query_records(openai_state &, const ailo_record_query &, byte_sink);
-void read_record_handle(openai_state &, void *, ailo_record_section, byte_sink);
+void query_records(openai_state &, const ailo_record_query &, byte_sink,
+                   size_t limit);
+void read_record_handle(openai_state &, void *, ailo_record_section, byte_sink,
+                        size_t limit);
 void read_conversation_snapshot(openai_state &, const char *, byte_sink state,
                                 byte_sink header);
 void api_canonical_item(wire_json &, const ailo_item &);

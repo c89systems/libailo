@@ -462,6 +462,22 @@ if(AILO_BUILD_TESTS AND NOT APPLE)
   if(AILO_VULKAN)
     list(APPEND speech_backends vulkan)
   endif()
+  set(ailo_turn_fixture "${AILO_DEPENDENCY_BUILD_ROOT}/parakeet/source/tests/fixtures/two_speakers.wav")
+  if(AILO_BUILD_STATIC AND NOT CMAKE_CROSSCOMPILING AND AILO_SPEECH_TEST_EOU_MODEL AND AILO_SPEECH_TEST_VAD AND EXISTS "${ailo_turn_fixture}")
+    find_program(ailo_drain_ffmpeg ffmpeg)
+    find_program(ailo_drain_dbus dbus-run-session)
+    find_program(ailo_drain_pipewire pipewire)
+    find_program(ailo_drain_wireplumber wireplumber)
+    if(ailo_drain_ffmpeg AND ailo_drain_dbus AND ailo_drain_pipewire AND ailo_drain_wireplumber)
+      add_test(NAME speech-live-capture-drain
+        COMMAND "${ailo_drain_dbus}" -- bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_speech_example.sh"
+          $<TARGET_FILE:ailo_speech_static_test> "${AILO_SPEECH_TEST_EOU_MODEL}"
+          "${ailo_turn_fixture}" "${CMAKE_CURRENT_BINARY_DIR}" cpu "" "${AILO_SPEECH_TEST_VAD}"
+          mix "" "" local-drain)
+      set_tests_properties(speech-live-capture-drain
+        PROPERTIES TIMEOUT 20 LABELS "speech;trained" RUN_SERIAL true)
+    endif()
+  endif()
   if(AILO_BUILD_EXAMPLES AND NOT CMAKE_CROSSCOMPILING AND AILO_SPEECH_TEST_MODEL AND AILO_SPEECH_TEST_WAV)
     foreach(backend IN LISTS speech_backends)
       add_test(NAME speech-live-example-${backend}
@@ -480,7 +496,6 @@ if(AILO_BUILD_TESTS AND NOT APPLE)
         "${AILO_SPEECH_TEST_PUNCTUATION}" "${AILO_SPEECH_TEST_VAD}" mix)
     set_tests_properties(speech-live-playback-cpu
       PROPERTIES TIMEOUT 65 LABELS "speech;trained" RUN_SERIAL true)
-    set(ailo_turn_fixture "${AILO_DEPENDENCY_BUILD_ROOT}/parakeet/source/tests/fixtures/two_speakers.wav")
     if(AILO_SPEECH_TEST_DIARIZATION AND EXISTS "${ailo_turn_fixture}")
       add_test(NAME speech-live-playback-turns
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_speech_example.sh"

@@ -3,6 +3,7 @@ set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 [[ $# -eq 1 && -f "$1" ]] || { printf 'Usage: verify_source_archive.sh archive.tar.gz\n' >&2; exit 2; }
 archive=$(realpath -- "$1")
+filename=${1##*/}
 mkdir -p "$root/build/source-packaging"
 work=$(mktemp -d "$root/build/source-packaging/verify.XXXXXXXX")
 trap 'cmake -E rm -rf "$work"' EXIT
@@ -17,6 +18,7 @@ done < <(tar -tvzf "$archive")
 first=$(head -1 "$work/entries")
 name=${first%%/*}
 [[ "$name" =~ ^libailo-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { printf 'source-verify: invalid archive root\n' >&2; exit 1; }
+[[ "$filename" == "$name.tar.gz" ]] || { printf 'source-verify: archive filename disagrees with its root\n' >&2; exit 1; }
 while IFS= read -r entry; do
   if [[ "$entry" != "$name/"* || "$entry" =~ (^|/)\.\.?(/|$) ]]; then
     printf 'source-verify: escaping or multiple archive root: %s\n' "$entry" >&2

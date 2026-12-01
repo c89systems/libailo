@@ -44,6 +44,11 @@ struct response_item {
   bool done = false, incomplete = false, added = false;
   std::string encrypted;
   std::shared_ptr<transcript> window;
+
+  bool replayable() const {
+    return kind != AILO_ITEM_COMPACTION &&
+           (kind != AILO_ITEM_FUNCTION_CALL || (done && !incomplete));
+  }
 };
 std::string token_label(const std::string &bytes) {
   std::string text;
@@ -720,8 +725,10 @@ class response_writer {
     input.end_array();
     input.key("output");
     input.array();
+    // Keep unfinished calls in the public output only. Their arguments may
+    // be partial JSON, and replay must never require a result for them.
     for (const auto &i : items)
-      if (i.kind != AILO_ITEM_COMPACTION)
+      if (i.replayable())
         item(input, i, true, false);
     input.end_array();
     input.end_object();
@@ -769,10 +776,10 @@ class response_writer {
           rows.key("wire");
           item(rows, i, true);
           rows.key("canonical");
-          if (i.kind == AILO_ITEM_COMPACTION)
-            rows.null();
-          else
+          if (i.replayable())
             item(rows, i, true, false);
+          else
+            rows.null();
           rows.end_object();
         }
         rows.end_array();

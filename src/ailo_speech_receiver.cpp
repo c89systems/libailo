@@ -2,6 +2,7 @@
 #include "ailo/audio_capture.h"
 #include "ailo/model.h"
 #include "ailo/speech_receiver.h"
+#include "ailo_audio_capture_internal.h"
 #include "ailo_error_internal.h"
 #include "ailo_model_defaults.hpp"
 #include "ailo_speech_punctuation_internal.hpp"
@@ -303,7 +304,23 @@ ailo_status ailo_speech_receiver_poll(ailo_speech_receiver *receiver,
 ailo_status ailo_speech_receiver_finish(ailo_speech_receiver *receiver,
                                         ailo_error *error) {
   return run(receiver, error, [&](receiver_state &state) {
-    state.capture.reset();
+    if (state.capture) {
+      ailo_audio_capture_stop(state.capture.get());
+      std::array<float, chunk_frames> pcm;
+      size_t frames = 0;
+      for (;;) {
+        const auto read = state.capture->read(state.capture.get(), pcm.data(),
+                                              pcm.size(), &frames, 0, error);
+        if (read != AILO_OK)
+          return state.complete(read, error);
+        if (!frames)
+          break;
+        const auto pushed = state.push(pcm.data(), frames, error);
+        if (pushed != AILO_OK)
+          return pushed;
+      }
+      state.capture.reset();
+    }
     state.ended = true;
     ailo_error_clear(&state.callback_error);
     return state.complete(ailo_speech_stream_finish(state.stream.get(), error),

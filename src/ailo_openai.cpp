@@ -259,8 +259,9 @@ struct record_handle {
 namespace ailo {
 namespace client {
 void read_record_handle(openai_state &owner, void *handle,
-                        ailo_record_section section, byte_sink sink) {
-  read_forward output{std::move(sink), owner.record_limit, 0, {}};
+                        ailo_record_section section, byte_sink sink,
+                        size_t limit) {
+  read_forward output{std::move(sink), limit, 0, {}};
   ailo_error error{};
   const auto result =
       owner.repository.read(owner.repository.user_data, handle, section,
@@ -297,7 +298,7 @@ record_transaction::record_transaction(openai_state &state,
   }
 }
 void query_records(openai_state &owner, const ailo_record_query &query,
-                   byte_sink sink) {
+                   byte_sink sink, size_t limit) {
   if (!owner.repository.scan)
     throw failure(AILO_UNSUPPORTED, "No stored query repository is configured");
   void *handle = nullptr;
@@ -320,7 +321,7 @@ void query_records(openai_state &owner, const ailo_record_query &query,
       (detail::to_native(expiry) && detail::to_native(expiry) <= api_now()))
     throw failure(query.id ? AILO_NOT_FOUND : AILO_IO_FAILED,
                   "Stored query has an invalid or expired lifetime");
-  read_record_handle(owner, handle, AILO_RECORD_OUTPUT, std::move(sink));
+  read_record_handle(owner, handle, AILO_RECORD_OUTPUT, std::move(sink), limit);
 }
 void read_record(openai_state &owner, ailo_record_protocol protocol,
                  const char *id, ailo_record_section section, byte_sink sink) {
