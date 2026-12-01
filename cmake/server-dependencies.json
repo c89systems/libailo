@@ -1,11 +1,11 @@
 {
   "libknurl": {
-    "version": "v0.4.0",
+    "version": "v0.5.0",
     "upstream": "https://github.com/c89systems/libknurl",
     "assets": {
       "x86_64-linux-musl": {
-        "url": "https://github.com/c89systems/libknurl/releases/download/v0.4.0/libknurl-0.4.0-x86_64-linux-musl.tar.gz",
-        "sha256": "de077fb30b115b57fd930e33bd589a26188af15281cb929dcf97f496c3ca794c"
+        "url": "https://github.com/c89systems/libknurl/releases/download/v0.5.0/libknurl-0.5.0-x86_64-linux-musl.tar.gz",
+        "sha256": "b53a3a03bcf583885844153cd352b1431b8b051c93ae0128f12a44117031440a"
       }
     }
   }

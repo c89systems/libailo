@@ -307,7 +307,8 @@ if [[ -n "$audio_fixture" ]] && command -v flock >/dev/null; then
   flock -n "$cold_lock"
   XDG_CACHE_HOME="$cache" start_server {cold_lock}>&-
   # One worker waits in model acquisition while the rest wait for the voice.
-  # Keep the cache lock held while testing resets and cancelled Speak waiters.
+  # Keep the cache lock held while testing normal closes, resets, and Speak.
+  "$audio_fixture" close-cold "https://localhost:$port" "$work/ca.pem" <<<"$other_alice"
   "$audio_fixture" reset-cold "https://localhost:$port" "$work/ca.pem" <<<"$other_alice"
   printf 'header = "Authorization: Bearer %s"\n' "$other_alice" >"$work/cold.curl"
   curl "${curl_options[@]}" --config "$work/cold.curl" --max-time 10 \

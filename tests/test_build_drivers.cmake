@@ -195,6 +195,41 @@ file(REMOVE "${root}/.cache/dependency-contracts/host/${component}.txt"
 file(REMOVE_RECURSE "${prepared}" "${install}")
 file(REMOVE "${contract}" "${contract}.lock")
 
+# Installed SDK members become fresh native build inputs despite the release
+# archive's reproducible timestamps. Use an isolated copy of the SDK driver.
+file(MAKE_DIRECTORY "${work}/sdk-driver/cmake" "${work}/sdk-seed/knurl/lib"
+  "${work}/sdk-seed/knurl/include")
+file(COPY "${root}/cmake/AiloArchive.cmake" "${root}/cmake/AiloDependencies.cmake"
+  DESTINATION "${work}/sdk-driver/cmake")
+file(WRITE "${work}/sdk-seed/knurl/lib/libknurl.a" "synthetic archive member\n")
+file(WRITE "${work}/sdk-seed/knurl/include/knurl.h" "/* synthetic header */\n")
+execute_process(COMMAND "${CMAKE_COMMAND}" -E tar czf "${work}/sdk.tar.gz"
+  "--mtime=1970-01-01 00:00:00 UTC" knurl
+  WORKING_DIRECTORY "${work}/sdk-seed" COMMAND_ERROR_IS_FATAL ANY)
+file(ARCHIVE_EXTRACT INPUT "${work}/sdk.tar.gz" DESTINATION "${work}/sdk-control")
+file(TIMESTAMP "${work}/sdk-control/knurl/lib/libknurl.a" archived_year "%Y" UTC)
+if(NOT archived_year STREQUAL "1970")
+  message(FATAL_ERROR "Synthetic SDK archive must use a fixed timestamp")
+endif()
+file(SHA256 "${work}/sdk.tar.gz" sdk_sha)
+file(MAKE_DIRECTORY "${work}/shared/archives/sha256/${sdk_sha}")
+file(COPY "${work}/sdk.tar.gz" DESTINATION "${work}/shared/archives/sha256/${sdk_sha}")
+file(WRITE "${work}/sdk-pins.json"
+  "{\"libknurl\":{\"assets\":{\"x86_64-linux-musl\":{\"url\":\"https://invalid.invalid/sdk.tar.gz\",\"sha256\":\"${sdk_sha}\"}}}}")
+execute_process(COMMAND "${CMAKE_COMMAND}" -DAILO_TARGET_ID=x86_64-linux-musl
+  -DAILO_DEPENDENCY=libknurl "-DAILO_DEPENDENCY_LOCK=${work}/sdk-pins.json"
+  "-DCPKT_DEPENDENCY_CACHE=${work}/shared" -P "${work}/sdk-driver/cmake/AiloDependencies.cmake"
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT result EQUAL 0)
+  message(FATAL_ERROR "Synthetic SDK preparation failed: ${output} ${error}")
+endif()
+foreach(member lib/libknurl.a include/knurl.h)
+  file(TIMESTAMP "${work}/sdk-driver/.cache/deps/x86_64-linux-musl/libknurl/install/${member}" year "%Y" UTC)
+  if(NOT year MATCHES "^[0-9]+$" OR year LESS_EQUAL 1970)
+    message(FATAL_ERROR "SDK member ${member} kept its archive timestamp")
+  endif()
+endforeach()
+
 # The same verified archive path supports Meson without requiring CMake inputs.
 # An unsupported recipe or missing build entry point must fail before a ready
 # contract is published. All URLs deliberately fail if the cache is bypassed.

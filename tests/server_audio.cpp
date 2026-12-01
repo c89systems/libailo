@@ -146,8 +146,8 @@ void upload_admission(const char *url, const char *ca,
   expect_upload(url, ca, token, 1, 503);
 }
 
-void reset_cold_speech(const char *url, const char *ca,
-                       const std::string &token) {
+void disconnect_cold_speech(const char *url, const char *ca,
+                            const std::string &token, bool reset) {
   const std::string body =
       R"({"model":"kokoro","voice":"alloy","input":"Hello."})";
   const auto request =
@@ -162,10 +162,12 @@ void reset_cold_speech(const char *url, const char *ca,
     active.push_back(std::move(peer));
   }
   std::this_thread::sleep_for(300ms);
-  const linger reset{1, 0};
-  for (const auto &peer : active)
-    CHECK(setsockopt(http_socket(peer.get()), SOL_SOCKET, SO_LINGER, &reset,
-                     sizeof(reset)) == 0);
+  if (reset) {
+    const linger abortive_close{1, 0};
+    for (const auto &peer : active)
+      CHECK(setsockopt(http_socket(peer.get()), SOL_SOCKET, SO_LINGER,
+                       &abortive_close, sizeof(abortive_close)) == 0);
+  }
   active.clear();
   expect_upload(url, ca, token, 0, 200);
 }
@@ -404,8 +406,8 @@ int main(int argc, char **argv) {
     const std::string_view mode(argv[1]);
     if (mode == "upload-admission") {
       upload_admission(argv[2], argv[3], token);
-    } else if (mode == "reset-cold") {
-      reset_cold_speech(argv[2], argv[3], token);
+    } else if (mode == "close-cold" || mode == "reset-cold") {
+      disconnect_cold_speech(argv[2], argv[3], token, mode == "reset-cold");
     } else if (mode == "drop" || mode == "drop-cold") {
       // Exceed the server's admission bound over time. Each peer drops
       // without sending a close frame, including one active synthesis.
