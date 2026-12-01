@@ -385,7 +385,8 @@ An imported opaque window still obeys its authentication/binding constraints.
 
 The bounded inference checkpoint is distinct from the full durable item archive.
 Context decoding uses the same 64 MiB and 4096 item and part limits as retained
-Responses. Oversized reconstruction fails explicitly. It does not evict or
+Responses. Reconstruction can read rows from multiple transactions up to those
+limits. Oversized reconstruction fails explicitly. It does not evict or
 silently truncate stored items. A changed model/template can rebuild ordinary
 canonical history instead of trying to open an incompatible compacted checkpoint.
 Conversation reasoning/compaction requires configured stable keys with no expiry,

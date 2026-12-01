@@ -295,8 +295,17 @@ class decoder {
                                  lonejson_error *) {
     auto &self = *static_cast<decoder *>(u);
     return self.safe([&] {
-      if (++self.key_count > 32768)
+      // Canonical replay adds IDs, statuses and diagnostic placeholders.
+      // Allow its fixed fields for every item and content part, while keeping
+      // the smaller bound for arbitrary caller-supplied request JSON.
+      const size_t limit =
+          self.selected_items ? 16 * openai_item_limit + 32 : 32768;
+      if (++self.key_count > limit) {
+        if (self.selected_items)
+          throw failure(AILO_OUT_OF_RANGE,
+                        "Retained response exceeds its object member limit");
         invalid("API request exceeds 32768 object members");
+      }
       if (!self.object_keys.back().insert(self.key).second)
         invalid("API request contains a duplicate object member");
       if (!p->segment_count)

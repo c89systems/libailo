@@ -312,6 +312,51 @@ void chat_pages(const fs::path &work) {
   query.after = nullptr;
   CHECK(read(reopened, scan(reopened)) == "[" + body("c") + "]");
 }
+void history_budget(const fs::path &work, const char *model) {
+  const auto root = (work / "history-budget").string();
+  const auto key = (work / "history-budget-key/pouch.key").string();
+  auto policy = ailo_openai_default_config();
+  policy.namespace_id = "tenant";
+  policy.state_directory = root.c_str();
+  policy.encryption_key_file = key.c_str();
+  policy.max_record_bytes = 8192;
+  auto config = ailo_client_default_config();
+  config.openai = &policy;
+  config.source.local_path = model;
+  config.lazy = 1;
+  ailo_client *raw = nullptr;
+  CHECK(ailo_client_new(&config, &raw, nullptr) == AILO_OK);
+  const std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> client(
+      raw, ailo_client_destroy);
+  const auto discard = [](void *, const void *, size_t) { return 1; };
+  ailo_api_info info{};
+  const std::string archive =
+      std::string(R"({"items":[{"role":"user","content":")") +
+      std::string(3200, 'x') + R"("}]})";
+  CHECK(ailo_client_conversation_create(client.get(), archive.data(),
+                                        archive.size(), discard, nullptr, &info,
+                                        nullptr) == AILO_OK);
+  const std::string id = info.id;
+  repository r(policy);
+  const auto saved = r.open(id.c_str(), AILO_RECORD_CONVERSATION);
+  CHECK(r.read(saved, AILO_RECORD_INPUT).find(R"("ailo_rebuild":true)") !=
+        std::string::npos);
+  r.close(saved);
+  for (int i = 0; i < 2; ++i)
+    CHECK(ailo_client_conversation_items_create(
+              client.get(), id.c_str(), archive.data(), archive.size(), discard,
+              nullptr, &info, nullptr) == AILO_OK);
+  auto &self = *static_cast<state *>(client->state);
+  const std::string turn =
+      std::string(R"({"conversation":")") + id + R"(","input":"continue"})";
+  openai_request input(openai_protocol::responses, turn.data(), turn.size(),
+                       self.id);
+  const auto snapshot = api_attach_conversation(self, input);
+  CHECK(snapshot->rebuild && input.items.size() == 4);
+  for (size_t i = 0; i < 3; ++i)
+    CHECK(input.items[i].content_count == 1 &&
+          input.items[i].content[0].size == 3200);
+}
 void inactivity(const fs::path &work) {
   constexpr uint64_t ttl = 90 * 24 * 60 * 60;
   std::atomic<uint64_t> time{1000};
@@ -563,6 +608,7 @@ int main(int argc, char **argv) {
     inactivity(work);
     checkpoint_limit(work, argv[2]);
     chat_pages(work);
+    history_budget(work, argv[2]);
     const auto state = (work / "state").string(),
                config = (work / "config").string(),
                home = (work / "home").string();

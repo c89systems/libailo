@@ -13,10 +13,10 @@ namespace {
                 "Responses encrypted reasoning does not match its item");
 }
 void add(transcript &out, const ailo_item &item) {
-  if (out.items.size() == 4096)
+  if (out.items.size() == openai_item_limit)
     throw failure(AILO_OUT_OF_RANGE, "Responses reasoning exceeds 4096 items");
-  out.items.push_back(std::make_shared<owned_item>(item, out.bytes,
-                                                   4 * 1024 * 1024, out.parts));
+  out.items.push_back(std::make_shared<owned_item>(
+      item, out.bytes, openai_replay_limit, out.parts));
 }
 bool follows_reasoning(const ailo_item &item) {
   return item.kind == AILO_ITEM_FUNCTION_CALL ||

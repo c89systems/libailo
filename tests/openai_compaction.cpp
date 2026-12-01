@@ -674,6 +674,29 @@ void large_reasoning_replay(const std::string &path,
         replay.items[0].content[0].size == history.size() &&
         std::memcmp(replay.items[0].content[0].data, history.data(),
                     history.size()) == 0);
+
+  // The replay limit also covers unrelated media. A PNG signature suffices
+  // here because the test stops after parsing and before model decoding.
+  std::string pixels("\x89PNG\r\n\x1a\n", 8);
+  pixels.resize(5 * 1024 * 1024, '\0');
+  ailo_content media{AILO_CONTENT_IMAGE, pixels.data(), pixels.size(), nullptr};
+  ailo_content thought{AILO_CONTENT_TEXT, "Prior thought", 13, nullptr};
+  item.encrypted_content = nullptr;
+  item.content = &thought;
+  item.content_count = 1;
+  ailo_item user{};
+  user.role = AILO_ROLE_USER;
+  user.content = &media;
+  user.content_count = 1;
+  const auto mixed = request({item, user}, nullptr);
+  openai_request multimodal(openai_protocol::responses, mixed.data(),
+                            mixed.size(), "local-model");
+  api_expand_reasoning(state, multimodal);
+  CHECK(multimodal.items.front().kind == AILO_ITEM_REASONING &&
+        multimodal.items.back().content_count == 1);
+  const auto &image = multimodal.items.back().content[0];
+  CHECK(image.kind == AILO_CONTENT_IMAGE && image.size == pixels.size() &&
+        !std::memcmp(image.data, pixels.data(), pixels.size()));
 }
 int main(int argc, char **argv) {
   try {

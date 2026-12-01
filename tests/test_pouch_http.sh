@@ -98,6 +98,12 @@ http 200 POST /responses "$(jq -c '.[0].content|=.[0:4095] | {input:.,store:true
 bounded=$(jq -r .id "$body_file")
 http 200 POST /responses "$(jq -nc --arg id "$bounded" '{previous_response_id:$id,store:false}')"
 check '.status=="completed"'
+# Stored canonical messages have more JSON members than their input shorthand.
+items=$(jq -nc '[{id:"user",role:"user",content:"hello"}]+[range(4094)|{id:("msg_"+tostring),role:"assistant",content:"x"}]')
+http 200 POST /responses "$(jq -c '{input:.,store:true}' <<<"$items")"
+item_boundary=$(jq -r .id "$body_file")
+http 200 POST /responses "$(jq -nc --arg id "$item_boundary" '{previous_response_id:$id,store:false}')"
+check '.status=="completed"'
 [[ -s "$work/pouch-config/pouch.key" ]]
 [[ $(stat -c %a "$work/pouch-config/pouch.key") == 600 ]]
 printf 'Production encrypted Pouch HTTP continuation, conversation archive and deletion: passed\n'

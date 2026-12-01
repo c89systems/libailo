@@ -111,7 +111,8 @@ ailo_conversation_change change(openai_state &owner,
 void write_state(state &self, record_transaction &tx, openai_state &owner,
                  const conversation_snapshot &s,
                  const std::vector<ailo_item> &items) {
-  wire_json out(tx.section(AILO_RECORD_CONVERSATION_STATE), owner.record_limit);
+  wire_json out(tx.section(AILO_RECORD_CONVERSATION_STATE),
+                std::min(owner.record_limit, openai_replay_limit));
   out.object();
   state_header(out, s);
   transcript portable;
@@ -131,6 +132,34 @@ void write_state(state &self, record_transaction &tx, openai_state &owner,
   out.end_array();
   out.end_object();
   out.finish();
+}
+void write_saved_state(record_transaction &tx, openai_state &owner,
+                       const conversation_snapshot &s,
+                       const openai_request &input,
+                       const openai_request &output,
+                       const std::vector<ailo_item> &appended) {
+  wire_json saved(tx.section(AILO_RECORD_CONVERSATION_STATE),
+                  std::min(owner.record_limit, openai_replay_limit));
+  saved.object();
+  state_header(saved, s);
+  if (!input.record_identity.empty()) {
+    saved.key("ailo_model_identity");
+    saved.string(input.record_identity);
+  }
+  saved.key("input");
+  saved.array();
+  for (const auto &i : input.items)
+    api_canonical_item(saved, i);
+  saved.end_array();
+  saved.key("output");
+  saved.array();
+  for (const auto &i : output.items)
+    api_canonical_item(saved, i);
+  for (const auto &i : appended)
+    api_canonical_item(saved, i);
+  saved.end_array();
+  saved.end_object();
+  saved.finish();
 }
 } // namespace
 std::unique_ptr<conversation_snapshot>
@@ -241,13 +270,13 @@ api_attach_conversation(state &self, openai_request &request) {
     query_conversation(
         *self.openai, query,
         [&](const void *p, size_t n) {
-          if (n > 64 * 1024 * 1024 - bytes.size() - 1)
+          if (n > openai_replay_limit - bytes.size() - 1)
             throw failure(AILO_OUT_OF_RANGE,
                           "Conversation history exceeds its context "
                           "reconstruction budget");
           bytes.append(static_cast<const char *>(p), n);
         },
-        self.openai->record_limit);
+        openai_replay_limit);
     bytes += '}';
     openai_request rebuilt(openai_protocol::responses, bytes.data(),
                            bytes.size(), self.id, "input");
@@ -355,49 +384,48 @@ void manage(state &self, ailo_conversation_action action, const char *id,
   }
   if ((appending && !saved_input) || action == AILO_CONVERSATION_DELETE_ITEM)
     s->rebuild = true;
-  record_transaction tx(owner, change(owner, *s, action, item_id));
-  {
-    wire_json object(tx.section(AILO_RECORD_OUTPUT), owner.record_limit);
-    api_conversation_header(object, *s);
-    object.finish();
-  }
-  if (saved_input) {
-    wire_json saved(tx.section(AILO_RECORD_CONVERSATION_STATE),
-                    owner.record_limit);
-    saved.object();
-    state_header(saved, *s);
-    if (!saved_input->record_identity.empty()) {
-      saved.key("ailo_model_identity");
-      saved.string(saved_input->record_identity);
+  const std::vector<ailo_item> empty;
+  const auto reserve = [&] {
+    return std::make_unique<record_transaction>(
+        owner, change(owner, *s, action, item_id));
+  };
+  const auto stage = [&](record_transaction &tx, bool keep_checkpoint) {
+    {
+      wire_json object(tx.section(AILO_RECORD_OUTPUT), owner.record_limit);
+      api_conversation_header(object, *s);
+      object.finish();
     }
-    saved.key("input");
-    saved.array();
-    for (const auto &i : saved_input->items)
-      api_canonical_item(saved, i);
-    saved.end_array();
-    saved.key("output");
-    saved.array();
-    for (const auto &i : saved_output->items)
-      api_canonical_item(saved, i);
-    if (appending)
-      for (const auto &i : request.items)
-        api_canonical_item(saved, i);
-    saved.end_array();
-    saved.end_object();
-    saved.finish();
-  } else
-    write_state(self, tx, owner, *s,
-                action == AILO_CONVERSATION_CREATE ? request.items
-                                                   : std::vector<ailo_item>{});
-  if (additions) {
-    wire_json rows(tx.section(AILO_RECORD_CONVERSATION_ITEMS),
-                   owner.record_limit);
-    rows.array();
-    api_conversation_items(rows, *s, request.items);
-    rows.end_array();
-    rows.finish();
+    if (keep_checkpoint && saved_input)
+      write_saved_state(tx, owner, *s, *saved_input, *saved_output,
+                        appending ? request.items : empty);
+    else
+      write_state(self, tx, owner, *s, keep_checkpoint ? request.items : empty);
+    if (additions) {
+      wire_json rows(tx.section(AILO_RECORD_CONVERSATION_ITEMS),
+                     owner.record_limit);
+      rows.array();
+      api_conversation_items(rows, *s, request.items);
+      rows.end_array();
+      rows.finish();
+    }
+  };
+  const bool keep_checkpoint =
+      saved_input ||
+      (action == AILO_CONVERSATION_CREATE && !request.items.empty());
+  auto tx = reserve();
+  try {
+    stage(*tx, keep_checkpoint);
+  } catch (const failure &problem) {
+    if (!keep_checkpoint || problem.status != AILO_OUT_OF_RANGE)
+      throw;
+    // Abort the failed transaction. Retry against the same revision
+    // with an empty checkpoint, streaming the archive directly to its sink.
+    tx.reset();
+    s->rebuild = true;
+    tx = reserve();
+    stage(*tx, false);
   }
-  tx.commit(self);
+  tx->commit(self);
   info.stored = 1;
   wire_json out(api_sink(self, sink, user, info), owner.record_limit);
   if (action == AILO_CONVERSATION_DELETE) {
