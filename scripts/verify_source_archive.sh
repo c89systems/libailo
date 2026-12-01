@@ -1,9 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-[[ $# -eq 1 && -f "$1" ]] || { printf 'Usage: verify_source_archive.sh archive.tar.gz\n' >&2; exit 2; }
+release=false
+if [[ ${1:-} == --release ]]; then release=true; shift; fi
+[[ $# -eq 1 && -f "$1" ]] || { printf 'Usage: verify_source_archive.sh [--release] archive.tar.gz\n' >&2; exit 2; }
 archive=$(realpath -- "$1")
 filename=${1##*/}
+if "$release"; then
+  signed_commit=$(git -C "$root" rev-parse HEAD)
+  signed_version=$("$root/scripts/release_version.sh" --require-release)
+  [[ $(git -C "$root" rev-parse HEAD) == "$signed_commit" &&
+     "$filename" == "libailo-$signed_version.tar.gz" ]] || {
+    printf 'source-verify: archive or checkout identity disagrees with the signed release\n' >&2
+    exit 1
+  }
+fi
 mkdir -p "$root/build/source-packaging"
 work=$(mktemp -d "$root/build/source-packaging/verify.XXXXXXXX")
 trap 'cmake -E rm -rf "$work"' EXIT
@@ -68,5 +79,17 @@ rg -a -l -F -e "$root" -e "$HOME" -e "$home_uri" "$source_root" || scan_status=$
 if [[ "$scan_status" == 0 || "$scan_status" -gt 1 ]]; then
   printf 'source-verify: local path in source payload\n' >&2
   exit 1
+fi
+if "$release"; then
+  git -C "$root" ls-tree -r --name-only "$signed_commit" | LC_ALL=C sort >"$work/tracked"
+  sed '/^VERSION$/d' "$work/ledger-actual" >"$work/archived-tracked"
+  diff -u "$work/tracked" "$work/archived-tracked"
+  # Read blobs directly, without checkout filters or git archive substitution.
+  while IFS= read -r file; do
+    if ! git -C "$root" cat-file blob "$signed_commit:$file" | cmp -s -- "$source_root/$file" -; then
+      printf 'source-verify: %s differs from the signed commit\n' "$file" >&2
+      exit 1
+    fi
+  done <"$work/tracked"
 fi
 printf 'Source archive root, exact inclusion manifest, checksums, version and privacy: passed\n'

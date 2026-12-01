@@ -38,6 +38,7 @@ fi
 find "$directory" -maxdepth 1 -type f \( -name 'ailo-*.tar.gz' -o -name 'libailo-*.tar.gz' -o -name 'lua-ailo-*.tar.gz' -o -name 'lua-ailo-*.rockspec' -o -name 'lua-ailo-*.src.rock' \) -printf '%f\n' | LC_ALL=C sort > "$work/actual"
 diff -u "$work/expected" "$work/actual" || { printf 'artifact-verify: stale or unlisted artifact\n' >&2; exit 1; }
 (cd "$directory" && sha256sum --strict -c "${manifest##*/}")
+source_mode=()
 if "$release"; then
   while IFS= read -r file; do
     case "$file" in
@@ -50,6 +51,12 @@ if "$release"; then
         ;;
     esac
   done < "$work/expected"
+  signed_version=$("$root/scripts/release_version.sh" --require-release)
+  [[ "$version" == "$signed_version" ]] || {
+    printf 'artifact-verify: version disagrees with the signed release\n' >&2
+    exit 1
+  }
+  source_mode+=(--release)
 fi
 while IFS= read -r file; do
   if [[ "$file" == ailo-* ]]; then
@@ -57,7 +64,7 @@ while IFS= read -r file; do
   elif [[ "$file" == lua-ailo-* ]]; then
     "$root/scripts/verify_lua_artifact.sh" "$directory/$file"
   elif [[ "$file" == "libailo-$version.tar.gz" ]]; then
-    "$root/scripts/verify_source_archive.sh" "$directory/$file"
+    "$root/scripts/verify_source_archive.sh" "${source_mode[@]}" "$directory/$file"
   else
     "$root/scripts/verify_sdk_archive.sh" "$directory/$file"
   fi

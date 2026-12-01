@@ -71,7 +71,37 @@ printf 'fixture@example.invalid %s\n' "$(cat "$work/signing.pub")" >"$work/allow
 git -C "$fixture" config gpg.format ssh
 git -C "$fixture" config gpg.ssh.allowedSignersFile "$work/allowed-signers"
 git -C "$fixture" config user.signingkey "$work/signing"
-git -C "$fixture" commit -qS --allow-empty -m 'Signed release fixture'
+mkdir "$fixture/scripts" "$fixture/cmake"
+cp "$root/scripts/"{release_version,version_parser,verify_source_archive}.sh "$fixture/scripts/"
+printf '/build/\n' >"$fixture/.gitignore"
+printf '%s\n' .gitignore cmake/source-manifest.txt payload \
+  scripts/release_version.sh scripts/verify_source_archive.sh scripts/version_parser.sh \
+  >"$fixture/cmake/source-manifest.txt"
+git -C "$fixture" add .gitignore cmake scripts
+git -C "$fixture" commit -qS -m 'Signed release fixture'
 git -C "$fixture" tag v2.3.5
 [[ $(release_version 2>"$work/signature") == 2.3.5 ]]
-printf 'Version resolution and signed, clean release identity: passed\n'
+test_archive=$work/libailo-2.3.5.tar.gz
+payload=$work/libailo-2.3.5
+mkdir "$payload"
+git -C "$fixture" archive HEAD | tar -xf - -C "$payload"
+printf '2.3.5\n' >"$payload/VERSION"
+stage_archive() {
+  (
+    cd "$payload"
+    while IFS= read -r file; do sha256sum -- "$file"; done <cmake/source-manifest.txt
+    sha256sum VERSION
+  ) >"$payload/SOURCE-MANIFEST.sha256"
+  tar -czf "$test_archive" -C "$work" libailo-2.3.5
+}
+stage_archive
+"$fixture/scripts/verify_source_archive.sh" --release "$test_archive"
+printf 'unrelated bytes\n' >"$payload/payload"
+stage_archive
+"$fixture/scripts/verify_source_archive.sh" "$test_archive"
+if "$fixture/scripts/verify_source_archive.sh" --release "$test_archive" >"$work/result" 2>"$work/error"; then
+  printf 'version test: release accepted source bytes outside the signed commit\n' >&2
+  exit 1
+fi
+rg -q 'payload differs from the signed commit' "$work/error"
+printf 'Version resolution, signed release identity, and archived source identity: passed\n'
