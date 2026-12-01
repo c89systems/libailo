@@ -45,3 +45,14 @@ rg -Fq 'Cached Kokoro weights are missing in offline mode' "$work/corrupt.log"
 mv "$work/raw" "$TTS_CACHE_DIR/models"
 [[ $("$example" --prepare) == "$model" ]]
 cmp "$model" "$reference"
+
+# Offline repair must still reject a damaged shared checkpoint.
+checkpoint=$(find "$TTS_CACHE_DIR/models" -name kokoro-v1_0.pth -type f -print -quit)
+printf 'damaged fixture weights\n' >"$checkpoint"
+truncate -s 64 "$model"
+if "$example" --prepare >"$work/corrupt-weights.log" 2>&1; then
+  printf 'Damaged cached weights were unexpectedly accepted offline\n' >&2
+  exit 1
+fi
+rg -Fq 'Model SHA-256 mismatch' "$work/corrupt-weights.log"
+[[ $(wc -c <"$model") == 64 ]]

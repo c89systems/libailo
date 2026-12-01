@@ -137,19 +137,22 @@ fd open_weights(int derived, const plan &policy,
   try {
     const auto shared = directory(policy.directory, false);
     input = existing_file(shared.get(), weights.name);
+    if (input) {
+      validate_file(input.get(), weights, policy, 1);
+      return input;
+    }
   } catch (const failure &error) {
-    if (error.status != AILO_DOWNLOAD_FAILED)
+    if (error.status != AILO_DOWNLOAD_FAILED ||
+        (input && !policy.allow_download))
       throw;
   }
-  if (!input) {
-    if (!policy.allow_download)
-      throw failure(AILO_DOWNLOAD_FAILED,
-                    "Cached Kokoro weights are missing in offline mode");
-    // Only conversion uses a fresh checkpoint. Unlink it before download so
-    // the kernel releases its storage even if preparation is interrupted.
-    input = partial_file(derived, weights.name).take_unlinked();
-    download(input.get(), weights, policy, 1, transport);
-  }
+  if (!policy.allow_download)
+    throw failure(AILO_DOWNLOAD_FAILED,
+                  "Cached Kokoro weights are missing in offline mode");
+  // Leave the shared cache entry alone. Unlink the fresh checkpoint before
+  // download so the kernel releases it even if preparation is interrupted.
+  input = partial_file(derived, weights.name).take_unlinked();
+  download(input.get(), weights, policy, 1, transport);
   validate_file(input.get(), weights, policy, 1);
   return input;
 }
