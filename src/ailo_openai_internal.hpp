@@ -65,13 +65,17 @@ public:
   void commit(const state &);
 };
 struct conversation_snapshot {
+  struct wire_item {
+    std::string json;
+    bool replayable;
+  };
   std::string id;
   uint64_t created = 0, revision = 0;
   bool deleted = false, rebuild = false;
   std::map<std::string, std::string> metadata;
   std::string state_json;
   transcript incoming;
-  std::vector<std::string> wire_items;
+  std::vector<wire_item> wire_items;
   std::vector<const char *> input_ids;
 };
 std::unique_ptr<conversation_snapshot>

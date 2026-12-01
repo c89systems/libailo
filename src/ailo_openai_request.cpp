@@ -96,7 +96,7 @@ struct item {
   std::vector<call> calls;
   bool has_content = false, content_null = false, has_arguments = false,
        has_encrypted = false, has_calls = false, has_summary = false;
-  bool encrypted_null = false;
+  bool encrypted_null = false, has_name = false;
   bool content_string = false;
   bool trigger_extra_fields = false;
 };
@@ -194,9 +194,14 @@ class decoder {
       result.emplace_back(p->segments[i].data, p->segments[i].len);
     return result;
   }
-  bool unfinished_call(const item &value) const {
-    return !selected_items && out.protocol == openai_protocol::responses &&
-           value.type == "function_call" && value.status == "incomplete";
+  static bool unfinished_call(const item &value) {
+    return value.type == "function_call" && value.status == "incomplete";
+  }
+  bool omit_unfinished_call(const item &value) const {
+    return !selected_items &&
+           (out.protocol == openai_protocol::responses ||
+            out.protocol == openai_protocol::compact) &&
+           unfinished_call(value);
   }
   bool logprob_object(const lonejson_value_path &p) const {
     if (chat || (p.segment_count != 6 && p.segment_count != 8))
@@ -268,7 +273,7 @@ class decoder {
         if (p->segment_count == 2) {
           const auto &item = self.input.back();
           auto captured = self.item_capture->finish();
-          if (!self.unfinished_call(item)) {
+          if (!self.omit_unfinished_call(item)) {
             self.out.wire_items.push_back(std::move(captured));
             self.out.wire_status.push_back(item.status);
             self.out.wire_simple.push_back(item.content_string &&
@@ -547,8 +552,10 @@ class decoder {
         if (field == "role")
           m.role = v;
         else if (field == "name") {
-          identifier(v);
+          if (chat || !v.empty())
+            identifier(v);
           m.name = v;
+          m.has_name = true;
         } else if (chat && field == "tool_call_id")
           m.call_id = v;
         else if (!chat && field == "type") {
@@ -1183,6 +1190,8 @@ class decoder {
         value.id = m.id.c_str();
       if (!m.status.empty() && !one_of(m.status, {"completed", "incomplete"}))
         unsupported();
+      if (m.has_name && m.name.empty() && !unfinished_call(m))
+        invalid("An API identifier is empty");
       if (m.has_summary && m.type != "reasoning")
         invalid("Summary belongs to a reasoning item");
       if (m.type == "compaction_trigger" && !selected_items &&
@@ -1310,11 +1319,12 @@ class decoder {
         }
       } else if (!chat && m.type == "function_call") {
         if (m.has_content || m.has_encrypted || !m.role.empty() ||
-            !m.has_arguments || m.call_id.empty() || m.name.empty())
+            !m.has_arguments || m.call_id.empty() ||
+            (m.name.empty() && !unfinished_call(m)))
           invalid("Function call has missing or incompatible fields");
         // An interrupted tool call is reported on the response wire, but
         // its partial arguments cannot execute or wait for a tool result.
-        if (unfinished_call(m))
+        if (omit_unfinished_call(m))
           continue;
         value.kind = AILO_ITEM_FUNCTION_CALL;
         value.call_id = m.call_id.c_str();

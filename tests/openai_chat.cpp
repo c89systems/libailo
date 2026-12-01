@@ -799,7 +799,7 @@ int main(int argc, char **argv) {
     CHECK(pairs > 16384);
     const auto long_replay =
         std::string(R"({"input":[{"role":"user","content":"Hi"},)") + recorded +
-        R"(,{"role":"user","content":"Continue"}],"store":false,"max_output_tokens":2})";
+        R"(,{"role":"user","content":"Continue"}],"store":false,"temperature":0,"max_output_tokens":2})";
     seen = {};
     CHECK(receiver->responses(receiver.get(), long_replay.data(),
                               long_replay.size(), output::send, &seen, &info,

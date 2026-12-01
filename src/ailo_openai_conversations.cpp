@@ -70,7 +70,10 @@ void incoming(openai_request &request, conversation_snapshot &snapshot) {
                          status ? status : "completed");
       out.finish();
     }
-    snapshot.wire_items.push_back(std::move(wire));
+    const bool unfinished_call = item.kind == AILO_ITEM_FUNCTION_CALL &&
+                                 captured &&
+                                 request.wire_status[row] == "incomplete";
+    snapshot.wire_items.push_back({std::move(wire), !unfinished_call});
   }
   for (const auto &item : snapshot.incoming.items)
     snapshot.input_ids.push_back(item->id.c_str());
@@ -222,9 +225,12 @@ void api_conversation_items(wire_json &out, const conversation_snapshot &s,
     out.key("id");
     out.string(item.id);
     out.key("wire");
-    out.value(s.wire_items[n]);
+    out.value(s.wire_items[n].json);
     out.key("canonical");
-    api_canonical_item(out, item);
+    if (s.wire_items[n].replayable)
+      api_canonical_item(out, item);
+    else
+      out.null();
     out.end_object();
   }
 }
@@ -338,8 +344,9 @@ void manage(state &self, ailo_conversation_action action, const char *id,
   if (additions) {
     incoming(request, *s);
     transcript assigned;
-    for (const auto &i : s->incoming.items)
-      add(assigned, i->view());
+    for (size_t i = 0; i < s->incoming.items.size(); ++i)
+      if (s->wire_items[i].replayable)
+        add(assigned, s->incoming.items[i]->view());
     bind(request, std::move(assigned));
     if (compacted(request.items))
       api_require_replay_storage(self, true);
@@ -444,7 +451,7 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     out.key("data");
     out.array();
     for (const auto &wire : s->wire_items)
-      out.value(wire);
+      out.value(wire.json);
     out.end_array();
     for (const char *name : {"first_id", "last_id"}) {
       out.key(name);

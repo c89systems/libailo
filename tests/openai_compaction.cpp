@@ -225,12 +225,29 @@ void truncated_automatic_call(const std::string &path,
   CHECK(end != std::string::npos);
   CHECK(before_call.find("\"type\":\"function_call\",\"status\":\"incomplete\"",
                          first) < end);
-  const auto replay =
-      std::string("{\"input\":") +
-      before_call.substr(first + 9, end - first - 9) +
-      R"(,{"role":"user","content":"Continue"}],"store":false,"max_output_tokens":2})";
+  auto replay_history = std::string(R"({"model":"local-model","input":)") +
+                        before_call.substr(first + 9, end - first - 9) +
+                        R"(,{"role":"user","content":"Continue"}])";
   seen = {};
-  CHECK(generate(receiver.get(), replay, seen, info) == AILO_OK);
+  CHECK(generate(receiver.get(),
+                 replay_history +
+                     R"(,"store":false,"temperature":0,"max_output_tokens":2})",
+                 seen, info) == AILO_OK);
+  // Truncation may happen before the model supplies any function name.
+  const std::string name = R"("name":"lookup")";
+  const auto named = replay_history.find(name);
+  CHECK(named != std::string::npos);
+  replay_history.replace(named, name.size(), R"("name":"")");
+  seen = {};
+  CHECK(generate(receiver.get(),
+                 replay_history +
+                     R"(,"store":false,"temperature":0,"max_output_tokens":2})",
+                 seen, info) == AILO_OK);
+  const auto compact = replay_history + "}";
+  seen = {};
+  CHECK(receiver->response_compact(receiver.get(), compact.data(),
+                                   compact.size(), output::send, &seen, &info,
+                                   &error) == AILO_OK);
 }
 void media_provenance_after_rebase(ailo_client *client) {
   auto &self = *static_cast<state *>(client->state);

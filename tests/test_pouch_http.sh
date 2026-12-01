@@ -104,6 +104,19 @@ http 200 POST /responses "$(jq -c '{input:.,store:true}' <<<"$items")"
 item_boundary=$(jq -r .id "$body_file")
 http 200 POST /responses "$(jq -nc --arg id "$item_boundary" '{previous_response_id:$id,store:false}')"
 check '.status=="completed"'
+# Imported unfinished calls keep their wire rows and are omitted from replay.
+unfinished=$(jq -nc '{type:"function_call",id:"fc_before",status:"incomplete",call_id:"call_before",name:"",arguments:"{"}')
+http 200 POST /conversations "$(jq -nc --argjson call "$unfinished" '{items:[{type:"message",id:"msg_before",role:"user",content:"Hello"},$call]}')"
+interrupted=$(jq -r .id "$body_file")
+http 200 POST "/conversations/$interrupted/items" "$(jq -nc --argjson call "$unfinished" '{items:[$call|.id="fc_after"|.call_id="call_after"]}')"
+check '.data[0].status=="incomplete" and .data[0].name=="" and .data[0].arguments=="{"'
+http 200 GET "/conversations/$interrupted/items/fc_before"
+check '.status=="incomplete" and .arguments=="{"'
+http 200 POST /responses "$(jq -nc --arg id "$interrupted" '{conversation:$id,input:"Resume",store:false}')"
+check '.status=="completed"'
+http 200 DELETE "/conversations/$interrupted/items/msg_before"
+http 200 POST /responses "$(jq -nc --arg id "$interrupted" '{conversation:$id,input:"Resume after rebuilding",store:false}')"
+check '.status=="completed"'
 [[ -s "$work/pouch-config/pouch.key" ]]
 [[ $(stat -c %a "$work/pouch-config/pouch.key") == 600 ]]
 printf 'Production encrypted Pouch HTTP continuation, conversation archive and deletion: passed\n'
