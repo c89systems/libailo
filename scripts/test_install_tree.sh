@@ -120,13 +120,20 @@ for mode in static shared pkg-static pkg-shared; do
     execution_for "$consumer/model_consumer"
     "${execution[@]}" "$consumer/model_consumer" "$fixture" >"$consumer/model.log" 2>&1 || { tail -25 "$consumer/model.log" >&2; exit 1; }
     rg -q 'C89 CPU GGUF inference.*passed' "$consumer/model.log"
+    executables=(consumer model_consumer)
+    if [[ "$language" == OFF ]]; then
+      execution_for "$consumer/routes_consumer"
+      XDG_STATE_HOME="$consumer/state" XDG_CONFIG_HOME="$consumer/config" \
+        XDG_CACHE_HOME="$consumer/cache" "${execution[@]}" "$consumer/routes_consumer" "$fixture"
+      executables+=(routes_consumer)
+    fi
     if [[ "$mode" == static || "$mode" == pkg-static ]]; then
       if "$readelf" -d "$consumer/consumer" | rg -q 'NEEDED.*(libailo|libstdc\+\+)'; then
         printf 'install-tree: static consumer used a shared facade/C++ runtime\n' >&2
         exit 1
       fi
       if [[ "$target" == *-musl ]]; then
-        for executable in consumer model_consumer; do
+        for executable in "${executables[@]}"; do
           if "$readelf" -l "$consumer/$executable" | rg -q INTERP ||
               "$readelf" -d "$consumer/$executable" | rg -q NEEDED; then
             printf 'install-tree: static musl consumer requires a loader/shared library\n' >&2
@@ -150,4 +157,4 @@ done < <("$readelf" -d "$prefix/lib/libailo.so.0" | sed -n '/(RPATH)\|(RUNPATH)/
   --cc "$cc" \
   --sysroot "$sysroot" \
   --work "$work/exports" --runtime-directory "$dep/cpkt/install/lib" --runtime-directory "$dep/lonejson/install/lib" --runtime-directory "$dep/cpktmisc/install/lib" --runtime-directory "$dep/pslog/install/lib" --runtime-directory "$dep/lockdc/install/lib" --runtime-directory "$dep/liblql/install/lib" --runtime-directory "$prefix/lib/ailo/native"
-printf 'Relocated CMake/pkg-config C-only and C++ consumers, header privacy and exports: passed\n'
+printf 'Relocated CMake/pkg-config C-only and C++ consumers, composed routes, header privacy and exports: passed\n'
