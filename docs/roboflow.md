@@ -30,6 +30,8 @@ referencing release [v1.8.5](https://github.com/roboflow/inference/tree/b044636e
   NMS-free behavior. Roboflow ranks query/class pairs globally; implement that
   policy in the existing native backend without changing the C89 detector's
   one-class-per-query contract. Honor explicit Roboflow background-label mapping.
+  `max_candidates` caps the ranked candidates before class filtering for both
+  engines.
 - Accept individual or batch base64 JPEG/PNG JSON images and legacy encoded
   bodies/form/multipart uploads. URL images use the existing application-owned
   media resolver, with byte/deadline/cancellation enforcement. Python pickle/

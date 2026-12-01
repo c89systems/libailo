@@ -138,6 +138,11 @@ void parser_contract() {
               r.options.score_threshold == .25f &&
               r.classes == std::vector<std::string>{"dog"},
           "JSON request fields");
+  const std::string capped =
+      R"({"model_id":"dog/1","image":{"type":"base64","value":"YQ=="},"max_detections":100,"max_candidates":3})";
+  require(rf::request_json(rf::parse(capped.data(), capped.size(), 4096), 8)
+                  .options.max_results == 3,
+          "candidate cap tightens the detection limit");
   const std::string multipart =
       "--ailo\r\nContent-Disposition: form-data; name=notes; filename=\"file\""
       "\r\n\r\nIGNORED\r\n"
@@ -418,6 +423,30 @@ void contract() {
                   AILO_UNKNOWN_MODEL &&
               model.status == 404,
           "unknown model");
+  ailo_error vision_error{};
+  ailo_vision_rfdetr_config cold_config{};
+  cold_config.source.local_path = "/dev/null";
+  cold_config.lazy = 1;
+  ailo_vision_rfdetr *cold_model = nullptr;
+  ok(ailo_vision_rfdetr_create(&cold_config, &cold_model, &vision_error),
+     vision_error);
+  std::unique_ptr<ailo_vision_rfdetr, decltype(&ailo_vision_rfdetr_destroy)>
+      cold_owner(cold_model, ailo_vision_rfdetr_destroy);
+  const ailo_roboflow_model cold_binding{"cold/1", cold_model};
+  ailo_roboflow_config cold_handler{};
+  cold_handler.models = &cold_binding;
+  cold_handler.model_count = 1;
+  handler cold(cold_handler);
+  receiver malformed_image;
+  require(
+      cold.invoke(
+          malformed_image, "POST", "/infer/object_detection",
+          R"({"model_id":"cold/1","image":{"type":"base64","value":"!"}})") ==
+              AILO_INVALID_ARGUMENT &&
+          malformed_image.status == 400 &&
+          malformed_image.body.find("Invalid base64 image") !=
+              std::string::npos,
+      "invalid image is rejected before loading unavailable weights");
   receiver case_type;
   require(h.invoke(case_type, "POST", "/model/add",
                    "{\"model_id\":\"unknown/1\"}",
@@ -667,6 +696,16 @@ void inference(const char *path, const char *root, bool masks,
      h.error);
   require(legacy.json().at("predictions").elements.size() == predictions.size(),
           "legacy prediction parity");
+  auto capped_body = body;
+  capped_body.insert(capped_body.size() - 1, R"(,"max_candidates":1)");
+  receiver capped;
+  ok(h.invoke(capped, "POST",
+              masks ? "/infer/instance_segmentation"
+                    : "/infer/object_detection",
+              capped_body),
+     h.error);
+  require(capped.json().at("predictions").elements.size() == 1,
+          "RF-DETR candidate cap applies before output");
   const auto batch_body = serialize([&](auto &j) {
     j.object();
     j.key("model_id");
@@ -839,11 +878,11 @@ void yolo_inference(const char *model_path, const char *image_path) {
             "YOLO26 class filter is applied to every image");
   }
   receiver legacy;
-  ok(h.invoke(legacy, "POST", "/nano/1?confidence=35&max_detections=1", bytes,
+  ok(h.invoke(legacy, "POST", "/nano/1?confidence=35&max_candidates=1", bytes,
               "image/png"),
      h.error);
   require(legacy.json().at("predictions").elements.size() == 1,
-          "YOLO26 legacy limit");
+          "YOLO26 legacy candidate cap");
   receiver disconnect;
   disconnect.fail_write = 0;
   require(h.invoke(disconnect, "POST", "/infer/object_detection", input) ==

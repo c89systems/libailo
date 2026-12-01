@@ -46,6 +46,17 @@ mv "$work/raw" "$TTS_CACHE_DIR/models"
 [[ $("$example" --prepare) == "$model" ]]
 cmp "$model" "$reference"
 
+# Alter payload bytes without changing the model size, header, or manifest.
+size=$(wc -c <"$model")
+printf 'fixture corruption' | dd of="$model" bs=1 seek="$((size - 18))" conv=notrunc status=none
+[[ $(wc -c <"$model") == "$size" ]]
+if cmp -s "$model" "$reference"; then
+  printf 'The payload fixture failed to change the model\n' >&2
+  exit 1
+fi
+[[ $("$example" --prepare) == "$model" ]]
+cmp "$model" "$reference"
+
 # Offline repair must still reject a damaged shared checkpoint.
 checkpoint=$(find "$TTS_CACHE_DIR/models" -name kokoro-v1_0.pth -type f -print -quit)
 printf 'damaged fixture weights\n' >"$checkpoint"

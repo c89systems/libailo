@@ -267,6 +267,16 @@ void options(inference_request &r, const value &v) {
       invalid("max_detections must be an unsigned 32-bit integer");
     r.options.max_results = static_cast<size_t>(n);
   }
+  size_t candidates = 3000;
+  if (const auto p = field(v, "max_candidates")) {
+    const auto n = real(*p);
+    if (n < 0 || n > UINT32_MAX || std::floor(n) != n)
+      invalid("max_candidates must be an unsigned 32-bit integer");
+    candidates = static_cast<size_t>(n);
+  }
+  // Both engines rank candidates without NMS. Bound their top-k before the
+  // handler's class-name filtering and mask decoding.
+  r.options.max_results = std::min(r.options.max_results, candidates);
   if (const auto p = field(v, "class_filter")) {
     if (p->kind != value::array || p->elements.size() > 4096)
       invalid("class_filter must be an array of names");
@@ -309,9 +319,6 @@ void options(inference_request &r, const value &v) {
         "enforce_dense_masks_in_inference_models"})
     if (const auto p = field(v, key))
       (void)boolean(*p);
-  if (const auto p = field(v, "max_candidates"))
-    if (real(*p) < 0 || std::floor(real(*p)) != real(*p))
-      invalid("max_candidates must be a nonnegative integer");
 }
 input_image image(const value &v) {
   input_image i;

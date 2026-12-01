@@ -215,6 +215,17 @@
           }
         },
         {
+          "name": "max_candidates",
+          "in": "query",
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "default": 3000,
+            "description": "Caps top-ranked candidates before class filtering."
+          }
+        },
+        {
           "name": "response_mask_format",
           "in": "query",
           "schema": {
@@ -574,7 +585,9 @@
           "max_candidates": {
             "type": "integer",
             "minimum": 0,
-            "default": 3000
+            "maximum": 4294967295,
+            "default": 3000,
+            "description": "Caps top-ranked candidates before class filtering."
           },
           "visualize_predictions": {
             "const": false,

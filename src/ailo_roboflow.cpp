@@ -408,6 +408,15 @@ void infer(call &c, rf::inference_request request, bool masks, bool legacy) {
   if (masks && model.yolo26)
     throw rf::rejection(400, AILO_UNSUPPORTED,
                         "YOLO26 model is configured for object detection");
+  ailo::vision::image_limits limits{};
+  check(model.yolo26 ? ailo::vision::limits(model.yolo26, limits, &error)
+                     : ailo::vision::limits(model.rfdetr, limits, &error),
+        error);
+  std::vector<decoded_image> images;
+  size_t retained = 0;
+  for (auto &i : request.images)
+    images.push_back(decode(c, i, retained, limits));
+  c.checkpoint();
   load(model, cancelled);
   c.checkpoint();
   const bool has_masks = capabilities(model).masks;
@@ -417,14 +426,6 @@ void infer(call &c, rf::inference_request request, bool masks, bool legacy) {
     throw rf::rejection(400, AILO_UNSUPPORTED,
                         "Model has no instance segmentation head");
   request.options.masks = masks;
-  ailo::vision::image_limits limits{};
-  check(model.yolo26 ? ailo::vision::limits(model.yolo26, limits, &error)
-                     : ailo::vision::limits(model.rfdetr, limits, &error),
-        error);
-  std::vector<decoded_image> images;
-  size_t retained = 0;
-  for (auto &i : request.images)
-    images.push_back(decode(c, i, retained, limits));
   auto out = c.writer();
   bool began = false;
   for (size_t i = 0; i < images.size(); ++i) {

@@ -35,6 +35,9 @@ constexpr const char *repo = "hexgrad/Kokoro-82M";
 constexpr const char *revision = "f3ff3571791e39611d31c381e3a41a3af07b4987";
 constexpr const char *model_file = "af_heart-bf16.tmod";
 constexpr const char *variant = "kokoro-v1.0-vox-v0.19.5-misaki-0.9.4-native";
+// Whole-file SHA-256 from the pinned Vox converter and upstream assets.
+constexpr const char *prepared_sha =
+    "f44da639c7b36e0d8e2d5581f44a680b47d11c9c874f4ea21bded6b31d58546c";
 constexpr const char *wheel_path =
     "/packages/82/ec/"
     "0ee4110ddb54278b8f21c40a140370ae8f687036c4edf578316602697c56/"
@@ -251,11 +254,9 @@ void tensor(int input, int output, const entry &item, buffers &scratch) {
   }
 }
 
-void verify_output(int file) {
-  const auto expected = header();
-  std::array<unsigned char, 64> actual;
+void verify_output(int handle, const plan &policy) {
   struct stat info{};
-  if (fstat(file, &info) != 0)
+  if (fstat(handle, &info) != 0)
     io_failure("Cannot inspect prepared Kokoro model");
   if (!S_ISREG(info.st_mode))
     throw failure(AILO_IO_FAILED,
@@ -263,13 +264,13 @@ void verify_output(int file) {
   if (info.st_size != static_cast<off_t>(model_size))
     throw failure(AILO_MODEL_FAILED,
                   "Unexpected size in prepared Kokoro cache");
-  read(file, actual.data(), actual.size(), 0);
-  std::vector<char> description(manifest_size);
-  read(file, description.data(), description.size(), actual.size());
-  if (actual != expected ||
-      std::memcmp(description.data(), manifest, description.size()) != 0)
-    throw failure(AILO_MODEL_FAILED,
-                  "Unexpected manifest in prepared Kokoro cache");
+  try {
+    validate_file(handle, {model_file, {}, prepared_sha}, policy, 1);
+  } catch (const failure &error) {
+    if (error.status != AILO_DOWNLOAD_FAILED)
+      throw;
+    throw failure(AILO_MODEL_FAILED, "Prepared Kokoro checksum mismatch");
+  }
 }
 
 std::string prepare(const ailo_artifact_source &options) {
@@ -289,7 +290,7 @@ std::string prepare(const ailo_artifact_source &options) {
   const auto ready = existing_file(cache.get(), model_file);
   if (ready) {
     try {
-      verify_output(ready.get());
+      verify_output(ready.get(), policy);
       return location + "/" + model_file;
     } catch (const failure &error) {
       if (error.status != AILO_MODEL_FAILED)
@@ -332,7 +333,7 @@ std::string prepare(const ailo_artifact_source &options) {
              output.get(), item, scratch);
   }
   notify(policy, 1, model_size, model_size);
-  verify_output(output.get());
+  verify_output(output.get(), policy);
   // Keep the original entry until a complete replacement is ready.
   output.publish(model_file, bool(ready));
   return location + "/" + model_file;
