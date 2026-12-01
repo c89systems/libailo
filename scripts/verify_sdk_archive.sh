@@ -43,9 +43,13 @@ LC_ALL=C sort "$work/expected" -o "$work/expected"
 diff -u "$work/expected" "$work/actual"
 (cd "$sdk" && find . -type l -printf '%P\t%l\n' | LC_ALL=C sort) > "$work/symlinks"
 diff -u "$sdk/PACKAGE-SYMLINKS.txt" "$work/symlinks"
-for file in include/ailo/base.h include/ailo/cache.h include/ailo/client.h include/ailo/continuation.h include/ailo/compaction.h include/ailo/media.h include/ailo/mnn.h include/ailo/mnn_extension.h include/ailo/native.h include/ailo/native_macros.h include/ailo/native_variadic.h include/ailo/model.h include/ailo/version.h include/ailo/vision.h include/ailo/vision_yolo26.h lib/libailo.a lib/ailo/native/libailo-media-codecs.a lib/ailo/native/libMNN.a lib/cmake/ailo/ailoConfig.cmake lib/pkgconfig/ailo.pc lib/pkgconfig/ailo-static.pc share/doc/ailo/LICENSE share/doc/ailo/docs/mnn-upstream-api.json share/ailo/dependencies.json share/ailo/package.txt share/ailo/facade-coverage.json; do
+for file in include/ailo/version.h lib/libailo.a lib/ailo/native/libailo-media-codecs.a lib/ailo/native/libMNN.a lib/cmake/ailo/ailoConfig.cmake lib/pkgconfig/ailo.pc lib/pkgconfig/ailo-static.pc share/doc/ailo/LICENSE share/doc/ailo/docs/mnn-upstream-api.json share/ailo/dependencies.json share/ailo/package.txt share/ailo/facade-coverage.json; do
   [[ -f "$sdk/$file" ]] || { printf 'sdk-verify: missing required file %s\n' "$file" >&2; exit 1; }
 done
+while IFS= read -r -d '' header; do
+  file=${header#"$root/"}
+  [[ -f "$sdk/$file" ]] || { printf 'sdk-verify: missing required file %s\n' "$file" >&2; exit 1; }
+done < <(find "$root/include/ailo" -type f -name '*.h' -print0)
 while IFS= read -r -d '' file; do
   relative=${file#"$sdk/include/"}
   [[ "$relative" == ailo/* && "$relative" != *../* && ( -f "$root/include/$relative" || "$relative" == ailo/version.h ) ]] || { printf 'sdk-verify: unexpected public header\n' >&2; exit 1; }
@@ -71,14 +75,12 @@ while IFS= read -r link; do
 done < <(rg -o '\]\([^ )]+' "$readme" | cut -c3-)
 rg -q "^target=$target$" "$sdk/share/ailo/package.txt"
 rg -q "#define AILO_VERSION \"$version\"" "$sdk/include/ailo/version.h"
-for file in include/ailo/speech.h include/ailo/audio_capture.h include/ailo/speech_receiver.h \
-    include/ailo/transcription.h include/ailo/audio_ws.h include/ailo/remote_transcription.h include/ailo/routes.h \
-    share/doc/ailo/examples/transcribe_remote.c lib/ailo/native/libopus.a share/ailo/licenses/opus.txt \
+for file in share/doc/ailo/examples/transcribe_remote.c lib/ailo/native/libopus.a share/ailo/licenses/opus.txt \
     lib/ailo/native/libailo-glint.a share/ailo/licenses/glint.txt \
     lib/ailo/native/libailo-opusenc.a share/ailo/licenses/libopusenc-notices.txt \
     lib/ailo/native/libFLAC.a share/ailo/licenses/flac.txt \
     lib/ailo/native/libailo-parakeet.a share/ailo/licenses/parakeet.txt \
-    share/doc/ailo/examples/transcribe.c include/ailo/tts.h include/ailo/tts_http.h include/ailo/audio_playback.h \
+    share/doc/ailo/examples/transcribe.c \
     lib/ailo/native/libailo-vox.a share/ailo/licenses/vox.txt share/doc/ailo/examples/synthesize.c; do
   [[ -f "$sdk/$file" ]] || { printf 'sdk-verify: missing speech payload %s\n' "$file" >&2; exit 1; }
 done
