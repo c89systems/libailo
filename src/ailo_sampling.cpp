@@ -88,10 +88,13 @@ sampling::sampling(const llama_vocab *input, const ailo_request &request,
             static_cast<float>(request.top_p ? request.top_p : 1), 1));
     add(selector.get(),
         llama_sampler_init_temp(static_cast<float>(request.temperature)));
-    add(selector.get(),
-        llama_sampler_init_dist(request.seed == LLAMA_DEFAULT_SEED
-                                    ? request.seed
-                                    : request.seed + candidate));
+    // The highest 32-bit value asks llama.cpp for fresh randomness, so
+    // derived user seeds wrap within the deterministic range instead.
+    const uint32_t seed =
+        request.seed == LLAMA_DEFAULT_SEED
+            ? request.seed
+            : (uint64_t(request.seed) + candidate) % LLAMA_DEFAULT_SEED;
+    add(selector.get(), llama_sampler_init_dist(seed));
   } else {
     add(selector.get(), llama_sampler_init_greedy());
   }

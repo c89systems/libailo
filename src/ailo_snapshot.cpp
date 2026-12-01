@@ -222,7 +222,8 @@ void encrypt(int fd, size_t offset, const unsigned char *data, size_t size,
              state *client) {
   cipher encoder(true, key, record.header.data() + (metadata ? 200 : 212),
                  record);
-  std::array<unsigned char, 65536> block{};
+  // Snapshots may be written by a receiver on a default musl worker stack.
+  std::vector<unsigned char> block(std::min(size, size_t(65536)));
   for (size_t done = 0; done < size;) {
     if (client && client->cancelled.load())
       throw failure(AILO_CANCELLED, "Snapshot export cancelled");

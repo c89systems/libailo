@@ -1,4 +1,5 @@
 #include "ailo_snapshot_internal.hpp"
+#include "worker_stack.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -139,7 +140,7 @@ static void storage_memory(ailo_cache_config config) {
               "KiB (export slack 8192 KiB; import one payload + slack)\n",
               baseline, exported, imported);
 }
-int main(int argc, char **argv) {
+static int run_suite(int argc, char **argv) {
   try {
     CHECK(argc == 2);
     std::string directory =
@@ -455,4 +456,11 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "snapshots: %s\n", e.what());
     return 1;
   }
+  return 0;
+}
+
+int main(int argc, char **argv) {
+  int result = 1;
+  ailo_test::worker_call([&] { result = run_suite(argc, argv); });
+  return result;
 }

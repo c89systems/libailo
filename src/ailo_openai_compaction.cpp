@@ -300,7 +300,7 @@ AILO_PUBLIC ailo_status ailo_client_response_compact(
     identify_cache(self, true);
     log_scope logs(self.logging.get(), log_phase::compact);
     auto tools = prepare_tools(request.generation);
-    const auto input = prepare_replay(self, request.generation);
+    const auto input = prepare_replay(self, request.generation, true);
     const auto prompt =
         render_prompt(self, input, tools, request.generation).prompt;
     if ((input.media.empty() ? prompt_token_count(self, prompt)

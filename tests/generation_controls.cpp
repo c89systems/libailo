@@ -255,6 +255,16 @@ void numeric_contract(const char *path) {
     CHECK(result.top[i].token_id == static_cast<ailo_i32>(i));
     CHECK(result.top[i].logprob == result.chosen.logprob);
   }
+  auto seeded = ailo_request_default();
+  seeded.temperature = seeded.top_p = 1;
+  seeded.seed = LLAMA_DEFAULT_SEED - 1;
+  sampling derived(vocab, seeded, 1, llama_n_ctx(self.context.get()));
+  seeded.seed = 0;
+  sampling expected(vocab, seeded, 0, llama_n_ctx(self.context.get()));
+  for (unsigned i = 0; i < 32; ++i) {
+    const auto token = derived.sample(self.context.get(), result);
+    CHECK(token == expected.sample(self.context.get(), result));
+  }
   mutable_logits[0] = std::numeric_limits<float>::quiet_NaN();
   try {
     uniform.sample(self.context.get(), result);

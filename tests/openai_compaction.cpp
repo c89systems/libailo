@@ -19,6 +19,8 @@ using key_owner =
     std::unique_ptr<ailo_compactor, decltype(&ailo_compactor_destroy)>;
 const char *plain =
     "{% for m in messages %}{{m.role}}:{{m.content}}|{% endfor %}";
+const char *tool_template =
+    R"({% if tools %}{{tools | tojson}}{% endif %}{% for m in messages %}{{m.role}}:{{m.content}}{% if m.tool_calls is defined %}{% for c in m.tool_calls %}<call>{"name":{{c.function.name | tojson}},"arguments":{% if c.function.arguments is string %}{{c.function.arguments}}{% else %}{{c.function.arguments | tojson}}{% endif %}}</call>{% endfor %}{% endif %}|{% endfor %}{% if add_generation_prompt %}assistant:{% endif %})";
 key_owner keys(const std::string &key, unsigned ttl = 0,
                size_t limit = 1024 * 1024, const std::string *old = nullptr) {
   auto config = ailo_compactor_default_config();
@@ -471,6 +473,21 @@ void triggered_cases(const std::string &path, ailo_openai_config profile,
   history source;
   output seen;
   ailo_api_info info{};
+  auto pending = std::string(
+      R"({"model":"local-model","input":[{"role":"user","content":"Use the tool."},{"type":"function_call","call_id":"call_pending","name":"lookup","arguments":"{}"}]})");
+  auto pending_client = create(path, profile, owner, tool_template);
+  CHECK(pending_client->response_compact(pending_client.get(), pending.data(),
+                                         pending.size(), output::send, &seen,
+                                         &info, &error) == AILO_OK &&
+        !info.run.usage.compaction_passes &&
+        seen.bytes.find("\"call_id\":\"call_pending\"") != std::string::npos);
+  pending.resize(pending.size() - 2);
+  pending += R"(,{"type":"compaction_trigger"}],"stream":true,"store":false})";
+  seen = {};
+  CHECK(generate(pending_client.get(), pending, seen, info) == AILO_OK &&
+        !info.run.usage.compaction_passes &&
+        seen.bytes.find("event: response.completed") != std::string::npos);
+  seen = {};
   seen.info = &info;
   CHECK(generate(receiver.get(), body(source.items), seen, info) == AILO_OK);
   CHECK(info.run.usage.compaction_passes == 1 && seen.control_at == 0 &&
@@ -673,10 +690,8 @@ int main(int argc, char **argv) {
     CHECK(generate(client.get(), request(pruned, nullptr), seen, info) ==
               AILO_INVALID_ARGUMENT &&
           !info.started);
-    const char *tools =
-        R"({% if tools %}{{tools | tojson}}{% endif %}{% for m in messages %}{{m.role}}:{{m.content}}{% if m.tool_calls is defined %}{% for c in m.tool_calls %}<call>{"name":{{c.function.name | tojson}},"arguments":{% if c.function.arguments is string %}{{c.function.arguments}}{% else %}{{c.function.arguments | tojson}}{% endif %}}</call>{% endfor %}{% endif %}|{% endfor %}{% if add_generation_prompt %}assistant:{% endif %})";
     auto tool_key = keys(key);
-    auto tool_client = create(path, profile, tool_key.get(), tools);
+    auto tool_client = create(path, profile, tool_key.get(), tool_template);
     auto tool_history = input.items;
     ailo_item call{};
     call.kind = AILO_ITEM_FUNCTION_CALL;

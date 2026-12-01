@@ -877,8 +877,8 @@ public:
                     "compaction_trigger requires context to compact");
     auto tools = prepare_tools(request.generation);
     const auto rendered =
-        render_prompt(self, prepare_replay(self, request.generation), tools,
-                      request.generation);
+        render_prompt(self, prepare_replay(self, request.generation, true),
+                      tools, request.generation);
     if (prompt_token_count(self, rendered.prompt) >
         llama_n_ctx(self.context.get()))
       throw failure(
@@ -1093,12 +1093,12 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
         call.self.ensure_replay_compactor();
       api_expand_compaction(call.self, request);
       api_expand_reasoning(call.self, request);
-      api_prepare_reasoning(call.self, request, plan.store_response,
-                            conversation != nullptr);
       if (request.compaction_trigger) {
         output.triggered_compaction();
         return;
       }
+      api_prepare_reasoning(call.self, request, plan.store_response,
+                            conversation != nullptr);
       auto native = request.generation;
       if (native.logprobs)
         native.top_logprobs = 20;

@@ -67,7 +67,8 @@ conversation prepare_replay(const ailo_request &,
                             const std::string &identity,
                             bool allow_pending = false,
                             state *client = nullptr);
-conversation prepare_replay(state &, const ailo_request &);
+conversation prepare_replay(state &, const ailo_request &,
+                            bool allow_pending = false);
 ailo_compaction_policy resolve_compaction_policy(state &,
                                                  ailo_compaction_policy);
 struct compaction_task {

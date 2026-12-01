@@ -286,7 +286,8 @@ conversation prepare_replay(const ailo_request &request,
   result.compaction_text = text;
   return result;
 }
-conversation prepare_replay(state &client, const ailo_request &request) {
+conversation prepare_replay(state &client, const ailo_request &request,
+                            bool allow_pending) {
   if (request.items && request.item_count <= 4096)
     for (size_t i = 0; i < request.item_count; ++i)
       if (request.items[i].kind == AILO_ITEM_COMPACTION) {
@@ -295,7 +296,7 @@ conversation prepare_replay(state &client, const ailo_request &request) {
         break;
       }
   return prepare_replay(request, client.compactor, client.conversation_identity,
-                        false, &client);
+                        allow_pending, &client);
 }
 } // namespace client
 } // namespace ailo
