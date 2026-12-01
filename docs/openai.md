@@ -313,9 +313,11 @@ before bytes are sent. Chat records are a separate protocol domain.
 template identity, and prepends the accumulated typed lineage to new input.
 Prior top-level `instructions` are excluded; current instructions affect only
 the current request. Each child stores its accumulated lineage independently,
-so deleting/expiring a parent does not break an already-created child. Expanded
-lineage retains the existing 4 MiB / 4096 item-and-part bounds. Repository read
-sections are bounded to 8 MiB while decoding lineage. The private input section
+so deleting/expiring a parent does not break an already-created child. Combined
+retained input and output are limited to 4096 items and 4096 content parts.
+The serialized checkpoint and owned lineage each have a 64 MiB ceiling, and
+the configured repository byte limit can be smaller. A Responses turn that
+exceeds these bounds fails before commit. The private input section
 is an envelope with `ailo_model_identity`, `input` and diagnostic-free canonical
 `output` arrays; it is not an
 input-items page index. Output logprobs are validated as diagnostic
@@ -374,7 +376,7 @@ does not delete its item rows. The root becomes unavailable to retrieval,
 updates and new responses. A minimal tombstone clears root metadata/context and
 preserves the parent identity needed to retrieve or explicitly delete surviving
 items. Empty appends preserve a valid inference checkpoint. Ordinary items
-extend a compacted checkpoint up to its item limit. An append beyond that limit
+extend a compacted checkpoint up to its replay limit. An append beyond that limit
 or an item deletion invalidates the checkpoint, so the next response
 reconstructs context from the remaining canonical item rows. Original
 history survives automatic compaction. Generated compaction control items are omitted
@@ -382,8 +384,8 @@ from reconstruction so deleted history cannot reappear through an old checkpoint
 An imported opaque window still obeys its authentication/binding constraints.
 
 The bounded inference checkpoint is distinct from the full durable item archive.
-Context decoding remains capped at 8 MiB serialized / 4 MiB owned item data and
-4096 items/parts. Oversized reconstruction fails explicitly; it does not evict or
+Context decoding uses the same 64 MiB and 4096 item and part limits as retained
+Responses. Oversized reconstruction fails explicitly. It does not evict or
 silently truncate stored items. A changed model/template can rebuild ordinary
 canonical history instead of trying to open an incompatible compacted checkpoint.
 Conversation reasoning/compaction requires configured stable keys with no expiry,

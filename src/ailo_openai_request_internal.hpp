@@ -6,6 +6,7 @@
 namespace ailo {
 namespace client {
 inline constexpr size_t openai_item_limit = 4096;
+inline constexpr size_t openai_replay_limit = 64 * 1024 * 1024;
 enum class openai_protocol {
   chat,
   responses,

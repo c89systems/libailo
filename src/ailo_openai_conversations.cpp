@@ -28,7 +28,7 @@ void add(transcript &out, const ailo_item &item) {
   if (out.items.size() == openai_item_limit)
     throw failure(AILO_OUT_OF_RANGE, "Conversation context exceeds 4096 items");
   out.items.push_back(std::make_shared<owned_item>(
-      item, out.bytes, 64 * 1024 * 1024, out.parts));
+      item, out.bytes, openai_replay_limit, out.parts));
 }
 void incoming(openai_request &request, conversation_snapshot &snapshot) {
   std::set<std::string> ids;
@@ -140,7 +140,7 @@ api_load_conversation(openai_state &owner, const char *id, bool allow_deleted) {
   s->id = id;
   std::string header;
   read_conversation_snapshot(owner, id,
-                             collect(s->state_json, 64 * 1024 * 1024),
+                             collect(s->state_json, openai_replay_limit),
                              collect(header, 65536));
   openai_request state(openai_protocol::responses, s->state_json.data(),
                        s->state_json.size(), "", "__header__");
@@ -342,9 +342,13 @@ void manage(state &self, ailo_conversation_action action, const char *id,
         self.id, "output");
     // Archive mutations can outgrow the compacted inference checkpoint.
     // Invalidate it before writing a prefix that replay cannot load.
-    const size_t extra = appending ? request.items.size() : 0;
-    if (saved_input->items.size() + saved_output->items.size() + extra >
-        openai_item_limit) {
+    const auto &extra = request.input;
+    const auto &input = saved_input->input;
+    const auto &output = saved_output->input;
+    if (input.items.size() + output.items.size() + extra.items.size() >
+            openai_item_limit ||
+        input.parts + output.parts + extra.parts > openai_item_limit ||
+        input.bytes + output.bytes + extra.bytes > openai_replay_limit) {
       saved_input.reset();
       s->rebuild = true;
     }

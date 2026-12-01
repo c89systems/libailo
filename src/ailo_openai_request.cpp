@@ -1127,7 +1127,7 @@ class decoder {
     if (out.input.items.size() == openai_item_limit)
       invalid("Expanded API input exceeds 4096 items");
     out.input.items.push_back(std::make_shared<owned_item>(
-        value, out.input.bytes, 64 * 1024 * 1024, out.input.parts));
+        value, out.input.bytes, openai_replay_limit, out.input.parts));
   }
   void finish_input() {
     if (!out.instructions.empty()) {
@@ -1347,7 +1347,8 @@ public:
       request.descending = false;
   }
   void parse(const void *data, size_t size, const std::string &served_model) {
-    const size_t maximum = selected_items ? 64 * 1024 * 1024 : 8 * 1024 * 1024;
+    const size_t maximum =
+        selected_items ? openai_replay_limit : 8 * 1024 * 1024;
     if ((!data && size) || !size || size > maximum)
       invalid("API request must contain between one byte and 8 MiB of JSON");
     auto config = lonejson_default_config();

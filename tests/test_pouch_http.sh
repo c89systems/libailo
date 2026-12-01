@@ -84,6 +84,20 @@ http 200 GET "/conversations/$pages/items?limit=1&order=asc&after=page-a"
 check '.data[0].id=="page-c" and (.has_more|not)'
 http 413 POST /responses "$(jq -nc --arg id "$pages" '{conversation:$id,input:[range(4095)|{role:"user",content:"x"}],store:false}')"
 check '.error.message|contains("4096 items")'
+
+# The input and generated answer share the retained part quota.
+parts=$(jq -nc '[{role:"user",content:[range(4096)|{type:"input_text",text:"x"}]}]')
+http 413 POST /responses "$(jq -c '{input:.,store:true}' <<<"$parts")"
+check '.error.message|contains("checkpoint exceeds its 4096 item/part budget")'
+http 200 POST /conversations '{}'
+oversized=$(jq -r .id "$body_file")
+http 413 POST /responses "$(jq -c --arg id "$oversized" '{conversation:$id,input:.,store:false}' <<<"$parts")"
+http 200 GET "/conversations/$oversized/items"
+check '.data==[]'
+http 200 POST /responses "$(jq -c '.[0].content|=.[0:4095] | {input:.,store:true}' <<<"$parts")"
+bounded=$(jq -r .id "$body_file")
+http 200 POST /responses "$(jq -nc --arg id "$bounded" '{previous_response_id:$id,store:false}')"
+check '.status=="completed"'
 [[ -s "$work/pouch-config/pouch.key" ]]
 [[ $(stat -c %a "$work/pouch-config/pouch.key") == 600 ]]
 printf 'Production encrypted Pouch HTTP continuation, conversation archive and deletion: passed\n'

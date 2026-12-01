@@ -18,15 +18,32 @@ void charge(size_t &bytes, size_t size, size_t limit) {
     throw failure(AILO_OUT_OF_RANGE, "Continuation storage budget exceeded");
   bytes += size;
 }
-std::string copy(const char *source, size_t maximum, size_t &bytes,
-                 size_t limit) {
+size_t account_string(const char *source, size_t maximum, size_t &bytes,
+                      size_t limit) {
   if (!source)
-    return {};
+    return 0;
   const size_t size = strnlen(source, maximum + 1);
   if (size > maximum)
     throw failure(AILO_OUT_OF_RANGE, "Continuation string exceeds its limit");
   charge(bytes, size + 1, limit);
-  return {source, size};
+  return size;
+}
+std::string copy(const char *source, size_t maximum, size_t &bytes,
+                 size_t limit) {
+  const size_t size = account_string(source, maximum, bytes, limit);
+  return size ? std::string(source, size) : std::string();
+}
+void account_parts(size_t count, size_t &bytes, size_t limit, size_t &parts) {
+  if (count > 4096 - parts)
+    throw failure(AILO_OUT_OF_RANGE, "Continuation exceeds 4096 content parts");
+  parts += count;
+  charge(bytes, count * (sizeof(owned_part) + sizeof(ailo_content)), limit);
+}
+void account_part(const ailo_content &part, size_t &bytes, size_t limit) {
+  charge(bytes, part.size, limit);
+  charge(bytes, 1, limit);
+  if (!part.data && part.size)
+    throw failure(AILO_INVALID_ARGUMENT, "Content bytes are missing");
 }
 ailo_continuation *shell(std::unique_ptr<continuation_state> value) {
   auto result = std::make_unique<ailo_continuation>();
@@ -40,6 +57,26 @@ ailo_continuation *shell(std::unique_ptr<continuation_state> value) {
   return result.release();
 }
 } // namespace
+void owned_item::account(const ailo_item &input, size_t &bytes, size_t limit,
+                         size_t &parts) {
+  charge(bytes, sizeof(owned_item) + sizeof(std::shared_ptr<const owned_item>),
+         limit);
+  account_string(input.id, 256, bytes, limit);
+  account_string(input.call_id, 256, bytes, limit);
+  account_string(input.name, 64, bytes, limit);
+  account_string(input.arguments, 4 * 1024 * 1024, bytes, limit);
+  account_string(input.encrypted_content, 4 * ((4 * 1024 * 1024 + 2) / 3),
+                 bytes, limit);
+  account_parts(input.content_count, bytes, limit, parts);
+  for (size_t i = 0; i < input.content_count; ++i) {
+    const auto &part = input.content[i];
+    account_part(part, bytes, limit);
+    if (part.media) {
+      account_string(part.media->format, 32, bytes, limit);
+      account_string(part.media->value, 16384, bytes, limit);
+    }
+  }
+}
 owned_item::owned_item(const ailo_item &input, size_t &bytes, size_t limit,
                        size_t &part_count)
     : kind(input.kind), role(input.role), pinned(input.pinned) {
@@ -51,20 +88,12 @@ owned_item::owned_item(const ailo_item &input, size_t &bytes, size_t limit,
   arguments = copy(input.arguments, 4 * 1024 * 1024, bytes, limit);
   encrypted_content = copy(input.encrypted_content,
                            4 * ((4 * 1024 * 1024 + 2) / 3), bytes, limit);
-  if (input.content_count > 4096 - part_count)
-    throw failure(AILO_OUT_OF_RANGE, "Continuation exceeds 4096 content parts");
-  part_count += input.content_count;
-  charge(bytes,
-         input.content_count * (sizeof(owned_part) + sizeof(ailo_content)),
-         limit);
+  account_parts(input.content_count, bytes, limit, part_count);
   parts.reserve(input.content_count);
   views.reserve(input.content_count);
   for (size_t i = 0; i < input.content_count; ++i) {
     const auto &part = input.content[i];
-    charge(bytes, part.size, limit);
-    charge(bytes, 1, limit);
-    if (!part.data && part.size)
-      throw failure(AILO_INVALID_ARGUMENT, "Content bytes are missing");
+    account_part(part, bytes, limit);
     owned_part owned{};
     owned.kind = part.kind;
     if (part.size)

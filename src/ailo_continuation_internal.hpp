@@ -19,6 +19,8 @@ struct owned_item {
   std::vector<owned_part> parts;
   std::vector<ailo_content> views;
   ailo_item view() const;
+  static void account(const ailo_item &, size_t &bytes, size_t limit,
+                      size_t &parts);
   owned_item(const ailo_item &, size_t &bytes, size_t limit, size_t &parts);
   ~owned_item();
   owned_item(const owned_item &) = delete;

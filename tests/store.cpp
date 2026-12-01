@@ -20,12 +20,18 @@ namespace fs = std::filesystem;
 namespace {
 std::atomic<bool> fail_marker{false};
 std::atomic<ailo_client *> cancel_marker{nullptr};
+thread_local unsigned payload_leases = 0;
 using acquire_fn = decltype(lc_client::acquire);
 std::map<lc_client *, acquire_fn> acquires;
 int acquire(lc_client *c, const lc_acquire_req *r, lc_lease **out,
             lc_error *e) {
   const auto rc = acquires.at(c)(c, r, out, e);
-  if (rc == LC_OK && std::string(r->key).compare(0, 2, "c-") == 0) {
+  if (rc != LC_OK)
+    return rc;
+  const std::string_view key(r->key);
+  if (key.substr(0, 2) == "b-")
+    ++payload_leases;
+  if (key.substr(0, 2) == "c-") {
     if (auto *client = cancel_marker.exchange(nullptr))
       ailo_client_cancel(client);
     if (fail_marker.exchange(false))
@@ -238,6 +244,8 @@ void chat_pages(const fs::path &work) {
   const auto body = [](const char *id) {
     return std::string(R"({"id":")") + id + R"(","model":"tiny"})";
   };
+  const char messages[] =
+      R"([{"id":"msg_archived","role":"assistant","content":"retained"}])";
   const auto read = [](repository &r, void *page) {
     auto result = r.read(page);
     r.close(page);
@@ -250,6 +258,7 @@ void chat_pages(const fs::path &work) {
       auto tx = r.reserve(id, ns, expires, AILO_RECORD_CHAT);
       r.write(tx, AILO_RECORD_OUTPUT, body(id));
       r.write(tx, AILO_RECORD_METADATA, R"({"tag":"yes"})");
+      r.write(tx, AILO_RECORD_CHAT_MESSAGES, messages);
       r.commit(tx);
     };
     put("c");
@@ -273,9 +282,26 @@ void chat_pages(const fs::path &work) {
     ailo_record_edit edit{"tenant", AILO_RECORD_CHAT, "b", 65536, query.now};
     CHECK(r.api.edit(r.api.user_data, &edit, &tx, &before, &expiry, nullptr) ==
           AILO_OK);
+    const unsigned before_edit = payload_leases;
     r.write(tx, AILO_RECORD_METADATA, R"({"tag":"no"})");
     r.commit(tx);
+    CHECK(payload_leases == before_edit + 1);
     r.close(before);
+    const ailo_record_query message_page{"tenant",
+                                         AILO_RECORD_CHAT,
+                                         AILO_RECORD_CHAT_MESSAGES,
+                                         "b",
+                                         nullptr,
+                                         nullptr,
+                                         nullptr,
+                                         0,
+                                         1,
+                                         0,
+                                         query.now};
+    void *messages_after_edit = nullptr;
+    CHECK(r.api.scan(r.api.user_data, &message_page, &messages_after_edit,
+                     &expiry, nullptr) == AILO_OK);
+    CHECK(read(r, messages_after_edit) == messages);
     query.after = "b";
     CHECK(!scan(r, AILO_NOT_FOUND));
     CHECK(r.api.erase(r.api.user_data, "tenant", AILO_RECORD_CHAT, "a",

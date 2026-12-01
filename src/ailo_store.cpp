@@ -841,7 +841,7 @@ void complete(transaction &tx, const state *request) {
       attributes(s, *r);
       for (auto part :
            {AILO_RECORD_CHAT_MESSAGES, AILO_RECORD_RESPONSE_INPUT_ITEMS})
-        if (r->parts.count(part))
+        if (r->parts.count(part) && tx.parts.count(part))
           r->pages[part] = rows(s, r->parts.at(part), false, tx.objects);
     }
   // Check final retained size too: metadata edits cannot bypass the quota by

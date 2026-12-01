@@ -49,6 +49,22 @@ struct response_item {
     return kind != AILO_ITEM_COMPACTION &&
            (kind != AILO_ITEM_FUNCTION_CALL || (done && !incomplete));
   }
+  ailo_item replay_view(ailo_content &part) const {
+    ailo_item value{};
+    value.kind = kind;
+    value.role = AILO_ROLE_ASSISTANT;
+    value.id = id.c_str();
+    if (kind == AILO_ITEM_FUNCTION_CALL) {
+      value.call_id = call_id.c_str();
+      value.name = name.c_str();
+      value.arguments = text.c_str();
+    } else {
+      part = {AILO_CONTENT_TEXT, text.data(), text.size(), nullptr};
+      value.content = &part;
+      value.content_count = 1;
+    }
+    return value;
+  }
 };
 std::string token_label(const std::string &bytes) {
   std::string text;
@@ -162,7 +178,7 @@ void prior_input(state &self, openai_request &request) {
     read_record(*self.openai, AILO_RECORD_RESPONSE,
                 request.previous_response_id.c_str(), part,
                 [&](const void *p, size_t n) {
-                  if (n > 64 * 1024 * 1024 - bytes.size())
+                  if (n > openai_replay_limit - bytes.size())
                     throw failure(AILO_OUT_OF_RANGE,
                                   "Retained response input exceeds 64 MiB");
                   bytes.append(static_cast<const char *>(p), n);
@@ -181,11 +197,12 @@ void prior_input(state &self, openai_request &request) {
                         input_bytes.size(), self.id, "output");
   transcript merged;
   auto add = [&](const std::shared_ptr<const owned_item> &item) {
-    if (merged.items.size() == 4096 || item->parts.size() > 4096 - merged.parts)
+    if (merged.items.size() == openai_item_limit ||
+        item->parts.size() > openai_item_limit - merged.parts)
       throw failure(AILO_OUT_OF_RANGE,
                     "Response lineage exceeds its item/part budget");
     merged.items.push_back(std::make_shared<owned_item>(
-        item->view(), merged.bytes, 64 * 1024 * 1024, merged.parts));
+        item->view(), merged.bytes, openai_replay_limit, merged.parts));
   };
   for (size_t i = 0; i < request.instruction_items; ++i)
     add(request.input.items[i]);
@@ -703,6 +720,14 @@ class response_writer {
     flush_done();
   }
   void checkpoint(wire_json &input, bool conversation_state) {
+    size_t count = 0, bytes = 0, parts = 0;
+    const auto account = [&](const ailo_item &item) {
+      if (++count > openai_item_limit ||
+          item.content_count > openai_item_limit - parts)
+        throw failure(AILO_OUT_OF_RANGE,
+                      "Response checkpoint exceeds its 4096 item/part budget");
+      owned_item::account(item, bytes, openai_replay_limit, parts);
+    };
     input.object();
     if (conversation_state) {
       input.key("ailo_revision");
@@ -722,19 +747,28 @@ class response_writer {
     if (compacted) {
       const auto lineage =
           api_compacted_window(self, source, request.instruction_items);
-      for (const auto &i : lineage.items)
+      for (const auto &i : lineage.items) {
+        account(i->view());
         canonical_item(input, i->view());
-    } else
-      for (size_t i = request.instruction_items; i < request.items.size(); ++i)
+      }
+    } else {
+      for (size_t i = request.instruction_items; i < request.items.size();
+           ++i) {
+        account(request.items[i]);
         canonical_item(input, request.items[i]);
+      }
+    }
     input.end_array();
     input.key("output");
     input.array();
     // Keep unfinished calls in the public output only. Their arguments may
     // be partial JSON, and replay must never require a result for them.
     for (const auto &i : items)
-      if (i.replayable())
+      if (i.replayable()) {
+        ailo_content part{};
+        account(i.replay_view(part));
         item(input, i, true, false);
+      }
     input.end_array();
     input.end_object();
     input.finish();
@@ -753,9 +787,10 @@ class response_writer {
                              : "completed";
     if (record) {
       identify_cache(self, true);
+      const auto checkpoint_limit =
+          std::min(self.openai->record_limit, openai_replay_limit);
       if (store) {
-        wire_json input(record->section(AILO_RECORD_INPUT),
-                        self.openai->record_limit);
+        wire_json input(record->section(AILO_RECORD_INPUT), checkpoint_limit);
         checkpoint(input, false);
         wire_json metadata(record->section(AILO_RECORD_METADATA),
                            self.openai->record_limit);
@@ -768,7 +803,7 @@ class response_writer {
       }
       if (conversation) {
         wire_json saved(record->section(AILO_RECORD_CONVERSATION_STATE),
-                        self.openai->record_limit);
+                        checkpoint_limit);
         checkpoint(saved, true);
         wire_json rows(record->section(AILO_RECORD_CONVERSATION_ITEMS),
                        self.openai->record_limit);
@@ -979,21 +1014,8 @@ public:
       }
       if (!i.replayable())
         continue;
-      ailo_item value{};
-      value.kind = i.kind;
-      value.role = AILO_ROLE_ASSISTANT;
-      value.id = i.id.c_str();
-      if (i.kind == AILO_ITEM_FUNCTION_CALL) {
-        value.call_id = i.call_id.c_str();
-        value.name = i.name.c_str();
-        value.arguments = i.text.c_str();
-      } else {
-        parts.push_back(
-            {AILO_CONTENT_TEXT, i.text.data(), i.text.size(), nullptr});
-        value.content = &parts.back();
-        value.content_count = 1;
-      }
-      prefix.push_back(value);
+      parts.emplace_back();
+      prefix.push_back(i.replay_view(parts.back()));
     }
   }
   response_writer(state &s, openai_request &r, ailo_api_info &i,
