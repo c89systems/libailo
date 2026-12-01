@@ -117,13 +117,9 @@ function(ailo_prepare_dependency name output)
   string(RANDOM LENGTH 16 random)
   set(stage "${ailo_root}/build/deps/${name}-${AILO_TARGET_ID}-${random}")
   file(MAKE_DIRECTORY "${stage}")
-  set(extract_options "")
-  if(sdk)
-    # Release SDKs use fixed archive timestamps. Give replacement headers and
-    # libraries fresh mtimes so incremental builds detect the upgrade.
-    set(extract_options --touch)
-  endif()
-  execute_process(COMMAND "${CMAKE_COMMAND}" -E tar xf "${archive}" ${extract_options}
+  # Replacement sources and SDK members can have fixed or older timestamps.
+  # Give them fresh mtimes so nested builds also rebuild after a pin change.
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E tar xf "${archive}" --touch
     WORKING_DIRECTORY "${stage}" RESULT_VARIABLE result ERROR_VARIABLE error)
   if(NOT result EQUAL 0)
     file(REMOVE_RECURSE "${stage}")
