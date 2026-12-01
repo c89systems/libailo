@@ -314,16 +314,20 @@ ailo_status open(const ailo_audio_ws_transport *transport, ailo_audio_ws **out,
 }
 } // namespace
 
-bool ailo::audio_ws::interrupts(std::string_view bytes) noexcept {
+ailo::audio_ws::interrupt
+ailo::audio_ws::parse_interrupt(std::string_view bytes) noexcept {
   try {
     const auto parsed = command(bytes.data(), bytes.size());
-    if (parsed.fields.size() != 1)
-      return false;
-    const auto &type = field(parsed, "type");
-    return type == "Clear" || type == "Close";
+    if (parsed.fields.size() == 1) {
+      const auto &type = field(parsed, "type");
+      if (type == "Clear")
+        return interrupt::clear;
+      if (type == "Close")
+        return interrupt::close;
+    }
   } catch (...) {
-    return false;
   }
+  return interrupt::none;
 }
 
 AILO_PUBLIC ailo_status ailo_speak_ws_new(const ailo_speak_ws_config *config,

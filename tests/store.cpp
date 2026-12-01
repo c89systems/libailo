@@ -136,6 +136,156 @@ void mode(const fs::path &p, unsigned bits) {
   struct stat s{};
   CHECK(!stat(p.c_str(), &s) && (s.st_mode & 0777) == bits);
 }
+void checkpoint_limit(const fs::path &work, const char *model) {
+  const auto root = (work / "checkpoint").string();
+  const auto key = (work / "checkpoint-key/pouch.key").string();
+  auto policy = ailo_openai_default_config();
+  policy.namespace_id = "tenant";
+  policy.state_directory = root.c_str();
+  policy.encryption_key_file = key.c_str();
+  repository r(policy);
+  auto tx = r.conversation("bounded");
+  r.write(
+      tx, AILO_RECORD_OUTPUT,
+      R"({"id":"bounded","object":"conversation","created_at":1,"metadata":{}})");
+  // Place the boundary near the next append with one compacted input item.
+  // The token is opaque to archive edits, which never run inference.
+  std::string checkpoint =
+      R"({"ailo_revision":1,"ailo_deleted":false,"ailo_rebuild":false,"input":[{"type":"compaction","id":"cmp_seed","encrypted_content":"opaque"}],"output":[)";
+  for (unsigned i = 0; i < 4094; ++i) {
+    if (i)
+      checkpoint += ',';
+    checkpoint += R"({"type":"message","role":"user","content":"hello"})";
+  }
+  checkpoint += "]}";
+  r.write(tx, AILO_RECORD_CONVERSATION_STATE, checkpoint);
+  r.commit(tx);
+  auto config = ailo_client_default_config();
+  config.openai = &policy;
+  config.source.local_path = model;
+  config.lazy = 1;
+  ailo_client *raw = nullptr;
+  CHECK(ailo_client_new(&config, &raw, nullptr) == AILO_OK);
+  const std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> client(
+      raw, ailo_client_destroy);
+  const auto sink = [](void *user, const void *data, size_t size) {
+    static_cast<std::string *>(user)->append(static_cast<const char *>(data),
+                                             size);
+    return 1;
+  };
+  std::string output;
+  ailo_api_info info{};
+  const auto append = [&](const char *id) {
+    const std::string input =
+        std::string(R"({"items":[{"type":"message","id":")") + id +
+        R"(","role":"user","content":"hello"}]})";
+    output.clear();
+    CHECK(ailo_client_conversation_items_create(
+              client.get(), "bounded", input.data(), input.size(), sink,
+              &output, &info, nullptr) == AILO_OK);
+    CHECK(output.find(id) != std::string::npos);
+  };
+  const auto saved = [&] {
+    auto snapshot = r.open("bounded", AILO_RECORD_CONVERSATION);
+    const auto json = r.read(snapshot, AILO_RECORD_INPUT);
+    r.close(snapshot);
+    return json;
+  };
+  append("msg_at_limit");
+  CHECK(saved().find("cmp_seed") != std::string::npos);
+  append("msg_over_limit");
+  CHECK(saved().find(R"("ailo_rebuild":true)") != std::string::npos);
+  append("msg_after_limit");
+  const std::string edit = R"({"metadata":{"status":"retained"}})";
+  output.clear();
+  CHECK(ailo_client_conversation_update(client.get(), "bounded", edit.data(),
+                                        edit.size(), sink, &output, &info,
+                                        nullptr) == AILO_OK);
+  CHECK(output.find("retained") != std::string::npos);
+  const std::string query = "{}";
+  output.clear();
+  CHECK(ailo_client_conversation_items_list(
+            client.get(), "bounded", query.data(), query.size(), sink, &output,
+            &info, nullptr) == AILO_OK);
+  for (const char *id : {"msg_at_limit", "msg_over_limit", "msg_after_limit"})
+    CHECK(output.find(id) != std::string::npos);
+}
+void chat_pages(const fs::path &work) {
+  const auto root = (work / "chat-pages").string();
+  const auto key = (work / "chat-pages-key/pouch.key").string();
+  auto policy = ailo_openai_default_config();
+  policy.state_directory = root.c_str();
+  policy.encryption_key_file = key.c_str();
+  const auto clock = [] { return uint64_t(1); };
+  const ailo_record_filter filter{"tag", 3, "yes", 3};
+  ailo_record_query query{"tenant",
+                          AILO_RECORD_CHAT,
+                          AILO_RECORD_OUTPUT,
+                          nullptr,
+                          nullptr,
+                          "tiny",
+                          &filter,
+                          1,
+                          1,
+                          0,
+                          ailo_u64_from_ulong(20)};
+  const auto scan = [&](repository &r, ailo_status want = AILO_OK) {
+    void *page = nullptr;
+    ailo_u64 expiry{};
+    CHECK(r.api.scan(r.api.user_data, &query, &page, &expiry, nullptr) == want);
+    return page;
+  };
+  const auto body = [](const char *id) {
+    return std::string(R"({"id":")") + id + R"(","model":"tiny"})";
+  };
+  const auto read = [](repository &r, void *page) {
+    auto result = r.read(page);
+    r.close(page);
+    return result;
+  };
+  {
+    repository r(policy, clock);
+    const auto put = [&](const char *id, const char *ns = "tenant",
+                         unsigned long expires = 0) {
+      auto tx = r.reserve(id, ns, expires, AILO_RECORD_CHAT);
+      r.write(tx, AILO_RECORD_OUTPUT, body(id));
+      r.write(tx, AILO_RECORD_METADATA, R"({"tag":"yes"})");
+      r.commit(tx);
+    };
+    put("c");
+    put("a");
+    put("b");
+    put("aa", "tenant-other");
+    put("ab", "tenant", 10);
+    auto page = scan(r);
+    CHECK(r.read(page) == "[" + body("a") + "," + body("b") + "]");
+    query.after = "a";
+    CHECK(read(r, scan(r)) == "[" + body("b") + "," + body("c") + "]");
+    query.after = "ab";
+    CHECK(!scan(r, AILO_NOT_FOUND));
+    query.after = "aa";
+    CHECK(!scan(r, AILO_NOT_FOUND));
+    query.after = "c";
+    query.descending = 1;
+    CHECK(read(r, scan(r)) == "[" + body("b") + "," + body("a") + "]");
+    void *tx = nullptr, *before = nullptr;
+    ailo_u64 expiry{};
+    ailo_record_edit edit{"tenant", AILO_RECORD_CHAT, "b", 65536, query.now};
+    CHECK(r.api.edit(r.api.user_data, &edit, &tx, &before, &expiry, nullptr) ==
+          AILO_OK);
+    r.write(tx, AILO_RECORD_METADATA, R"({"tag":"no"})");
+    r.commit(tx);
+    r.close(before);
+    query.after = "b";
+    CHECK(!scan(r, AILO_NOT_FOUND));
+    CHECK(r.api.erase(r.api.user_data, "tenant", AILO_RECORD_CHAT, "a",
+                      nullptr) == AILO_OK);
+    CHECK(read(r, page) == "[" + body("a") + "," + body("b") + "]");
+  }
+  repository reopened(policy, clock);
+  query.after = nullptr;
+  CHECK(read(reopened, scan(reopened)) == "[" + body("c") + "]");
+}
 void inactivity(const fs::path &work) {
   constexpr uint64_t ttl = 90 * 24 * 60 * 60;
   std::atomic<uint64_t> time{1000};
@@ -385,6 +535,8 @@ int main(int argc, char **argv) {
     fs::remove_all(work);
     fs::create_directories(work);
     inactivity(work);
+    checkpoint_limit(work, argv[2]);
+    chat_pages(work);
     const auto state = (work / "state").string(),
                config = (work / "config").string(),
                home = (work / "home").string();

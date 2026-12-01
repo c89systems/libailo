@@ -100,6 +100,10 @@ using item_position = std::tuple<std::string, std::string, uint64_t>;
 item_position position(const record &item) {
   return {item.ns, item.parent, item.ordinal};
 }
+using chat_position = std::tuple<std::string, uint64_t, std::string>;
+chat_position chat_key(const record &chat) {
+  return {chat.ns, chat.created, chat.id};
+}
 struct store {
   std::mutex mutex;
   std::condition_variable wake;
@@ -110,6 +114,7 @@ struct store {
   std::map<std::string, std::shared_ptr<record>> records;
   // Rebuilt from durable aliases on open and published with them in memory.
   std::map<item_position, std::shared_ptr<record>> item_order;
+  std::map<chat_position, std::shared_ptr<record>> chat_order;
   std::vector<std::weak_ptr<record>> versions;
   std::set<std::string> reservations, active_objects, objects;
   size_t reserved_bytes = 0;
@@ -533,19 +538,34 @@ void store::publish(const std::vector<std::shared_ptr<record>> &changed,
     staged.erase(key);
   }
   decltype(item_order) ordered;
+  decltype(chat_order) chats;
   for (const auto &entry : staged)
     if (entry.second->protocol == item_protocol) {
       auto where = position(*entry.second);
       if (item_order.count(where) ||
           !ordered.emplace(std::move(where), entry.second).second)
         fail("Duplicate conversation item position");
+    } else if (entry.second->protocol == AILO_RECORD_CHAT) {
+      if (!chats.emplace(chat_key(*entry.second), entry.second).second)
+        fail("Duplicate Chat completion position");
     }
   std::vector<item_position> retired;
+  std::vector<chat_position> retired_chats;
+  // Edits can rewrite the response header. Retire the previous key even if
+  // its position was unchanged, while existing readers keep the old record.
+  for (const auto &entry : chats) {
+    const auto previous = records.find(entry.second->alias);
+    if (previous != records.end())
+      retired_chats.push_back(chat_key(*previous->second));
+  }
   for (const auto &key : removed) {
     const auto previous = records.find(key);
-    if (previous != records.end() &&
-        previous->second->protocol == item_protocol)
+    if (previous == records.end())
+      continue;
+    if (previous->second->protocol == item_protocol)
       retired.push_back(position(*previous->second));
+    if (previous->second->protocol == AILO_RECORD_CHAT)
+      retired_chats.push_back(chat_key(*previous->second));
   }
   for (const auto &a : aliases)
     put(a.first, encode(a.second));
@@ -561,7 +581,7 @@ void store::publish(const std::vector<std::shared_ptr<record>> &changed,
       fail("Conversation expired before publication", AILO_NOT_FOUND);
   // One durable KV publication governs all response/conversation/item aliases.
   put(marker, "{\"kind\":\"commit\"}", nullptr, request);
-  // Both maps use the same allocator. Merge moves new nodes, leaving only
+  // The staged maps use the same allocator. Merge moves new nodes, leaving
   // replacements to apply through existing entries without allocating.
   records.merge(staged);
   for (auto &entry : staged)
@@ -571,6 +591,9 @@ void store::publish(const std::vector<std::shared_ptr<record>> &changed,
   item_order.merge(ordered);
   for (const auto &where : retired)
     item_order.erase(where);
+  for (const auto &where : retired_chats)
+    chat_order.erase(where);
+  chat_order.merge(chats);
 }
 store::store(std::string path, std::string key, std::function<uint64_t()> time)
     : root(std::move(path)), key_file(std::move(key)), clock(std::move(time)) {
@@ -656,6 +679,9 @@ void store::initialize() {
       if (r->protocol == item_protocol &&
           !item_order.emplace(position(*r), r).second)
         fail("Duplicate conversation item position");
+      if (r->protocol == AILO_RECORD_CHAT &&
+          !chat_order.emplace(chat_key(*r), r).second)
+        fail("Duplicate Chat completion position");
       pin(r);
     }
   collect();
@@ -912,6 +938,50 @@ void select(reader &out, const std::vector<row> &rows, const char *after,
     fail("Stored query cursor was not found", AILO_NOT_FOUND);
   out.array = true;
 }
+void select_chats(store &s, reader &out, const ailo_record_query &q) {
+  if (q.protocol != AILO_RECORD_CHAT)
+    fail("Stored collection queries require Chat", AILO_INVALID_ARGUMENT);
+  const auto now = detail::to_native(q.now);
+  std::vector<std::pair<std::string, std::string_view>> filters;
+  filters.reserve(q.metadata_count);
+  for (size_t i = 0; i < q.metadata_count; ++i) {
+    const auto &f = q.metadata[i];
+    filters.emplace_back(std::string(f.key, f.key_size),
+                         std::string_view(f.value, f.value_size));
+  }
+  const auto matches = [&](const record &r) {
+    if ((r.expires && r.expires <= now) || (q.model && r.model != q.model))
+      return false;
+    for (const auto &filter : filters) {
+      const auto field = r.metadata.find(filter.first);
+      if (field == r.metadata.end() || field->second != filter.second)
+        return false;
+    }
+    return true;
+  };
+  const auto &order = s.chat_order;
+  const std::string ns = q.namespace_id;
+  auto first = order.lower_bound({ns, 0, ""});
+  // Appending a NUL gives the first key past this exact C-string namespace.
+  auto last = order.lower_bound({ns + '\0', 0, ""});
+  if (q.after) {
+    const auto cursor = s.find(q.namespace_id, q.protocol, q.after, now);
+    if (!matches(*cursor))
+      fail("Stored query cursor was not found", AILO_NOT_FOUND);
+    if (q.descending)
+      last = order.lower_bound(chat_key(*cursor));
+    else
+      first = order.upper_bound(chat_key(*cursor));
+  }
+  while (first != last && (!q.limit || out.selected.size() <= q.limit)) {
+    const auto &r = (q.descending ? --last : first++)->second;
+    if (matches(*r)) {
+      out.selected.push_back(r->parts.at(AILO_RECORD_OUTPUT));
+      out.pins.push_back(r);
+    }
+  }
+  out.array = true;
+}
 } // namespace
 } // namespace storage
 using namespace storage;
@@ -1132,43 +1202,18 @@ std::shared_ptr<void> default_repository(const ailo_openai_config &config,
       auto s = static_cast<provider *>(u)->get();
       std::lock_guard<std::mutex> lock(s->mutex);
       auto r = std::make_unique<reader>();
-      std::vector<row> rows;
       *expiry = {};
       if (q->id) {
         r->snapshot = s->find(q->namespace_id, q->protocol, q->id,
                               detail::to_native(q->now));
         *expiry = detail::from_unsigned(r->snapshot->expires);
         auto page = r->snapshot->pages.find(q->section);
-        if (page != r->snapshot->pages.end())
-          rows = page->second;
+        const std::vector<row> empty;
+        select(*r, page == r->snapshot->pages.end() ? empty : page->second,
+               q->after, q->limit, q->descending);
       } else {
-        std::vector<std::shared_ptr<record>> sorted;
-        for (const auto &p : s->records) {
-          const auto &v = *p.second;
-          if (v.ns != q->namespace_id || v.protocol != q->protocol ||
-              (v.expires && v.expires <= detail::to_native(q->now)) ||
-              (q->model && v.model != q->model))
-            continue;
-          bool matches = true;
-          for (size_t n = 0; n < q->metadata_count; ++n) {
-            const auto &f = q->metadata[n];
-            auto field = v.metadata.find(std::string(f.key, f.key_size));
-            matches &= field != v.metadata.end() &&
-                       field->second == std::string(f.value, f.value_size);
-          }
-          if (matches)
-            sorted.push_back(p.second);
-        }
-        std::sort(sorted.begin(), sorted.end(),
-                  [](const auto &a, const auto &b) {
-                    return std::make_pair(a->created, a->id) <
-                           std::make_pair(b->created, b->id);
-                  });
-        for (const auto &p : sorted)
-          rows.push_back({p->id, p->parts.at(AILO_RECORD_OUTPUT), {}});
-        r->pins = std::move(sorted);
+        select_chats(*s, *r, *q);
       }
-      select(*r, rows, q->after, q->limit, q->descending);
       *out = r.release();
     });
   };

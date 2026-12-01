@@ -4,6 +4,7 @@
 #include "ailo/routes.h"
 #include "ailo_serving_internal.hpp"
 
+#include <atomic>
 #include <knurl/knurl.h>
 #include <memory>
 #include <mutex>
@@ -58,7 +59,8 @@ struct runtime {
   std::timed_mutex tts_mutex;
   std::unique_ptr<ailo_tts_model, decltype(&ailo_tts_model_close)> voice{
       nullptr, ailo_tts_model_close};
-  ailo_status open_voice(knurl_task *, ailo_error *);
+  ailo_status open_voice(knurl_task *, ailo_error *,
+                         const std::atomic<bool> *closing = nullptr);
   std::unique_ptr<ailo_vision_rfdetr, decltype(&ailo_vision_rfdetr_destroy)>
       rfdetr{nullptr, ailo_vision_rfdetr_destroy};
   std::unique_ptr<ailo_vision_yolo26, decltype(&ailo_vision_yolo26_destroy)>

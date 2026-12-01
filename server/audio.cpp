@@ -25,7 +25,8 @@ struct message {
 };
 
 struct connection {
-  connection(runtime &app, bool speak) : app(app), speak(speak) {}
+  connection(runtime &app, bool speak)
+      : app(app), speak(speak), loading_voice(speak) {}
   runtime &app;
   const bool speak;
 
@@ -40,6 +41,8 @@ struct connection {
   std::deque<message> input;
   bool paused = false;
   bool disconnected = false;
+  bool loading_voice;
+  std::atomic<bool> close_during_setup{false};
   size_t writable = 0;
   size_t generation = 0;
   ailo_audio_ws *engine = nullptr; // Lifetime protected during interrupt.
@@ -160,9 +163,6 @@ struct connection {
     const ailo_audio_ws_transport transport{this, send, finish};
     if (!speak)
       return open_listener(transport, session, error);
-    const auto status = app.open_voice(task, error);
-    if (status != AILO_OK)
-      return status;
     ailo_speak_ws_config config{};
     config.model = app.voice.get();
     ailo_routes routes{};
@@ -174,7 +174,18 @@ struct connection {
   knurl_status run() {
     ailo_error error{};
     ailo_audio_ws *session = nullptr;
-    auto status = open(&session, &error);
+    auto status = AILO_OK;
+    if (speak) {
+      status = app.open_voice(task, &error, &close_during_setup);
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        loading_voice = false;
+        if (close_during_setup.load())
+          return KNURL_OK;
+      }
+    }
+    if (status == AILO_OK)
+      status = open(&session, &error);
     if (status != AILO_OK) {
       if (status != AILO_CANCELLED)
         std::fprintf(stderr, "ailo: %s setup failed: %s\n",
@@ -306,11 +317,23 @@ knurl_status frame(knurl_websocket *wire, knurl_websocket_opcode opcode,
     message received{state.fragment_kind, state.fragment, false};
     if (bytes.length)
       received.bytes.append(data, bytes.length);
-    received.interrupt = state.speak && received.kind == AILO_AUDIO_WS_TEXT &&
-                         audio_ws::interrupts(received.bytes);
+    const auto interrupt = state.speak && received.kind == AILO_AUDIO_WS_TEXT
+                               ? audio_ws::parse_interrupt(received.bytes)
+                               : audio_ws::interrupt::none;
+    received.interrupt = interrupt != audio_ws::interrupt::none;
     bool overloaded = false;
     {
-      std::lock_guard<std::mutex> lock(state.mutex);
+      std::unique_lock<std::mutex> lock(state.mutex);
+      if (state.close_during_setup.load())
+        return KNURL_OK;
+      if (state.loading_voice && interrupt == audio_ws::interrupt::close) {
+        // Close on the owner loop even if setup is between progress calls.
+        // Cancel only this connection's acquisition.
+        state.close_during_setup.store(true);
+        state.fragment.clear();
+        lock.unlock();
+        return knurl_websocket_close(wire, 1000, {nullptr, 0}, error);
+      }
       if (received.interrupt) {
         // Clear invalidates queued speech and wakes a send waiting on output
         // capacity. Preserve accepted Clear acknowledgments in wire order.

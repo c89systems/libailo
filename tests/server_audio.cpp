@@ -431,6 +431,11 @@ int main(int argc, char **argv) {
       websocket wire(argv[2], argv[3], token);
       if (mode == "speak") {
         speak(wire);
+      } else if (mode == "speak-close-cold") {
+        wire.text(R"({"type":"Close"})");
+        const auto incoming = wire.receive();
+        CHECK(incoming.flags & CURLWS_CLOSE);
+        wire.close(incoming, 1000);
       } else if (mode == "overload") {
         CHECK(has(wire.receive(), R"("type":"Metadata")"));
         std::string text = R"({"type":"Speak","text":")";

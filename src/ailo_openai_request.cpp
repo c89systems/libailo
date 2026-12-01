@@ -474,8 +474,8 @@ class decoder {
         expect(k, kind::array);
       return;
     }
-    const size_t i = index(p[1], selected_items ? 4097 : 4096);
-    if (i == 4096)
+    const size_t i = index(p[1], openai_item_limit + (selected_items ? 1 : 0));
+    if (i == openai_item_limit)
       throw failure(AILO_OUT_OF_RANGE, "Retained input exceeds 4096 items");
     if (p.size() == 2) {
       expect(k, kind::object);
@@ -1124,7 +1124,7 @@ class decoder {
     root(p, k, v);
   }
   void append(const ailo_item &value) {
-    if (out.input.items.size() == 4096)
+    if (out.input.items.size() == openai_item_limit)
       invalid("Expanded API input exceeds 4096 items");
     out.input.items.push_back(std::make_shared<owned_item>(
         value, out.input.bytes, 64 * 1024 * 1024, out.input.parts));

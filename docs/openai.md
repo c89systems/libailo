@@ -373,9 +373,10 @@ Deleting a [conversation](https://developers.openai.com/api/reference/resources/
 does not delete its item rows. The root becomes unavailable to retrieval,
 updates and new responses. A minimal tombstone clears root metadata/context and
 preserves the parent identity needed to retrieve or explicitly delete surviving
-items. Empty appends preserve the inference checkpoint. Ordinary items extend a
-compacted checkpoint. Deleting an item invalidates the checkpoint, so the next
-response reconstructs context from the remaining canonical item rows. Original
+items. Empty appends preserve a valid inference checkpoint. Ordinary items
+extend a compacted checkpoint up to its item limit. An append beyond that limit
+or an item deletion invalidates the checkpoint, so the next response
+reconstructs context from the remaining canonical item rows. Original
 history survives automatic compaction. Generated compaction control items are omitted
 from reconstruction so deleted history cannot reappear through an old checkpoint.
 An imported opaque window still obeys its authentication/binding constraints.

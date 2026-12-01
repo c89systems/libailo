@@ -25,7 +25,7 @@ byte_sink collect(std::string &out, size_t limit) {
   };
 }
 void add(transcript &out, const ailo_item &item) {
-  if (out.items.size() == 4096)
+  if (out.items.size() == openai_item_limit)
     throw failure(AILO_OUT_OF_RANGE, "Conversation context exceeds 4096 items");
   out.items.push_back(std::make_shared<owned_item>(
       item, out.bytes, 64 * 1024 * 1024, out.parts));
@@ -226,10 +226,10 @@ api_attach_conversation(state &self, openai_request &request) {
     add(merged, request.items[i]);
   if (s->rebuild) {
     const size_t reserved = merged.items.size() + s->incoming.items.size();
-    if (reserved > 4096)
+    if (reserved > openai_item_limit)
       throw failure(AILO_OUT_OF_RANGE,
                     "Conversation context exceeds 4096 items");
-    const size_t available = 4096 - reserved;
+    const size_t available = openai_item_limit - reserved;
     std::string bytes = "{\"input\":";
     ailo_conversation_query query{self.openai->policy.namespace_id.c_str(),
                                   s->id.c_str(),
@@ -323,6 +323,7 @@ void manage(state &self, ailo_conversation_action action, const char *id,
   }
   const bool appending = action == AILO_CONVERSATION_APPEND;
   std::unique_ptr<openai_request> saved_input;
+  std::unique_ptr<openai_request> saved_output;
   if (action == AILO_CONVERSATION_UPDATE ||
       (appending &&
        (request.items.empty() || (!s->rebuild && !compacted(request.items))))) {
@@ -335,6 +336,19 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     if (appending && !request.items.empty() && !compacted(saved_input->items))
       saved_input.reset();
   }
+  if (saved_input) {
+    saved_output = std::make_unique<openai_request>(
+        openai_protocol::responses, s->state_json.data(), s->state_json.size(),
+        self.id, "output");
+    // Archive mutations can outgrow the compacted inference checkpoint.
+    // Invalidate it before writing a prefix that replay cannot load.
+    const size_t extra = appending ? request.items.size() : 0;
+    if (saved_input->items.size() + saved_output->items.size() + extra >
+        openai_item_limit) {
+      saved_input.reset();
+      s->rebuild = true;
+    }
+  }
   if ((appending && !saved_input) || action == AILO_CONVERSATION_DELETE_ITEM)
     s->rebuild = true;
   record_transaction tx(owner, change(owner, *s, action, item_id));
@@ -344,8 +358,6 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     object.finish();
   }
   if (saved_input) {
-    openai_request output(openai_protocol::responses, s->state_json.data(),
-                          s->state_json.size(), self.id, "output");
     wire_json saved(tx.section(AILO_RECORD_CONVERSATION_STATE),
                     owner.record_limit);
     saved.object();
@@ -361,7 +373,7 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     saved.end_array();
     saved.key("output");
     saved.array();
-    for (const auto &i : output.items)
+    for (const auto &i : saved_output->items)
       api_canonical_item(saved, i);
     if (appending)
       for (const auto &i : request.items)

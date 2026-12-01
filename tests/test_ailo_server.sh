@@ -310,12 +310,14 @@ if [[ -n "$audio_fixture" ]] && command -v flock >/dev/null; then
   # Keep the cache lock held while testing normal closes, resets, and Speak.
   "$audio_fixture" close-cold "https://localhost:$port" "$work/ca.pem" <<<"$other_alice"
   "$audio_fixture" reset-cold "https://localhost:$port" "$work/ca.pem" <<<"$other_alice"
+  "$audio_fixture" speak-close-cold "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$other_alice"
   printf 'header = "Authorization: Bearer %s"\n' "$other_alice" >"$work/cold.curl"
   curl "${curl_options[@]}" --config "$work/cold.curl" --max-time 10 \
     --json '{"model":"kokoro","voice":"alloy","input":"Hello."}' \
     "https://localhost:$port/v1/audio/speech" >"$work/cold-owner" 2>&1 &
   cold_owner=$!
   sleep 0.1
+  "$audio_fixture" speak-close-cold "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$other_alice"
   "$audio_fixture" drop-cold "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$other_alice"
   kill -0 "$cold_owner"
   kill -TERM "$cold_owner"

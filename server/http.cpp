@@ -443,13 +443,21 @@ knurl_status headers(knurl_request *request, knurl_request_plan *plan,
 }
 } // namespace
 
-ailo_status runtime::open_voice(knurl_task *task, ailo_error *error) {
+ailo_status runtime::open_voice(knurl_task *task, ailo_error *error,
+                                const std::atomic<bool> *closing) {
+  struct acquisition {
+    knurl_task *task;
+    const std::atomic<bool> *closing;
+    bool cancelled() const {
+      return knurl_task_cancelled(task) || (closing && closing->load());
+    }
+  } setup{task, closing};
   std::unique_lock<std::timed_mutex> lock(tts_mutex, std::defer_lock);
   // An admitted HTTP or Speak task can leave while another loads the voice.
-  while (!knurl_task_cancelled(task) &&
+  while (!setup.cancelled() &&
          !lock.try_lock_for(std::chrono::milliseconds(50))) {
   }
-  if (knurl_task_cancelled(task))
+  if (setup.cancelled())
     return ailo_error_set(error, AILO_CANCELLED, "Speech setup cancelled");
   if (voice)
     return AILO_OK;
@@ -458,15 +466,15 @@ ailo_status runtime::open_voice(knurl_task *task, ailo_error *error) {
   config.source.offline = options.offline;
   config.source.progress = [](void *user, unsigned, unsigned, ailo_u64,
                               ailo_u64) {
-    return knurl_task_cancelled(static_cast<knurl_task *>(user)) ? 0 : 1;
+    return static_cast<acquisition *>(user)->cancelled() ? 0 : 1;
   };
-  config.source.user_data = task;
+  config.source.user_data = &setup;
   config.speaker = options.speaker;
   ailo_tts_model *raw = nullptr;
   const auto status = ailo_tts_model_open(&config, &raw, error);
   if (status == AILO_OK)
     voice.reset(raw);
-  if (knurl_task_cancelled(task))
+  if (setup.cancelled())
     return ailo_error_set(error, AILO_CANCELLED, "Speech setup cancelled");
   return status;
 }
