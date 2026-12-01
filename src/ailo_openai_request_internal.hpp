@@ -28,6 +28,10 @@ struct openai_function {
 // Owned, bounded INPUT only. Wire output and record admission are separate.
 // Construct once, then keep alive and unchanged throughout generation.
 struct openai_request {
+  struct chat_message_range {
+    size_t end;
+    std::string name;
+  };
   const openai_protocol protocol;
   ailo_request generation = ailo_request_default();
   bool streaming = false, include_usage = false, include_obfuscation = true;
@@ -49,6 +53,7 @@ struct openai_request {
   std::vector<std::string> wire_items;
   std::vector<std::string> wire_status;
   std::vector<bool> wire_simple;
+  std::vector<chat_message_range> chat_messages;
   size_t compact_threshold = 0;
   size_t max_builtin_tool_calls = 0;
   std::string model, previous_response_id, conversation_id, instructions;

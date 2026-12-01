@@ -198,7 +198,7 @@ class decoder {
     return value.type == "function_call" && value.status == "incomplete";
   }
   bool omit_unfinished_call(const item &value) const {
-    return !selected_items &&
+    return !out.capture_wire && !selected_items &&
            (out.protocol == openai_protocol::responses ||
             out.protocol == openai_protocol::compact) &&
            unfinished_call(value);
@@ -272,13 +272,10 @@ class decoder {
           self.item_capture->end_array();
         if (p->segment_count == 2) {
           const auto &item = self.input.back();
-          auto captured = self.item_capture->finish();
-          if (!self.omit_unfinished_call(item)) {
-            self.out.wire_items.push_back(std::move(captured));
-            self.out.wire_status.push_back(item.status);
-            self.out.wire_simple.push_back(item.content_string &&
-                                           item.type != "function_call_output");
-          }
+          self.out.wire_items.push_back(self.item_capture->finish());
+          self.out.wire_status.push_back(item.status);
+          self.out.wire_simple.push_back(item.content_string &&
+                                         item.type != "function_call_output");
           self.item_capture.reset();
         }
       }
@@ -1317,6 +1314,9 @@ class decoder {
           call.arguments = c.arguments.c_str();
           append(call);
         }
+        if (chat)
+          out.chat_messages.push_back(
+              {out.input.items.size(), std::move(m.name)});
       } else if (!chat && m.type == "function_call") {
         if (m.has_content || m.has_encrypted || !m.role.empty() ||
             !m.has_arguments || m.call_id.empty() ||

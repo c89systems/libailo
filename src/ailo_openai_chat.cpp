@@ -264,15 +264,19 @@ class chat_writer {
   void input_json(byte_sink target, bool page = false) {
     wire_json out(std::move(target), self.openai->record_limit);
     out.array();
-    size_t index = 0;
-    for (const auto &item : request.items) {
+    size_t first = 0, index = 0;
+    while (first < request.items.size()) {
+      const auto &item = request.items[first];
+      const auto *message = page ? &request.chat_messages.at(index) : nullptr;
+      const size_t end = message ? message->end : first + 1;
+      const bool call_only = item.kind == AILO_ITEM_FUNCTION_CALL;
       out.object();
       if (page) {
         out.key("id");
         out.string(std::string(info.id) + "-" + std::to_string(index++));
         out.key("name");
-        if (item.name && item.kind != AILO_ITEM_FUNCTION_CALL)
-          out.string(item.name);
+        if (!message->name.empty())
+          out.string(message->name);
         else
           out.null();
         out.key("content_parts");
@@ -299,34 +303,39 @@ class chat_writer {
           out.null();
       }
       out.key("role");
-      if (item.kind == AILO_ITEM_FUNCTION_CALL) {
-        out.string("assistant");
+      out.string(item.kind == AILO_ITEM_FUNCTION_RESULT          ? "tool"
+                 : call_only || item.role == AILO_ROLE_ASSISTANT ? "assistant"
+                 : item.role == AILO_ROLE_SYSTEM                 ? "system"
+                 : item.role == AILO_ROLE_DEVELOPER              ? "developer"
+                                                                 : "user");
+      const size_t first_call = call_only ? first : first + 1;
+      if (first_call != end) {
         out.key("tool_calls");
         out.array();
-        out.object();
-        out.key("id");
-        out.string(item.call_id);
-        out.key("type");
-        out.string("function");
-        out.key("function");
-        out.object();
-        out.key("name");
-        out.string(item.name);
-        out.key("arguments");
-        out.string(item.arguments);
-        out.end_object();
-        out.end_object();
+        for (size_t i = first_call; i < end; ++i) {
+          const auto &call = request.items[i];
+          out.object();
+          out.key("id");
+          out.string(call.call_id);
+          out.key("type");
+          out.string("function");
+          out.key("function");
+          out.object();
+          out.key("name");
+          out.string(call.name);
+          out.key("arguments");
+          out.string(call.arguments);
+          out.end_object();
+          out.end_object();
+        }
         out.end_array();
+      }
+      if (call_only) {
         if (page) {
           out.key("content");
           out.null();
         }
       } else {
-        out.string(item.kind == AILO_ITEM_FUNCTION_RESULT ? "tool"
-                   : item.role == AILO_ROLE_SYSTEM        ? "system"
-                   : item.role == AILO_ROLE_DEVELOPER     ? "developer"
-                   : item.role == AILO_ROLE_ASSISTANT     ? "assistant"
-                                                          : "user");
         if (item.kind == AILO_ITEM_FUNCTION_RESULT) {
           out.key("tool_call_id");
           out.string(item.call_id);
@@ -363,6 +372,7 @@ class chat_writer {
           out.end_array();
       }
       out.end_object();
+      first = end;
     }
     out.end_array();
     out.finish();

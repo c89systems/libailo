@@ -31,6 +31,15 @@ http 200 GET "/chat/completions/$chat/messages?limit=1"
 check '.data|length==1'
 http 200 DELETE "/chat/completions/$chat"
 http 404 GET "/chat/completions/$chat"
+http 200 POST /chat/completions '{"model":"ailo-fixture","store":true,"messages":[{"role":"user","content":"Check both."},{"role":"assistant","content":"Checking.","tool_calls":[{"id":"call_a","type":"function","function":{"name":"lookup","arguments":"{}"}},{"id":"call_b","type":"function","function":{"name":"lookup","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call_a","content":"First"},{"role":"tool","tool_call_id":"call_b","content":"Second"},{"role":"user","content":"Continue"}]}'
+grouped_chat=$(jq -r .id "$body_file")
+http 200 GET "/chat/completions/$grouped_chat/messages?limit=1&order=asc"
+first_chat_message=$(jq -r '.data[0].id' "$body_file")
+http 200 GET "/chat/completions/$grouped_chat/messages?limit=1&order=asc&after=$first_chat_message"
+check '.has_more and (.data|length)==1 and .data[0].role=="assistant" and .data[0].content=="Checking." and (.data[0].tool_calls|map(.id))==["call_a","call_b"]'
+grouped_message=$(jq -r '.data[0].id' "$body_file")
+http 200 GET "/chat/completions/$grouped_chat/messages?limit=1&order=asc&after=$grouped_message"
+check '.data[0].role=="tool" and .data[0].tool_call_id=="call_a"'
 http 200 POST /conversations '{}'
 conversation=$(jq -r .id "$body_file")
 http 200 POST /responses "$(jq -nc --arg id "$conversation" '{conversation:$id,input:"AILO_REMEMBER:amber",stream:true}')"
@@ -100,7 +109,7 @@ http 200 POST /responses "$(jq -nc --arg id "$bounded" '{previous_response_id:$i
 check '.status=="completed"'
 # Stored canonical messages have more JSON members than their input shorthand.
 items=$(jq -nc '[{id:"user",role:"user",content:"hello"}]+[range(4094)|{id:("msg_"+tostring),role:"assistant",content:"x"}]')
-http 200 POST /responses "$(jq -c '{input:.,store:true}' <<<"$items")"
+http_timeout=45 http 200 POST /responses "$(jq -c '{input:.,store:true}' <<<"$items")"
 item_boundary=$(jq -r .id "$body_file")
 http 200 POST /responses "$(jq -nc --arg id "$item_boundary" '{previous_response_id:$id,store:false}')"
 check '.status=="completed"'
@@ -117,6 +126,18 @@ check '.status=="completed"'
 http 200 DELETE "/conversations/$interrupted/items/msg_before"
 http 200 POST /responses "$(jq -nc --arg id "$interrupted" '{conversation:$id,input:"Resume after rebuilding",store:false}')"
 check '.status=="completed"'
+http 200 POST /responses "$(jq -nc --arg id "$interrupted" --argjson call "$unfinished" '{conversation:$id,store:true,input:[{id:"msg_first",role:"user",content:"First"},($call|.id="fc_submitted"|.call_id="call_submitted"),{id:"msg_last",role:"user",content:"Last"}]}')"
+submitted=$(jq -r .id "$body_file")
+http 200 GET "/responses/$submitted/input_items?limit=20&order=asc"
+check '(.data[-3:]|map(.id))==["msg_first","fc_submitted","msg_last"] and .data[-2].status=="incomplete" and .data[-2].arguments=="{"'
+http 200 GET "/conversations/$interrupted/items/fc_submitted"
+check '.status=="incomplete" and .arguments=="{"'
+http 200 POST /responses "$(jq -nc --arg id "$submitted" '{previous_response_id:$id,input:"Keep going",store:false}')"
+check '.status=="completed"'
+http 200 POST /responses "$(jq -nc --argjson call "$unfinished" '{input:[$call,{role:"user",content:"Continue"}],store:true}')"
+submitted_without_parent=$(jq -r .id "$body_file")
+http 200 GET "/responses/$submitted_without_parent/input_items?limit=1&order=asc"
+check '.has_more and .data[0].id=="fc_before" and .data[0].status=="incomplete"'
 [[ -s "$work/pouch-config/pouch.key" ]]
 [[ $(stat -c %a "$work/pouch-config/pouch.key") == 600 ]]
 printf 'Production encrypted Pouch HTTP continuation, conversation archive and deletion: passed\n'

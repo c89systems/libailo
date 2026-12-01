@@ -336,11 +336,14 @@ void api_input_wire(wire_json &out, const openai_request &request,
              [&](byte_sink sink) { sink(wire.data(), wire.size()); });
 }
 void api_response_input_page(state &self, openai_request &request,
-                             record_transaction &tx) {
+                             record_transaction &tx,
+                             const conversation_snapshot *conversation) {
   openai_request original(openai_protocol::responses, request.raw_json,
                           request.raw_size, self.id, nullptr, true);
-  const size_t count = original.items.size() - original.instruction_items;
-  if (count > request.items.size())
+  size_t count = 0;
+  for (size_t i = original.instruction_items; i < original.items.size(); ++i)
+    count += api_input_replayable(original, i);
+  if (count > request.items.size() - request.instruction_items)
     throw failure(AILO_INTERNAL_ERROR,
                   "Response input index has inconsistent history");
   const size_t first = request.items.size() - count;
@@ -348,8 +351,7 @@ void api_response_input_page(state &self, openai_request &request,
   wire_json out(tx.section(AILO_RECORD_RESPONSE_INPUT_ITEMS),
                 self.openai->record_limit);
   out.array();
-  for (size_t n = request.instruction_items; n < request.items.size(); ++n) {
-    auto item = request.items[n];
+  const auto emit = [&](ailo_item item, size_t raw) {
     ailo_api_info identity{};
     const bool missing = !item.id;
     if (missing) {
@@ -362,8 +364,7 @@ void api_response_input_page(state &self, openai_request &request,
     }
     if (!ids.insert(item.id).second)
       throw failure(AILO_INVALID_ARGUMENT, "Duplicate response input ID");
-    const size_t raw = n - first;
-    const bool captured = n >= first && raw < original.wire_items.size();
+    const bool captured = raw < original.wire_items.size();
     const auto *status = captured && !original.wire_status[raw].empty()
                              ? original.wire_status[raw].c_str()
                              : nullptr;
@@ -372,6 +373,18 @@ void api_response_input_page(state &self, openai_request &request,
                      status != nullptr);
     } else
       api_canonical_item(out, item, status ? status : "completed");
+  };
+  for (size_t n = request.instruction_items; n < first; ++n)
+    emit(request.items[n], SIZE_MAX);
+  size_t native = first;
+  for (size_t i = original.instruction_items; i < original.items.size(); ++i) {
+    const size_t raw = i - original.instruction_items;
+    if (api_input_replayable(original, i))
+      emit(request.items[native++], raw);
+    else
+      emit(conversation ? conversation->incoming.items.at(raw)->view()
+                        : original.items[i],
+           raw);
   }
   if (request.compaction_trigger) {
     ailo_api_info identity{};

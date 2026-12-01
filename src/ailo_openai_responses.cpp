@@ -957,7 +957,7 @@ public:
   }
   void input_page() {
     if (store)
-      api_response_input_page(self, request, *record);
+      api_response_input_page(self, request, *record, conversation);
   }
   void seal_reasoning(response_item &i) {
     const auto encrypted = api_seal_reasoning(self, i.id, i.text);

@@ -30,10 +30,14 @@ void add(transcript &out, const ailo_item &item) {
   out.items.push_back(std::make_shared<owned_item>(
       item, out.bytes, openai_replay_limit, out.parts));
 }
-void incoming(openai_request &request, conversation_snapshot &snapshot) {
+void incoming(const openai_request &request, conversation_snapshot &snapshot,
+              const std::vector<ailo_item> *resolved = nullptr) {
   std::set<std::string> ids;
+  size_t native = request.instruction_items;
   for (size_t i = request.instruction_items; i < request.items.size(); ++i) {
-    auto item = request.items[i];
+    const bool replayable = api_input_replayable(request, i);
+    auto item =
+        resolved && replayable ? resolved->at(native++) : request.items[i];
     ailo_api_info identity{};
     const bool missing = !item.id;
     if (missing) {
@@ -70,10 +74,7 @@ void incoming(openai_request &request, conversation_snapshot &snapshot) {
                          status ? status : "completed");
       out.finish();
     }
-    const bool unfinished_call = item.kind == AILO_ITEM_FUNCTION_CALL &&
-                                 captured &&
-                                 request.wire_status[row] == "incomplete";
-    snapshot.wire_items.push_back({std::move(wire), !unfinished_call});
+    snapshot.wire_items.push_back({std::move(wire), replayable});
   }
   for (const auto &item : snapshot.incoming.items)
     snapshot.input_ids.push_back(item->id.c_str());
@@ -241,12 +242,9 @@ api_attach_conversation(state &self, openai_request &request) {
   auto s = api_load_conversation(*self.openai, request.conversation_id.c_str());
   openai_request posted(openai_protocol::responses, request.raw_json,
                         request.raw_size, self.id, nullptr, true);
-  // Keep the original wire view, but never resolve the same reference twice.
-  posted.input = request.input;
-  posted.items = posted.input.views();
-  posted.generation.items = posted.items.data();
-  posted.generation.item_count = posted.items.size();
-  incoming(posted, *s);
+  // Match executable items to the resolved input. The original decode still
+  // carries wire-only rows such as interrupted function calls.
+  incoming(posted, *s, &request.items);
   openai_request prior(openai_protocol::responses, s->state_json.data(),
                        s->state_json.size(), self.id, "input");
   openai_request output(openai_protocol::responses, s->state_json.data(),
@@ -260,7 +258,8 @@ api_attach_conversation(state &self, openai_request &request) {
   for (size_t i = 0; i < request.instruction_items; ++i)
     add(merged, request.items[i]);
   if (s->rebuild) {
-    const size_t reserved = merged.items.size() + s->incoming.items.size();
+    const size_t reserved =
+        merged.items.size() + request.items.size() - request.instruction_items;
     if (reserved > openai_item_limit)
       throw failure(AILO_OUT_OF_RANGE,
                     "Conversation context exceeds 4096 items");
@@ -297,8 +296,9 @@ api_attach_conversation(state &self, openai_request &request) {
     for (const auto &i : output.items)
       add(merged, i);
   }
-  for (const auto &i : s->incoming.items)
-    add(merged, i->view());
+  for (size_t i = 0; i < s->incoming.items.size(); ++i)
+    if (s->wire_items[i].replayable)
+      add(merged, s->incoming.items[i]->view());
   bind(request, std::move(merged));
   return s;
 }

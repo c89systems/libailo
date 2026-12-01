@@ -87,7 +87,14 @@ void api_conversation_items(wire_json &, const conversation_snapshot &,
                             const std::vector<ailo_item> &canonical);
 void api_project_items(const openai_request &, const char *, byte_sink, size_t,
                        const std::function<void(byte_sink)> &);
-void api_response_input_page(state &, openai_request &, record_transaction &);
+inline bool api_input_replayable(const openai_request &request, size_t index) {
+  const size_t raw = index - request.instruction_items;
+  return request.items[index].kind != AILO_ITEM_FUNCTION_CALL ||
+         raw >= request.wire_status.size() ||
+         request.wire_status[raw] != "incomplete";
+}
+void api_response_input_page(state &, openai_request &, record_transaction &,
+                             const conversation_snapshot *);
 void api_input_wire(wire_json &, const openai_request &, const ailo_item &,
                     const std::string &, bool has_status);
 } // namespace client
