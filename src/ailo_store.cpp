@@ -497,8 +497,8 @@ void store::publish(const std::vector<std::shared_ptr<record>> &changed,
                     const std::vector<std::string> &removed,
                     uint64_t previous_expiry, const state *request) {
   const auto marker = unique("c-");
-  // Prepare every potentially allocating in-memory update before publication.
-  auto next = records;
+  // Stage nodes only for changed aliases before publishing the durable marker.
+  decltype(records) staged;
   std::vector<std::pair<std::string, value>> aliases;
   for (const auto &r : changed) {
     r->descriptor = unique("d-");
@@ -512,7 +512,7 @@ void store::publish(const std::vector<std::shared_ptr<record>> &changed,
     a.fields["previous"] =
         value(records.count(r->alias) ? records.at(r->alias)->descriptor : "");
     aliases.emplace_back(r->alias, std::move(a));
-    next[r->alias] = r;
+    staged[r->alias] = r;
     pin(r);
   }
   for (const auto &key : removed) {
@@ -523,7 +523,7 @@ void store::publish(const std::vector<std::shared_ptr<record>> &changed,
     a.fields["previous"] =
         value(records.count(key) ? records.at(key)->descriptor : "");
     aliases.emplace_back(key, std::move(a));
-    next.erase(key);
+    staged.erase(key);
   }
   for (const auto &a : aliases)
     put(a.first, encode(a.second));
@@ -539,7 +539,13 @@ void store::publish(const std::vector<std::shared_ptr<record>> &changed,
       fail("Conversation expired before publication", AILO_NOT_FOUND);
   // One durable KV publication governs all response/conversation/item aliases.
   put(marker, "{\"kind\":\"commit\"}", nullptr, request);
-  records.swap(next);
+  // Both maps use the same allocator. Merge moves new nodes, leaving only
+  // replacements to apply through existing entries without allocating.
+  records.merge(staged);
+  for (auto &entry : staged)
+    records.find(entry.first)->second = std::move(entry.second);
+  for (const auto &key : removed)
+    records.erase(key);
 }
 store::store(std::string path, std::string key, std::function<uint64_t()> time)
     : root(std::move(path)), key_file(std::move(key)), clock(std::move(time)) {
@@ -857,12 +863,9 @@ std::unique_ptr<transaction> begin(std::shared_ptr<store> s, size_t size) {
   return tx;
 }
 void select(reader &out, const std::vector<row> &rows, const char *after,
-            size_t limit, bool descending, bool canonical = false,
-            const char *item = nullptr) {
+            size_t limit, bool descending, bool canonical = false) {
   bool ready = !after;
   auto add = [&](const row &r) {
-    if (item && r.id != item)
-      return;
     const auto &b = canonical ? r.canonical : r.wire;
     if (canonical && !b.size)
       return;
@@ -880,8 +883,8 @@ void select(reader &out, const std::vector<row> &rows, const char *after,
   else
     for (const auto &r : rows)
       add(r);
-  if (!ready || (item && out.selected.empty()))
-    fail("Stored query cursor or item was not found", AILO_NOT_FOUND);
+  if (!ready)
+    fail("Stored query cursor was not found", AILO_NOT_FOUND);
   out.array = true;
 }
 } // namespace
@@ -1054,6 +1057,19 @@ std::shared_ptr<void> default_repository(const ailo_openai_config &config,
       auto r = std::make_unique<reader>();
       r->snapshot =
           s->find(q->namespace_id, AILO_RECORD_CONVERSATION, q->id, s->now());
+      if (q->item_id) {
+        auto item = s->find(q->namespace_id, item_protocol, q->item_id, 0);
+        const auto section =
+            q->canonical ? AILO_RECORD_INPUT : AILO_RECORD_OUTPUT;
+        const auto part = item->parts.find(section);
+        if (item->parent != q->id || q->after || part == item->parts.end())
+          fail("Conversation item was not found", AILO_NOT_FOUND);
+        r->array = true;
+        r->selected.push_back(part->second);
+        r->pins.push_back(std::move(item));
+        *out = r.release();
+        return;
+      }
       std::vector<std::shared_ptr<record>> items;
       for (const auto &p : s->records)
         if (p.second->protocol == item_protocol &&
@@ -1068,8 +1084,7 @@ std::shared_ptr<void> default_repository(const ailo_openai_config &config,
                         item->parts.count(AILO_RECORD_INPUT)
                             ? item->parts.at(AILO_RECORD_INPUT)
                             : blob{}});
-      select(*r, rows, q->after, q->limit, q->descending, q->canonical,
-             q->item_id);
+      select(*r, rows, q->after, q->limit, q->descending, q->canonical);
       r->pins = std::move(items);
       *out = r.release();
     });

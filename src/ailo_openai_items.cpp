@@ -284,10 +284,12 @@ void api_conversation_query_output(state &self, const char *id,
                                 item ? 1 : options.page_limit,
                                 options.descending,
                                 0};
-  api_project_items(options, item, api_sink(self, sink, user, info),
-                    self.openai->record_limit, [&](byte_sink output) {
-                      query_conversation(*self.openai, query,
-                                         std::move(output));
+  const auto read_limit =
+      api_page_bytes(self.openai->record_limit, item ? 1 : query.limit + 1);
+  api_project_items(options, item, api_sink(self, sink, user, info), read_limit,
+                    [&](byte_sink output) {
+                      query_conversation(*self.openai, query, std::move(output),
+                                         read_limit);
                     });
   info.stored = 1;
 }

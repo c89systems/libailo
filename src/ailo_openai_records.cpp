@@ -1,7 +1,6 @@
 #include "ailo_json_stream_internal.hpp"
 #include "ailo_openai_internal.hpp"
 #include <cstring>
-#include <limits>
 #include <set>
 #define AILO_PUBLIC extern "C" __attribute__((visibility("default")))
 namespace ailo {
@@ -313,17 +312,9 @@ ailo_status retained(ailo_client *client, const char *id, const void *json,
         request.page_limit,
         request.descending,
         detail::from_unsigned(api_now())};
-    size_t read_limit = call.self.openai->record_limit;
-    if (!id) {
-      // A Chat list admits independent records and one lookahead row. Allow
-      // framing and two escaped IDs without allocating a page-sized buffer.
-      const size_t rows = query.limit + 1;
-      const size_t framing = 2 * (256 * 6) + rows + 128;
-      const size_t max = std::numeric_limits<size_t>::max();
-      read_limit = read_limit > (max - framing) / rows
-                       ? max
-                       : read_limit * rows + framing;
-    }
+    const size_t read_limit =
+        id ? call.self.openai->record_limit
+           : api_page_bytes(call.self.openai->record_limit, query.limit + 1);
     api_project_items(request, nullptr, api_sink(call.self, sink, user, *info),
                       read_limit, [&](byte_sink target) {
                         query_records(*call.self.openai, query,

@@ -279,6 +279,17 @@ void inactivity(const fs::path &work) {
     CHECK(r.api.query(r.api.user_data, &q, &page, nullptr) == AILO_OK);
     const auto history = r.read(page);
     CHECK(history.find("retained history") != std::string::npos);
+    void *absent = nullptr;
+    q.id = "deleted";
+    CHECK(r.api.query(r.api.user_data, &q, &absent, nullptr) ==
+              AILO_NOT_FOUND &&
+          !absent);
+    q.id = "idle";
+    q.namespace_id = "other-tenant";
+    CHECK(r.api.query(r.api.user_data, &q, &absent, nullptr) ==
+              AILO_NOT_FOUND &&
+          !absent);
+    q.namespace_id = "tenant";
     // Reject a writer admitted before expiry, including crossing the deadline
     // during descriptor/alias publication immediately before the commit marker.
     time = deadline - 1;
@@ -295,7 +306,6 @@ void inactivity(const fs::path &work) {
     t = nullptr;
     CHECK(r.api.amend(r.api.user_data, &c, &t, nullptr) == AILO_NOT_FOUND &&
           !t);
-    void *absent = nullptr;
     CHECK(r.api.query(r.api.user_data, &q, &absent, nullptr) ==
               AILO_NOT_FOUND &&
           !absent);

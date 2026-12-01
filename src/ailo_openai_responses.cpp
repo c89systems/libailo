@@ -972,6 +972,8 @@ public:
         i.done = true;
         continue;
       }
+      if (!i.replayable())
+        continue;
       ailo_item value{};
       value.kind = i.kind;
       value.role = AILO_ROLE_ASSISTANT;

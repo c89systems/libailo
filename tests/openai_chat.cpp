@@ -396,6 +396,34 @@ void retained_history_and_pages(const char *model,
   CHECK(!string_at(seen.bytes, {"data", "0", "id"}).empty() &&
         string_at(seen.bytes, {"data", "1", "id"}).empty() &&
         seen.bytes.find("\"has_more\":true") != std::string::npos);
+  chat.reset();
+
+  api.max_record_bytes = 2048;
+  auto archive = create(model, &api);
+  seen = {};
+  CHECK(ailo_client_conversation_create(archive.get(), "{}", 2, output::send,
+                                        &seen, &info, &error) == AILO_OK);
+  const auto id = string_at(seen.bytes, {"id"});
+  CHECK(!id.empty());
+  for (int i = 0; i != 4; ++i) {
+    const auto item = R"({"items":[{"role":"user","content":")" +
+                      std::string(550, static_cast<char>('a' + i)) + "\"}]}";
+    seen = {};
+    CHECK(ailo_client_conversation_items_create(
+              archive.get(), id.c_str(), item.data(), item.size(), output::send,
+              &seen, &info, &error) == AILO_OK);
+  }
+  seen = {};
+  const std::string ascending = R"({"limit":10,"order":"asc"})";
+  CHECK(ailo_client_conversation_items_list(
+            archive.get(), id.c_str(), ascending.data(), ascending.size(),
+            output::send, &seen, &info, &error) == AILO_OK);
+  CHECK(seen.bytes.size() > api.max_record_bytes &&
+        string_at(seen.bytes, {"data", "0", "content", "0", "text"}) ==
+            std::string(550, 'a') &&
+        string_at(seen.bytes, {"data", "3", "content", "0", "text"}) ==
+            std::string(550, 'd') &&
+        seen.bytes.find("\"has_more\":false") != std::string::npos);
 }
 std::vector<std::pair<std::string, std::string>>
 response_frames(const std::string &sse, bool padded = false) {

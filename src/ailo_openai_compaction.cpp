@@ -96,6 +96,10 @@ void shift_sources(compaction_payload &payload, size_t prefix, bool remove,
       out.key(p.first);
       out.string(p.second);
     }
+    if (!fact.media.empty()) {
+      out.key("media");
+      out.string(fact.media);
+    }
     out.end_object();
   }
   out.end_array();

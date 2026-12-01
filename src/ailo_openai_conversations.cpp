@@ -232,13 +232,16 @@ api_attach_conversation(state &self, openai_request &request) {
                                   0,
                                   0,
                                   1};
-    query_conversation(*self.openai, query, [&](const void *p, size_t n) {
-      if (n > 64 * 1024 * 1024 - bytes.size() - 1)
-        throw failure(
-            AILO_OUT_OF_RANGE,
-            "Conversation history exceeds its context reconstruction budget");
-      bytes.append(static_cast<const char *>(p), n);
-    });
+    query_conversation(
+        *self.openai, query,
+        [&](const void *p, size_t n) {
+          if (n > 64 * 1024 * 1024 - bytes.size() - 1)
+            throw failure(AILO_OUT_OF_RANGE,
+                          "Conversation history exceeds its context "
+                          "reconstruction budget");
+          bytes.append(static_cast<const char *>(p), n);
+        },
+        self.openai->record_limit);
     bytes += '}';
     openai_request rebuilt(openai_protocol::responses, bytes.data(),
                            bytes.size(), self.id, "input");

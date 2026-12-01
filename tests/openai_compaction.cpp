@@ -1,3 +1,5 @@
+#include "ailo_cache_internal.hpp"
+#include "ailo_compaction_internal.hpp"
 #include "ailo_openai_internal.hpp"
 #include <chrono>
 #include <cstdio>
@@ -178,6 +180,80 @@ std::string automatic(std::string body, size_t threshold) {
          ",\"context_management\":[{\"type\":\"compaction\","
          "\"compact_threshold\":" +
          std::to_string(threshold) + "}]}";
+}
+void truncated_automatic_call(const std::string &path,
+                              const ailo_openai_config &profile,
+                              ailo_compactor *owner) {
+  auto receiver = create(path, profile, owner, tool_template);
+  history source;
+  auto body = request(source.items, "Only this automatic request");
+  const auto count = body.find("\"max_output_tokens\":2");
+  CHECK(count != std::string::npos);
+  body[count + std::strlen("\"max_output_tokens\":")] = '3';
+  body.pop_back();
+  body +=
+      R"(,"tools":[{"type":"function","name":"lookup","strict":true,"parameters":{"type":"object","properties":{"text":{"const":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},"required":["text"],"additionalProperties":false}}],"tool_choice":{"type":"function","name":"lookup"},"parallel_tool_calls":false})";
+  ailo_api_info info{};
+  output seen;
+  CHECK(generate(receiver.get(), body, seen, info) == AILO_OK);
+  const auto inflight = automatic(body, info.run.usage.prompt_tokens.lo + 2);
+  seen = {};
+  seen.info = &info;
+  CHECK(generate(receiver.get(), inflight, seen, info) == AILO_OK &&
+        info.run.usage.compaction_passes == 1 && seen.control_at == 2);
+  const auto json = terminal(seen.bytes);
+  openai_request result(openai_protocol::responses, json.data(), json.size(),
+                        "local-model", "output");
+  CHECK(result.items.size() == 2 &&
+        result.items[0].kind == AILO_ITEM_FUNCTION_CALL &&
+        result.items[1].kind == AILO_ITEM_COMPACTION &&
+        json.find("\"type\":\"function_call\",\"status\":\"incomplete\"") !=
+            std::string::npos);
+  seen = {};
+  CHECK(generate(receiver.get(),
+                 request({result.items[1], source.items.back()}, nullptr), seen,
+                 info) == AILO_OK);
+}
+void media_provenance_after_rebase(ailo_client *client) {
+  auto &self = *static_cast<state *>(client->state);
+  self.ensure_loaded();
+  identify_cache(self, true);
+  const std::string body =
+      R"({"instructions":"Old policy","input":"Continue"})";
+  openai_request original(openai_protocol::responses, body.data(), body.size(),
+                          self.id);
+  CHECK(original.instruction_items == 1 && original.items.size() == 2);
+  compaction_payload payload;
+  const std::string media =
+      std::string(64, 'a') + ':' + std::string(64, 'b') + ':';
+  payload.summary =
+      R"({"facts":[{"source":1,"kind":"message","role":"user","id":"photo","call_id":"","name":"","category":"finding","text":"Recorded provenance","media":")" +
+      media + R"("}]})";
+  payload.cut = 1;
+  payload.source_items = 3;
+  payload.removed_items = 1;
+  for (const auto &item : original.items)
+    payload.retained.push_back(fingerprint(item));
+  const auto sealed = self.compactor->seal(payload, self.conversation_identity);
+  ailo_item control{};
+  control.kind = AILO_ITEM_COMPACTION;
+  control.id = sealed.id.c_str();
+  control.encrypted_content = sealed.encrypted_content.c_str();
+  original.items.insert(original.items.begin() + 1, control);
+  const auto portable = api_compacted_window(self, original.items, 1);
+  const auto replay = request(portable.views(), "Replacement policy");
+  openai_request rebased(openai_protocol::responses, replay.data(),
+                         replay.size(), self.id);
+  api_expand_compaction(self, rebased);
+  CHECK(rebased.items.size() == 3 &&
+        rebased.items[1].kind == AILO_ITEM_COMPACTION);
+  const auto &native = rebased.items[1];
+  const auto opened = self.compactor->open(native.id, native.encrypted_content,
+                                           self.conversation_identity);
+  verify_compaction_binding(*opened, rebased.items.data(), rebased.items.size(),
+                            1);
+  const auto facts = parse_summary(opened->summary, opened->source_items);
+  CHECK(facts.size() == 1 && facts[0].media == media && facts[0].source == 1);
 }
 void automatic_cases(const std::string &path, ailo_openai_config profile,
                      ailo_compactor *owner) {
@@ -615,6 +691,7 @@ int main(int argc, char **argv) {
     large_reasoning_replay(path, profile, key);
     auto client = create(path, profile, owner.get());
     owner.reset();
+    media_provenance_after_rebase(client.get());
     history input;
     const auto body = request(input.items, "Only the compact request", true);
     output seen;
@@ -875,6 +952,7 @@ int main(int argc, char **argv) {
           std::string(window.items[0].encrypted_content) == encrypted);
     auto automatic_key = keys(key);
     automatic_cases(path, profile, automatic_key.get());
+    truncated_automatic_call(path, profile, automatic_key.get());
     reasoning_cases(argv[1], profile, automatic_key.get());
     std::puts("Responses standalone compaction, canonical replay/instructions, "
               "reconstruction/rotation, authenticated failures/expiry, quotas "

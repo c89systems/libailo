@@ -2,6 +2,7 @@
 #include "ailo_store_internal.hpp"
 #include <chrono>
 #include <cstring>
+#include <limits>
 #include <openssl/rand.h>
 
 #define AILO_PUBLIC extern "C" __attribute__((visibility("default")))
@@ -349,7 +350,8 @@ void erase_record(openai_state &owner, ailo_record_protocol protocol,
             &error);
 }
 void query_conversation(openai_state &owner,
-                        const ailo_conversation_query &query, byte_sink sink) {
+                        const ailo_conversation_query &query, byte_sink sink,
+                        size_t limit) {
   if (!owner.repository.query)
     throw failure(AILO_UNSUPPORTED,
                   "No conversation item repository is configured");
@@ -368,13 +370,15 @@ void query_conversation(openai_state &owner,
             &error);
   if (!handle)
     throw failure(AILO_INTERNAL_ERROR, "Repository returned no query reader");
-  read_forward output{std::move(sink), owner.record_limit, 0, {}};
-  const auto status = owner.repository.read(
-      owner.repository.user_data, handle, AILO_RECORD_OUTPUT,
-      read_forward::send, &output, &error);
-  if (output.problem)
-    std::rethrow_exception(output.problem);
-  api_check(status, &error);
+  read_record_handle(owner, handle, AILO_RECORD_OUTPUT, std::move(sink), limit);
+}
+size_t api_page_bytes(size_t record_limit, size_t rows) {
+  // Allow the list framing and two escaped IDs as well as each admitted row.
+  // The reader and projection both stream within this bound.
+  const size_t framing = 2 * (256 * 6) + rows + 128;
+  const size_t max = std::numeric_limits<size_t>::max();
+  return record_limit > (max - framing) / rows ? max
+                                               : record_limit * rows + framing;
 }
 void read_conversation_snapshot(openai_state &owner, const char *id,
                                 byte_sink state, byte_sink header) {
