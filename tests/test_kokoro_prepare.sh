@@ -24,6 +24,7 @@ ailo_test_kokoro_assets "$TTS_CACHE_DIR" "$upstream" "$lexicons"
 
 model=$("$example" --prepare)
 cmp "$model" "$reference"
+[[ -n $(find "$TTS_CACHE_DIR/models" -name kokoro-v1_0.pth -type f -print -quit) ]]
 mv "$TTS_CACHE_DIR/models" "$work/raw"
 [[ $("$example" --prepare) == "$model" ]]
 printf 'Hello world. This is native Kokoro.\n' |
@@ -33,10 +34,14 @@ printf 'Hello world. This is native Kokoro.\n' |
 cmp "$work/default.wav" "$work/reference.wav"
 [[ $(wc -c <"$work/default.wav") -gt 24000 ]]
 
-# A broken derived entry is preserved and reported.
+# An offline repair without source assets fails without replacing the entry.
 truncate -s 64 "$model"
 if "$example" --prepare >"$work/corrupt.log" 2>&1; then
   printf 'A truncated prepared model was unexpectedly accepted\n' >&2
   exit 1
 fi
 [[ $(wc -c <"$model") == 64 ]]
+rg -Fq 'Cached Kokoro weights are missing in offline mode' "$work/corrupt.log"
+mv "$work/raw" "$TTS_CACHE_DIR/models"
+[[ $("$example" --prepare) == "$model" ]]
+cmp "$model" "$reference"

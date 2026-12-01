@@ -82,7 +82,8 @@ public:
   partial_file(const partial_file &) = delete;
   partial_file &operator=(const partial_file &) = delete;
   int get() const { return handle_.get(); }
-  void publish(const std::string &name);
+  fd take_unlinked();
+  void publish(const std::string &name, bool replace = false);
 };
 
 /* Private transport injection for pinned upstream assets and TLS tests.

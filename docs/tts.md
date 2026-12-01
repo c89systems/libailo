@@ -14,9 +14,11 @@ text count as spaces. Enter finishes the current turn. Ctrl+D finishes and
 exits. Ctrl+C cancels playback.
 
 `make tts` verifies the pinned upstream assets and prepares Kokoro natively
-on first use. `make tts-download` preloads the same cache. Set `TTS_CACHE_DIR`
-to select a cache, `TTS_OFFLINE=1` to use cached assets, or `TTS_MODEL`
-to open a prepared `.tmod`. `TTS_VOICE` selects a speaker from a supplied model.
+on first use. A new checkpoint download is temporary. The shared cache keeps
+the prepared `.tmod` for reuse. `make tts-download` preloads the same cache.
+Set `TTS_CACHE_DIR` to select a cache, `TTS_OFFLINE=1` to use cached assets,
+or `TTS_MODEL` to open a prepared `.tmod`. `TTS_VOICE` selects a speaker
+from a supplied model.
 
 The build-only executable takes `{MODEL.tmod|--default} SPEAKER [OUT.wav]` and reads
 stdin. The optional WAV path writes mono 24 kHz, signed 16-bit PCM.

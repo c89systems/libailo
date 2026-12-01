@@ -130,6 +130,30 @@ fd open_asset(const ailo_artifact_source &source, transport_policy policy) {
   return input;
 }
 
+fd open_weights(int derived, const plan &policy,
+                const transport_policy &transport) {
+  const auto &weights = policy.files.front();
+  fd input;
+  try {
+    const auto shared = directory(policy.directory, false);
+    input = existing_file(shared.get(), weights.name);
+  } catch (const failure &error) {
+    if (error.status != AILO_DOWNLOAD_FAILED)
+      throw;
+  }
+  if (!input) {
+    if (!policy.allow_download)
+      throw failure(AILO_DOWNLOAD_FAILED,
+                    "Cached Kokoro weights are missing in offline mode");
+    // Only conversion uses a fresh checkpoint. Unlink it before download so
+    // the kernel releases its storage even if preparation is interrupted.
+    input = partial_file(derived, weights.name).take_unlinked();
+    download(input.get(), weights, policy, 1, transport);
+  }
+  validate_file(input.get(), weights, policy, 1);
+  return input;
+}
+
 struct buffers {
   std::vector<unsigned char> work = std::vector<unsigned char>(block_size);
   std::vector<unsigned char> other = std::vector<unsigned char>(block_size);
@@ -230,6 +254,9 @@ void verify_output(int file) {
   struct stat info{};
   if (fstat(file, &info) != 0)
     io_failure("Cannot inspect prepared Kokoro model");
+  if (!S_ISREG(info.st_mode))
+    throw failure(AILO_IO_FAILED,
+                  "Prepared Kokoro cache entry must be a regular file");
   if (info.st_size != static_cast<off_t>(model_size))
     throw failure(AILO_MODEL_FAILED,
                   "Unexpected size in prepared Kokoro cache");
@@ -256,13 +283,25 @@ std::string prepare(const ailo_artifact_source &options) {
   auto cache = directory(location, true);
   const publication_lock guard(cache.get(), policy);
   notify(policy, 1, 0, model_size);
-  if (const auto ready = existing_file(cache.get(), model_file)) {
-    verify_output(ready.get());
-    return location + "/" + model_file;
+  const auto ready = existing_file(cache.get(), model_file);
+  if (ready) {
+    try {
+      verify_output(ready.get());
+      return location + "/" + model_file;
+    } catch (const failure &error) {
+      if (error.status != AILO_MODEL_FAILED)
+        throw;
+    }
+    struct stat damaged{};
+    if (fstat(ready.get(), &damaged))
+      io_failure("Cannot inspect invalid prepared Kokoro model");
+    if (damaged.st_uid != geteuid())
+      throw failure(AILO_IO_FAILED,
+                    "Invalid prepared Kokoro model belongs to another user");
   }
 
   const transport_policy hugging_face{"https://huggingface.co", nullptr};
-  const auto checkpoint = open_asset(weights, hugging_face);
+  const auto checkpoint = open_weights(cache.get(), policy, hugging_face);
   const auto voice = open_asset(
       pinned(options, repo, revision, "voices/af_heart.pt", voice_digest),
       hugging_face);
@@ -291,7 +330,8 @@ std::string prepare(const ailo_artifact_source &options) {
   }
   notify(policy, 1, model_size, model_size);
   verify_output(output.get());
-  output.publish(model_file);
+  // Keep the original entry until a complete replacement is ready.
+  output.publish(model_file, bool(ready));
   return location + "/" + model_file;
 }
 } // namespace

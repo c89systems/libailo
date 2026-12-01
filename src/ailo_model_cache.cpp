@@ -3,6 +3,7 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
@@ -16,6 +17,7 @@
 #endif
 #include <thread>
 #include <unistd.h>
+#include <utility>
 
 namespace ailo {
 namespace model {
@@ -262,25 +264,36 @@ partial_file::~partial_file() {
     unlinkat(directory_, name_.c_str(), 0);
 }
 
-void partial_file::publish(const std::string &name) {
+fd partial_file::take_unlinked() {
+  if (unlinkat(directory_, name_.c_str(), 0))
+    io_failure("Cannot unlink transient model input");
+  name_.clear();
+  return std::move(handle_);
+}
+
+void partial_file::publish(const std::string &name, bool replace) {
   int result;
   do {
     result = fsync(handle_.get());
   } while (result && errno == EINTR);
   if (result)
     io_failure("Cannot sync downloaded model");
-  // A destination created outside the advisory lock must survive publication.
+  if (replace) {
+    // The caller has confirmed this is an invalid, owned derived file.
+    result = renameat(directory_, name_.c_str(), directory_, name.c_str());
+  } else {
+    // Preserve destinations created outside the advisory lock.
 #if defined(__APPLE__)
-  result = renameatx_np(directory_, name_.c_str(), directory_, name.c_str(),
-                        RENAME_EXCL);
+    result = renameatx_np(directory_, name_.c_str(), directory_, name.c_str(),
+                          RENAME_EXCL);
 #elif defined(SYS_renameat2)
-  result = static_cast<int>(syscall(SYS_renameat2, directory_, name_.c_str(),
-                                    directory_, name.c_str(), 1U));
+    result = static_cast<int>(syscall(SYS_renameat2, directory_, name_.c_str(),
+                                      directory_, name.c_str(), 1U));
 #else
-  (void)name;
-  result = -1;
-  errno = ENOSYS;
+    result = -1;
+    errno = ENOSYS;
 #endif
+  }
   if (result) {
     if (errno == EEXIST)
       throw failure(AILO_BUSY, "A model destination appeared during transfer; "
