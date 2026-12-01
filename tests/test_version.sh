@@ -34,8 +34,44 @@ else
 fi
 [[ "$current" == "$base_expected" ]]
 [[ $(make -s -C "$root" print-release-version AILO_VERSION_OVERRIDE=9.8.7) == "${expected:-9.8.7}" ]]
-if [[ -e "$root/.git" && -z "$expected" ]]; then
-  if "$root/scripts/release_version.sh" --require-release --override 9.8.7 >"$work/result" 2>"$work/error"; then exit 1; fi
-  rg -q 'exact lightweight tag' "$work/error"
-fi
-printf 'Read-only active-worktree resolution, tag record validation, overrides and archive VERSION: passed\n'
+
+# Exercise release identity in a disposable Git repository.
+fixture="$work/release"
+git init -q --initial-branch=trunk "$fixture"
+git -C "$fixture" config user.name 'Release Fixture'
+git -C "$fixture" config user.email 'fixture@example.invalid'
+printf 'release payload\n' >"$fixture/payload"
+git -C "$fixture" add payload
+git -C "$fixture" -c commit.gpgsign=false commit -qm 'Unsigned release fixture'
+git -C "$fixture" update-ref refs/remotes/origin/trunk HEAD
+git -C "$fixture" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk
+release_version() {
+  "$root/scripts/release_version.sh" --source-root "$fixture" --override '' --require-release "$@"
+}
+reject_release() {
+  if release_version "${@:2}" >"$work/result" 2>"$work/error"; then
+    printf 'version test: release unexpectedly accepted\n' >&2
+    exit 1
+  fi
+  [[ -z $(cat "$work/result") ]]
+  if [[ -n "$1" ]]; then rg -q "$1" "$work/error"; fi
+}
+reject_release 'exact lightweight tag'
+git -C "$fixture" tag v2.3.4
+reject_release ''
+git -C "$fixture" switch -qc feature
+reject_release 'attached default branch'
+git -C "$fixture" switch -q trunk
+touch "$fixture/untracked"
+reject_release 'clean worktree'
+cmake -E rm -f "$fixture/untracked"
+reject_release 'without a version override' --override 9.8.7
+ssh-keygen -q -t ed25519 -N '' -f "$work/signing"
+printf 'fixture@example.invalid %s\n' "$(cat "$work/signing.pub")" >"$work/allowed-signers"
+git -C "$fixture" config gpg.format ssh
+git -C "$fixture" config gpg.ssh.allowedSignersFile "$work/allowed-signers"
+git -C "$fixture" config user.signingkey "$work/signing"
+git -C "$fixture" commit -qS --allow-empty -m 'Signed release fixture'
+git -C "$fixture" tag v2.3.5
+[[ $(release_version 2>"$work/signature") == 2.3.5 ]]
+printf 'Version resolution and signed, clean release identity: passed\n'

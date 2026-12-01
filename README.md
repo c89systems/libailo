@@ -393,7 +393,7 @@ inside another checkout. `include/ailo/version.h` is generated at build time;
 its project version agrees with CMake/pkg-config metadata, while shared ABI 0
 remains independently controlled. Candidate overrides never create tags.
 
-`make package-source` requires an exact release version and complete facade.
+`make package-source` uses the same release preflight as `make package`.
 The explicit `cmake/source-manifest.txt` controls inclusion; staging injects
 `VERSION` and `SOURCE-MANIFEST.sha256`. Archives are deterministic and verification
 rejects extra/missing files, generated directories, duplicate/escaping entries,
@@ -405,12 +405,13 @@ tests this with development archives under `build/`, without producing releases.
 the full CPU build/test/install surfaces without `.git`. A development candidate
 at version `2.3.4` has passed this proof with generated-header/package version
 agreement. This candidate is a test value, not a selected or published release.
-Read-only tag-record parsing and current-worktree checks run in ordinary tests;
-actual tag creation/signing checks remain outside the authorized implementation.
+Ordinary tests check tag records and verify signed release identity in a
+disposable Git repository.
 
 ## Checksummed SDKs
 
-`make package` requires an exact lightweight release tag and a complete facade.
+`make package` requires a clean default branch, a verified HEAD signature, an
+exact lightweight release tag, and a complete facade.
 The development `scripts/package.sh --development --preset NAME --no-build
 --output-directory build/PATH` surface stages a configured build for verification.
 It creates a deterministic stripped archive containing payload and symlink

@@ -51,4 +51,36 @@ if "$root/scripts/verify_source_archive.sh" "$bad" >"$work/result" 2>&1; then
   printf 'source-test: checksum-corrupt source was accepted\n' >&2; exit 1
 fi
 rg -q 'checksum' "$work/result"
+
+# A validly checksummed archive with unformatted source must fail before its
+# test target runs. The disposable Makefile can expose an in-place formatter.
+fixture=$work/smoke/libailo-0.0.0
+smoke_archive=$work/smoke/libailo-0.0.0.tar.gz
+mkdir -p "$fixture/cmake"
+printf '0.0.0\n' >"$fixture/VERSION"
+printf '%s\n' Makefile cmake/source-manifest.txt payload.c >"$fixture/cmake/source-manifest.txt"
+cat >"$fixture/Makefile" <<'MAKE'
+.PHONY: finalize-slice format format-check test
+finalize-slice: format test format-check
+format:
+	@printf 'formatted\n' >payload.c
+format-check:
+	@rg -qx formatted payload.c || { printf 'fixture needs formatting\n' >&2; exit 1; }
+test:
+	@printf 'fixture tests ran\n'
+MAKE
+stage_smoke() {
+  printf '%s\n' "$1" >"$fixture/payload.c"
+  (cd "$fixture" && sha256sum Makefile VERSION cmake/source-manifest.txt payload.c >SOURCE-MANIFEST.sha256)
+  tar -czf "$smoke_archive" -C "$work/smoke" libailo-0.0.0
+}
+stage_smoke unformatted
+if "$root/scripts/test_release_from_source.sh" "$smoke_archive" >"$work/result" 2>&1; then
+  printf 'source-test: smoke accepted unformatted archived bytes\n' >&2; exit 1
+fi
+rg -q 'fixture needs formatting' "$work/result"
+if rg -q 'fixture tests ran' "$work/result"; then exit 1; fi
+stage_smoke formatted
+"$root/scripts/test_release_from_source.sh" "$smoke_archive" >"$work/result" 2>&1
+rg -q 'fixture tests ran' "$work/result"
 printf 'Deterministic source staging and negative source archive fixtures: passed\n'

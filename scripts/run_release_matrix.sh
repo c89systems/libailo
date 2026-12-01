@@ -16,23 +16,7 @@ if "$development"; then
   [[ "$output" == "$root/build/"* ]] || { printf 'release-matrix: development output must be under build/\n' >&2; exit 2; }
   version=$("$root/scripts/release_version.sh")
 else
-  if [[ ! -e "$root/.git" || -n ${AILO_VERSION_OVERRIDE:-} ]]; then
-    printf 'release-matrix: use a tagged Git checkout without a version override\n' >&2
-    exit 2
-  fi
-  default_ref=$(git -C "$root" symbolic-ref --quiet --short refs/remotes/origin/HEAD || :)
-  branch=$(git -C "$root" symbolic-ref --quiet --short HEAD || :)
-  if [[ "$default_ref" != origin/* || "$branch" != "${default_ref#origin/}" ]]; then
-    printf 'release-matrix: use the attached default branch\n' >&2
-    exit 2
-  fi
-  status=$(git -C "$root" status --porcelain --untracked-files=normal)
-  if [[ -n "$status" ]]; then
-    printf 'release-matrix: use a clean worktree\n' >&2
-    exit 2
-  fi
   version=$("$root/scripts/release_version.sh" --require-release)
-  git -C "$root" verify-commit HEAD
   python3 "$root/scripts/generate_native.py" --check --require-complete
   make -C "$root" clean
   output="$root/dist"

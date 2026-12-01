@@ -15,6 +15,23 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -d "$source_root" ]] || { printf 'version: source root does not exist\n' >&2; exit 2; }
 source_root=$(realpath -- "$source_root")
+if "$require_release"; then
+  if [[ ! -e "$source_root/.git" || -n "$override" ]]; then
+    printf 'version: use a tagged Git checkout without a version override\n' >&2
+    exit 2
+  fi
+  default_ref=$(git -C "$source_root" symbolic-ref --quiet --short refs/remotes/origin/HEAD || :)
+  branch=$(git -C "$source_root" symbolic-ref --quiet --short HEAD || :)
+  if [[ "$default_ref" != origin/* || "$branch" != "${default_ref#origin/}" ]]; then
+    printf 'version: use the attached default branch\n' >&2
+    exit 2
+  fi
+  status=$(git -C "$source_root" status --porcelain --untracked-files=normal)
+  if [[ -n "$status" ]]; then
+    printf 'version: use a clean worktree\n' >&2
+    exit 2
+  fi
+fi
 if [[ -n "$override" ]] && ! ailo_valid_version "$override"; then
   printf 'version: AILO_VERSION_OVERRIDE must be X.Y.Z without leading zeros\n' >&2
   exit 2
@@ -38,8 +55,11 @@ elif ! "$in_git" && [[ -f "$source_root/VERSION" ]]; then
 else
   version=0.0.0
 fi
-if "$require_release" && { [[ "$version" == 0.0.0 ]] || { "$in_git" && [[ -z "$exact" ]]; }; }; then
-  printf 'version: release artifacts require an exact lightweight tag (candidate overrides are not releases)\n' >&2
-  exit 2
+if "$require_release"; then
+  if [[ "$version" == 0.0.0 || -z "$exact" ]]; then
+    printf 'version: release artifacts require an exact lightweight tag\n' >&2
+    exit 2
+  fi
+  git -C "$source_root" verify-commit HEAD >&2
 fi
 printf '%s\n' "$version"

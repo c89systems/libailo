@@ -468,16 +468,16 @@ expect_dictation(dictation-nemotron-mix-diarization "${nemotron_model};--vulkan;
 
 set(matrix "${work}/matrix")
 file(MAKE_DIRECTORY "${matrix}/scripts" "${matrix}/bin")
-file(COPY "${root}/scripts/run_release_matrix.sh" DESTINATION "${matrix}/scripts")
+file(COPY "${root}/scripts/run_release_matrix.sh" "${root}/scripts/release_version.sh"
+  "${root}/scripts/version_parser.sh" DESTINATION "${matrix}/scripts")
 set(matrix_stub [=[#!/usr/bin/env bash
 set -euo pipefail
 case "${0##*/}" in
-  release_version.sh) printf '0.0.0\n' ;;
   package_checksums.sh) cp -- "$3" "$AILO_MATRIX_TEST/inventory" ;;
   *) printf '%s %s\n' "${0##*/}" "$*" >>"$AILO_MATRIX_TEST/calls" ;;
 esac
 ]=])
-foreach(stub release_version.sh package.sh lua.sh test_install_tree.sh test_scalar_matrix.sh
+foreach(stub package.sh lua.sh test_install_tree.sh test_scalar_matrix.sh
     package_source.sh package_lua.sh test_release_from_source.sh package_checksums.sh verify_release_artifacts.sh)
   file(WRITE "${matrix}/scripts/${stub}" "${matrix_stub}")
   file(CHMOD "${matrix}/scripts/${stub}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
