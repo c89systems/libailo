@@ -72,8 +72,32 @@ std::string reference_pointer(std::string_view fragment) {
 
 class normalizer {
   const json &root;
+  size_t remaining_bytes;
   size_t nodes = 0;
   std::set<const json *> active;
+
+  void charge(size_t bytes) {
+    if (bytes > remaining_bytes)
+      throw failure(AILO_OUT_OF_RANGE,
+                    "Expanded JSON schema exceeds its byte budget");
+    remaining_bytes -= bytes;
+  }
+
+  void charge_copy(const json &value) {
+    charge(sizeof(json));
+    if (value.is_string()) {
+      charge(value.get_ref<const std::string &>().size());
+    } else if (value.is_array()) {
+      for (const auto &element : value)
+        charge_copy(element);
+    } else if (value.is_object()) {
+      for (const auto &entry : value.items()) {
+        charge(sizeof(std::string));
+        charge(entry.key().size());
+        charge_copy(entry.value());
+      }
+    }
+  }
 
   static int64_t count(const json &value) {
     if (!value.is_number_integer() || value.get<double>() < 0 ||
@@ -83,7 +107,8 @@ class normalizer {
   }
 
 public:
-  explicit normalizer(const json &input) : root(input) {}
+  normalizer(const json &input, size_t expansion_bytes)
+      : root(input), remaining_bytes(expansion_bytes) {}
 
   json visit(const json &input, size_t depth = 0) {
     if (++nodes > 4096 || depth > 32)
@@ -99,6 +124,9 @@ public:
       const json *node;
       ~leave() { active.erase(node); }
     } guard{active, &input};
+    // Schema-node limits do not account for literal payloads. Charge the
+    // copy before cloning a subtree, including when a reference reuses it.
+    charge_copy(input);
     json out = input;
     for (const auto &entry : input.items()) {
       const auto &key = entry.key();
@@ -158,6 +186,7 @@ public:
       for (const auto &type : types) {
         if (!type.is_string() || !unique.insert(type.get<std::string>()).second)
           invalid("JSON schema types must be unique strings");
+        charge_copy(out);
         json alt = out;
         alt["type"] = type;
         // Structural constraints apply to their corresponding type only.
@@ -186,13 +215,17 @@ public:
       const bool constant = out.contains("const");
       if (out.size() != (type.empty() ? 1u : 2u))
         unsupported();
-      json values = constant ? json::array({out["const"]}) : out["enum"];
+      const auto &specified = out[constant ? "const" : "enum"];
+      charge_copy(specified);
+      json values = constant ? json::array({specified}) : specified;
       if (!values.is_array() || values.empty() || values.size() > 128)
         invalid("JSON schema enum needs 1 to 128 values");
       json valid = json::array();
       for (const auto &value : values)
-        if (type.empty() || type_matches(value, type))
+        if (type.empty() || type_matches(value, type)) {
+          charge_copy(value);
           valid.push_back(value);
+        }
       if (valid.empty())
         invalid("JSON schema const/enum contradicts its type");
       return constant ? json{{"const", valid.front()}}
@@ -283,7 +316,8 @@ void checked(lonejson_status status) {
 }
 } // namespace
 
-std::string schema_document(const char *source, bool normalize) {
+std::string schema_document(const char *source, bool normalize,
+                            size_t expansion_bytes) {
   try {
     json schema = {{"type", "object"}};
     if (source) {
@@ -316,7 +350,9 @@ std::string schema_document(const char *source, bool normalize) {
     }
     if (!schema.is_object())
       invalid("JSON schemas must be objects");
-    return (normalize ? normalizer(schema).visit(schema) : schema).dump();
+    return (normalize ? normalizer(schema, expansion_bytes).visit(schema)
+                      : schema)
+        .dump();
   } catch (const failure &) {
     throw;
   } catch (const std::bad_alloc &) {

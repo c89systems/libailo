@@ -88,6 +88,17 @@ void grammar_contract(const llama_vocab *vocab) {
   CHECK(accepts(vocab, alt, "\"a\""));
   CHECK(!accepts(vocab, alt, "false"));
   CHECK(!accepts(vocab, alt, "\"c\""));
+  const char *reused =
+      R"({"$defs":{"word":{"const":"hello"}},"anyOf":[{"$ref":"#/$defs/word"},{"$ref":"#/$defs/word"}]})";
+  CHECK(schema_document(reused, true, 4096) ==
+        R"({"anyOf":[{"const":"hello"},{"const":"hello"}]})");
+  try {
+    schema_document(reused, true, 512);
+    CHECK(false);
+  } catch (const failure &e) {
+    CHECK(e.status == AILO_OUT_OF_RANGE &&
+          std::string(e.what()).find("byte budget") != std::string::npos);
+  }
   const auto additional = compile(
       R"({"type":"object","properties":{"x":{"type":"boolean"}},"additionalProperties":{"type":"null"}})");
   CHECK(accepts(vocab, additional, "{\"z\":null}"));

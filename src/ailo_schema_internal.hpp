@@ -6,7 +6,8 @@
 namespace ailo {
 namespace client {
 std::string output_grammar(const ailo_request &request);
-std::string schema_document(const char *source, bool normalize);
+std::string schema_document(const char *source, bool normalize,
+                            size_t expansion_bytes = 4 * 1024 * 1024);
 // API-specific strict defaults/closed-object validation, using the existing
 // bounded private schema helper. strict=-1 is unspecified, 0/1 explicit.
 std::string openai_tool_parameters(const char *source, int strict,
