@@ -123,12 +123,13 @@ printf '%s\n' '{"target_id":"wrong-target","release_version":"0.8.0"}' >"$wrong_
 cp "$dep/cpkt/install/lib/cmake/CpktCore/CpktCoreConfigVersion.cmake" "$wrong_core/lib/cmake/CpktCore/"
 printf '%s\n' 'message(FATAL_ERROR "Wrong-target cpkt Core config was loaded")' >"$wrong_core/lib/cmake/CpktCore/CpktCoreConfig.cmake"
 cp "$dep/cpkt/install/lib/cmake/OpenSSL/OpenSSLConfigVersion.cmake" "$other_ssl/"
+ln -s "$dep/cpktmisc/install" "$work/cpktmisc-link"
 cat >"$other_ssl/OpenSSLConfig.cmake" <<'EOF'
 add_library(OpenSSL::Crypto UNKNOWN IMPORTED)
 set_target_properties(OpenSSL::Crypto PROPERTIES
   IMPORTED_LOCATION "${CMAKE_CURRENT_LIST_DIR}/../../libcrypto${CMAKE_SHARED_LIBRARY_SUFFIX}")
 EOF
-for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-without-CpktMisc shared-without-compatible-CpktMisc shared-without-compatible-OpenSSL static-required-mixed static-optional-mixed static-optional-core static-optional-openssl static-optional-root static-optional-dir pkg-static pkg-shared; do
+for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-without-CpktMisc shared-without-compatible-CpktMisc shared-without-compatible-OpenSSL static-required-mixed static-optional-mixed static-optional-core static-optional-openssl static-optional-root static-optional-dir static-optional-symlink pkg-static pkg-shared; do
   for language in OFF ON; do
     if [[ "$language" == ON && ( "$mode" == shared-without-* || "$mode" == static-optional-* || "$mode" == static-required-* ) ]]; then
       continue
@@ -157,6 +158,8 @@ for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-wit
     elif [[ "$mode" == static-optional-dir ]]; then
       discovery+=("-DCpktMisc_DIR=$dep/cpktmisc/install/lib/cmake/CpktMisc")
       prefixes="$wrong_misc;$prefixes"
+    elif [[ "$mode" == static-optional-symlink ]]; then
+      prefixes="$work/cpktmisc-link;$prefixes"
     fi
     cmake -E env "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$dep/cpkt/install/lib/pkgconfig:$dep/lonejson/install/lib/pkgconfig:$dep/cpktmisc/install/lib/pkgconfig:$dep/pslog/install/lib/pkgconfig:$dep/lockdc/install/lib/pkgconfig:$dep/liblql/install/lib/pkgconfig" \
       cmake -S "$root/tests/install-consumer" -B "$consumer" -G Ninja \
