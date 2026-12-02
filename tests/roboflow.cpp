@@ -589,6 +589,24 @@ void inference(const char *path, const char *root, bool masks,
   ok(h.invoke(add, "POST", "/model/add", "{\"model_id\":\"dog/1\"}"), h.error);
   require(add.json().at("models").elements.size() == 1, "load registry");
   const auto bytes = read((std::string(root) + "/source.png").c_str());
+  {
+    auto limited = config;
+    limited.max_image_pixels = 1;
+    ailo_vision_rfdetr *small = nullptr;
+    ok(ailo_vision_rfdetr_create(&limited, &small, &error), error);
+    std::unique_ptr<ailo_vision_rfdetr, decltype(&ailo_vision_rfdetr_destroy)>
+        small_context(small, ailo_vision_rfdetr_destroy);
+    const ailo_roboflow_model limited_model{"dog/1", small};
+    auto limit_options = options;
+    limit_options.models = &limited_model;
+    handler limited_handler(limit_options);
+    receiver oversized;
+    require(limited_handler.invoke(oversized, "POST", "/dog/1", bytes,
+                                   "image/png") == AILO_OUT_OF_RANGE &&
+                oversized.status == 413 && oversized.finishes == 1 &&
+                oversized.body.find("pixel limit") != std::string::npos,
+            "pixel ceiling reports an actionable request limit");
+  }
   const auto body = serialize([&](auto &j) {
     j.object();
     j.key("model_id");

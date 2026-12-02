@@ -264,7 +264,7 @@ void registry(call &c) {
   out.finish();
 }
 decoded_image decode(call &c, rf::input_image &input, size_t &retained,
-                     const ailo::vision::image_limits &limits) {
+                     const ailo::vision::image_limits &limits) try {
   const auto started = rf::clock::now();
   std::string bytes;
   if (input.url) {
@@ -371,6 +371,8 @@ decoded_image decode(call &c, rf::input_image &input, size_t &retained,
   result.preprocessing =
       std::chrono::duration<double>(rf::clock::now() - started).count();
   return result;
+} catch (const ailo::image::pixel_limit &error) {
+  throw rf::rejection(413, error.status, error.what());
 }
 void prediction(rf::wire_json &out, const ailo_vision_detection &d, call &c,
                 bool masks, bool rle) {

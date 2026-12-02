@@ -148,8 +148,7 @@ void decode(
                           "Invalid encoded image header");
   }
   if (static_cast<size_t>(width) > max_pixels / static_cast<size_t>(height))
-    throw client::failure(AILO_OUT_OF_RANGE,
-                          "Decoded image exceeds its pixel limit");
+    throw pixel_limit();
   std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> image(
       stbi_load_from_memory(bytes, static_cast<int>(size), &width, &height,
                             &channels, 3),
