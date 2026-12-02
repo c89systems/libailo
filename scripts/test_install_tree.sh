@@ -124,12 +124,19 @@ cp "$dep/cpkt/install/lib/cmake/CpktCore/CpktCoreConfigVersion.cmake" "$wrong_co
 printf '%s\n' 'message(FATAL_ERROR "Wrong-target cpkt Core config was loaded")' >"$wrong_core/lib/cmake/CpktCore/CpktCoreConfig.cmake"
 cp "$dep/cpkt/install/lib/cmake/OpenSSL/OpenSSLConfigVersion.cmake" "$other_ssl/"
 ln -s "$dep/cpktmisc/install" "$work/cpktmisc-link"
+bad_pslog="$work/incompatible-pslog"
+# Keep genuine version and target metadata, but make the static archive
+# unusable. The test works without installing a second architecture's SDK.
+mkdir -p "$bad_pslog/lib"
+cp -r "$dep/pslog/install/lib/cmake" "$bad_pslog/lib/"
+ln -s "$dep/pslog/install/include" "$bad_pslog/include"
+printf '!<arch>\n' >"$bad_pslog/lib/libpslog.a"
 cat >"$other_ssl/OpenSSLConfig.cmake" <<'EOF'
 add_library(OpenSSL::Crypto UNKNOWN IMPORTED)
 set_target_properties(OpenSSL::Crypto PROPERTIES
   IMPORTED_LOCATION "${CMAKE_CURRENT_LIST_DIR}/../../libcrypto${CMAKE_SHARED_LIBRARY_SUFFIX}")
 EOF
-for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-without-CpktMisc shared-without-compatible-CpktMisc shared-without-compatible-OpenSSL static-required-mixed static-optional-mixed static-optional-core static-optional-openssl static-optional-root static-optional-dir static-optional-symlink pkg-static pkg-shared; do
+for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-without-CpktMisc shared-without-compatible-CpktMisc shared-without-compatible-OpenSSL shared-without-compatible-archives static-required-incompatible-archives static-required-mixed static-optional-mixed static-optional-core static-optional-openssl static-optional-root static-optional-dir static-optional-symlink pkg-static pkg-shared; do
   for language in OFF ON; do
     if [[ "$language" == ON && ( "$mode" == shared-without-* || "$mode" == static-optional-* || "$mode" == static-required-* ) ]]; then
       continue
@@ -144,6 +151,8 @@ for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-wit
     fi
     if [[ "$mode" == shared-without-compatible-CpktMisc ]]; then
       discovery+=("-DCpktMisc_DIR=$wrong_misc/lib/cmake/CpktMisc")
+    elif [[ "$mode" == *compatible-archives ]]; then
+      discovery+=("-Dpslog_DIR=$bad_pslog/lib/cmake/pslog")
     elif [[ "$mode" == shared-without-* && "$mode" != shared-without-compatible-* ]]; then
       discovery+=("-DCMAKE_DISABLE_FIND_PACKAGE_${mode#shared-without-}=ON")
     elif [[ "$mode" == static-*-mixed ]]; then
@@ -161,12 +170,21 @@ for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-wit
     elif [[ "$mode" == static-optional-symlink ]]; then
       prefixes="$work/cpktmisc-link;$prefixes"
     fi
-    cmake -E env "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$dep/cpkt/install/lib/pkgconfig:$dep/lonejson/install/lib/pkgconfig:$dep/cpktmisc/install/lib/pkgconfig:$dep/pslog/install/lib/pkgconfig:$dep/lockdc/install/lib/pkgconfig:$dep/liblql/install/lib/pkgconfig" \
-      cmake -S "$root/tests/install-consumer" -B "$consumer" -G Ninja \
+    configure=(cmake -S "$root/tests/install-consumer" -B "$consumer" -G Ninja \
       -DCMAKE_TOOLCHAIN_FILE="$toolchain" -DAILO_TARGET_ID="$target" \
       -DCMAKE_BUILD_TYPE=Debug "-DCMAKE_PREFIX_PATH=$prefixes" "${discovery[@]}" \
       "-DAILO_CONSUMER_KIND=$mode" "-DAILO_CONSUMER_CXX=$language" \
-      "-DAILO_POLICY_ROOT=$root" "-DAILO_TEST_DEPENDENCY_ROOT=$dep" "-DAILO_TEST_PREFIX=$prefix"
+      "-DAILO_POLICY_ROOT=$root" "-DAILO_TEST_DEPENDENCY_ROOT=$dep" "-DAILO_TEST_PREFIX=$prefix")
+    if [[ "$mode" == static-required-incompatible-archives ]]; then
+      if "${configure[@]}" >"$work/incompatible.log" 2>&1; then
+        printf 'install-tree: unusable static archive was silently accepted\n' >&2
+        exit 1
+      fi
+      rg -Fq "ailo::static requires dependency archives for $target" "$work/incompatible.log"
+      rg -Fq "pslog::pslog_static has an incompatible archive" "$work/incompatible.log"
+      continue
+    fi
+    cmake -E env "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$dep/cpkt/install/lib/pkgconfig:$dep/lonejson/install/lib/pkgconfig:$dep/cpktmisc/install/lib/pkgconfig:$dep/pslog/install/lib/pkgconfig:$dep/lockdc/install/lib/pkgconfig:$dep/liblql/install/lib/pkgconfig" "${configure[@]}"
     cmake --build "$consumer" --parallel 1
     execution_for "$consumer/consumer"
     "${execution[@]}" "$consumer/consumer" "$fixture"
