@@ -49,6 +49,16 @@ else()
       set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE NEVER)
     endif()
   endif()
+  if(AILO_CONSUMER_KIND STREQUAL "shared-without-compatible-OpenSSL")
+    # A host package can expose its imported library via a per-config location.
+    add_library(OpenSSL::Crypto UNKNOWN IMPORTED)
+    set_target_properties(OpenSSL::Crypto PROPERTIES
+      IMPORTED_CONFIGURATIONS RELEASE
+      IMPORTED_LOCATION_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/host/libcrypto${CMAKE_SHARED_LIBRARY_SUFFIX}")
+  elseif(AILO_CONSUMER_KIND STREQUAL "static-optional-dir")
+    find_package(OpenSSL CONFIG REQUIRED NO_DEFAULT_PATH
+      PATHS "${AILO_TEST_DEPENDENCY_ROOT}/cpkt/install/lib/cmake/OpenSSL")
+  endif()
   set(consumer_prefix_path "${CMAKE_PREFIX_PATH}")
   set(consumer_root_path "${CMAKE_FIND_ROOT_PATH}")
   if(AILO_CONSUMER_KIND MATCHES "^shared-without-")

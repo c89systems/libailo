@@ -111,7 +111,7 @@ printf '%s\n' '{"target_id":"wrong-target"}' >"$wrong_misc/share/cpkt/packages/m
 printf '%s\n' 'message(FATAL_ERROR "Wrong-target CpktMisc config was loaded")' >"$wrong_misc/lib/cmake/CpktMisc/CpktMiscConfig.cmake"
 printf '%s\n' 'message(FATAL_ERROR "Wrong-target CpktFfi config was loaded")' >"$wrong_misc/lib/cmake/CpktFfi/CpktFfiConfig.cmake"
 cp "$dep/cpktmisc/install/lib/cmake/CpktFfi/CpktFfiConfigVersion.cmake" "$wrong_misc/lib/cmake/CpktFfi/"
-for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-without-CpktMisc shared-without-compatible-CpktMisc static-optional-root static-optional-dir pkg-static pkg-shared; do
+for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-without-CpktMisc shared-without-compatible-CpktMisc shared-without-compatible-OpenSSL static-optional-root static-optional-dir pkg-static pkg-shared; do
   for language in OFF ON; do
     if [[ "$language" == ON && ( "$mode" == shared-without-* || "$mode" == static-optional-* ) ]]; then
       continue
@@ -126,7 +126,7 @@ for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-wit
     fi
     if [[ "$mode" == shared-without-compatible-CpktMisc ]]; then
       discovery+=("-DCpktMisc_DIR=$wrong_misc/lib/cmake/CpktMisc")
-    elif [[ "$mode" == shared-without-* ]]; then
+    elif [[ "$mode" == shared-without-* && "$mode" != shared-without-compatible-* ]]; then
       discovery+=("-DCMAKE_DISABLE_FIND_PACKAGE_${mode#shared-without-}=ON")
     elif [[ "$mode" == static-optional-root ]]; then
       discovery+=("-DCpktMisc_ROOT=$dep/cpktmisc/install")
