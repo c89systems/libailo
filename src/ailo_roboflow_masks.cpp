@@ -76,22 +76,17 @@ void mask_polygon(wire_json &out, const ailo_vision_detection &d, size_t limit,
     return x >= 0 && y >= 0 && size_t(x) < w && size_t(y) < h &&
            d.mask[size_t(y) * d.mask_stride + size_t(x)];
   };
-  const auto budget = [&](size_t extra) {
+  const auto reserve_point = [&] {
     const size_t available = (limit - w * h) / sizeof(point);
     if (best.capacity() > available ||
-        contour.size() + extra > available - best.capacity())
+        contour.size() >= available - best.capacity())
       throw client::failure(AILO_OUT_OF_RANGE,
                             "Polygon contour exceeds its limit");
-    if (contour.size() + extra > contour.capacity()) {
-      const size_t room = available - best.capacity() - contour.capacity();
-      const size_t growth = contour.capacity() > SIZE_MAX / 2
-                                ? room
-                                : std::max(size_t(8), contour.capacity() * 2);
-      const size_t capacity = std::min(room, growth);
-      if (capacity < contour.size() + extra)
-        throw client::failure(AILO_OUT_OF_RANGE,
-                              "Polygon contour growth exceeds its limit");
-      contour.reserve(capacity);
+    if (contour.size() == contour.capacity()) {
+      // reserve() takes a total capacity, including the contour's old slots.
+      const size_t maximum = available - best.capacity();
+      const size_t growth = std::max(size_t(8), contour.capacity() * 2);
+      contour.reserve(std::min(maximum, growth));
     }
   };
   const auto straight = [](point a, point b, point c) {
@@ -108,7 +103,7 @@ void mask_polygon(wire_json &out, const ailo_vision_detection &d, size_t limit,
     if (bit(seed_x, seed_y) ||
         (visited[size_t(seed_y) * w + size_t(seed_x)] & 2))
       return;
-    budget(1);
+    reserve_point();
     contour.push_back({seed_x, seed_y});
     while (!contour.empty()) {
       checkpoint();
@@ -132,11 +127,11 @@ void mask_polygon(wire_json &out, const ailo_vision_detection &d, size_t limit,
         const bool b = size_t(row + 1) < h && !bit(x, row + 1) &&
                        !(visited[size_t(row + 1) * w + size_t(x)] & 2);
         if (a && !above) {
-          budget(1);
+          reserve_point();
           contour.push_back({x, row - 1});
         }
         if (b && !below) {
-          budget(1);
+          reserve_point();
           contour.push_back({x, row + 1});
         }
         above = a;
@@ -183,7 +178,7 @@ void mask_polygon(wire_json &out, const ailo_vision_detection &d, size_t limit,
           }
         }
         if (direction < 0) {
-          budget(1);
+          reserve_point();
           contour.push_back(current);
           break;
         }
@@ -199,7 +194,7 @@ void mask_polygon(wire_json &out, const ailo_vision_detection &d, size_t limit,
           if (straight(a, b, current))
             contour.pop_back();
         }
-        budget(1);
+        reserve_point();
         contour.push_back(current);
         const int old_x = current[0] + dx[(direction + 7) % 8];
         const int old_y = current[1] + dy[(direction + 7) % 8];

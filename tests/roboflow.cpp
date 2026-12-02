@@ -284,6 +284,31 @@ void masks_contract() {
     require(unpack_rle(rf::parse(s.data(), s.size(), 4096).at("rle")) == mask,
             "RLE pixel identity");
   }
+  mask.assign(30 * 30, 0);
+  for (size_t x = 5; x <= 18; ++x)
+    for (size_t y = 5 + x % 2; y <= 11; ++y)
+      mask[y * 30 + x] = 255;
+  d.mask = mask.data();
+  d.mask_width = d.mask_height = d.mask_stride = 30;
+  const auto render = [&](size_t limit) {
+    return serialize([&](auto &j) {
+      j.object();
+      rf::mask_polygon(j, d, limit, checkpoint);
+      j.end_object();
+    });
+  };
+  constexpr auto point_bytes = 2 * sizeof(int);
+  const auto tight = render(mask.size() + 16 * point_bytes);
+  require(tight == render(4096) && rf::parse(tight.data(), tight.size(), 4096)
+                                           .at("points")
+                                           .elements.size() == 16,
+          "Polygon growth uses all available point capacity");
+  try {
+    render(mask.size() + 8 * point_bytes);
+    throw std::runtime_error("Polygon exceeded its point workspace");
+  } catch (const ailo::client::failure &error) {
+    require(error.status == AILO_OUT_OF_RANGE, "Polygon growth limit");
+  }
   require(checkpoints > 0, "mask cancellation checkpoints");
 }
 void masks_fixture(const char *path) {
