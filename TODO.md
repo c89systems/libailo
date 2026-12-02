@@ -230,8 +230,8 @@ Halo assessment are under ignored `stash/`; they must remain uncommitted.
 
 All direct dependency releases were rechecked 2026-11-03; lonejson and liblockdc
 were upgraded again on 2026-11-08, followed by cpkt 0.7.0, cpktmisc 0.4.0,
-lonejson 0.49.0 and liblockdc 0.31.0 on 2026-11-11. Lonejson advances to 0.50.0
-on 2026-11-12 with ABI 29 unchanged; cpkt advances to 0.8.0 on 2026-11-14.
+lonejson 0.49.0 and liblockdc 0.31.0 on 2026-11-11. Cpkt advances to 0.8.0 on
+2026-11-14 and lonejson to 0.51.0 on 2026-12-02 with ABI 29 unchanged.
 Exact release sources and the upgrade record
 are in [dependency versions](docs/dependency-versions.md).
 Updating a pin does not establish that upstream fixes Raphael. Keep SDK compression/XML dependencies private;
@@ -247,7 +247,7 @@ never substitute workstation libraries for cpkt/cpktmisc.
 | cpktmisc | 0.4.0 | Requires cpkt 0.7.0; moves large scratch to the heap and bounds its FFI facade. Native `ffi_*` callers bypass those admission limits. cpktdb is not used. |
 | SPIRV-LLVM-Translator | 23.1.3 | Latest release; retains LLVM/Clang 23 compatibility. |
 | SPIRV-Tools / glslang | 2026.4 / 16.6.0 | Match the published [Tools](https://github.com/KhronosGroup/SPIRV-Tools/releases/tag/v2026.4) / [glslang](https://github.com/KhronosGroup/glslang/releases/tag/16.6.0) releases checked; no upgrade justified by age alone. |
-| lonejson / libpslog | 0.50.0 (ABI 29) / 0.13.0 | Array-stream constructor error-output fixes; existing lifecycle and streaming integration retained. Logging provider remains 0.13.0. Canonical owner is c89systems. |
+| lonejson / libpslog | 0.51.0 (ABI 29) / 0.13.0 | Fixes fragmented SSE data, mapped keys and UTF-8 visitor chunks. Canonical owner is c89systems. |
 | libdrm | 2.4.134 | Matches the latest [archive](https://dri.freedesktop.org/libdrm/) checked; retain unless a relevant fix is identified. |
 | Vulkan headers/loader | 1.4.367 | Latest published stable version tags; static-provider patch rebased to the new platform implementation. |
 | SPIR-V headers | SDK 1.4.363.0 | Latest SDK tag; the separate Tools header input follows the exact revision required by its released DEPS. |

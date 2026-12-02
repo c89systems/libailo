@@ -8,9 +8,19 @@ file(READ "${server_lock}" server_pins)
 string(JSON knurl_pin GET "${server_pins}" libknurl version)
 string(REGEX REPLACE "^v" "" knurl_version "${knurl_pin}")
 set(knurl_sdk "${AILO_DEPENDENCY_ROOT}/libknurl/install")
-set(knurl_DIR "${knurl_sdk}/lib/cmake/knurl")
-find_package(knurl "${knurl_version}" EXACT CONFIG REQUIRED COMPONENTS static
-  PATHS "${knurl_DIR}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+file(STRINGS "${knurl_sdk}/lib/pkgconfig/knurl.pc" knurl_sdk_version REGEX "^Version: ")
+if(NOT knurl_sdk_version STREQUAL "Version: ${knurl_version}")
+  message(FATAL_ERROR "Prepare the pinned libknurl ${knurl_version} SDK")
+endif()
+# The pinned Knurl archive uses lonejson ABI 29. Import its exported link
+# targets with the compatible SDK selected above. Knurl 0.5.0's package
+# wrappers require the exact lonejson release used to build the archive.
+find_package(LibXml2 CONFIG REQUIRED)
+find_package(ZLIB 1.3.2 EXACT CONFIG REQUIRED)
+include("${knurl_sdk}/lib/cmake/knurl/knurlTargets.cmake")
+if(NOT TARGET knurl::static)
+  message(FATAL_ERROR "The pinned libknurl SDK must provide its static target")
+endif()
 
 if(AILO_BUILD_SERVER)
   if(NOT TARGET ailo_static)
