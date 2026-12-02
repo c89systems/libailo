@@ -9,6 +9,13 @@ mode=("$@")
 mkdir -p "$root/build/tests"
 work=$(mktemp -d "$root/build/tests/packages.XXXXXXXX")
 trap 'cmake -E rm -rf "$work"' EXIT
+package_command() {
+  env -u PRESET -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+    make -C "$root" --no-print-directory -n package "$@"
+}
+package_command | rg -q '^scripts/package.sh[[:space:]]*$'
+package_command PRESET=aarch64-linux-musl-release |
+  rg -Fxq 'scripts/package.sh --preset "aarch64-linux-musl-release"'
 if "$root/scripts/package.sh" --preset cpu --output-directory "$work/cpu-release" >"$work/result" 2>&1; then
   printf 'package-test: noncanonical CPU preset was accepted for release\n' >&2; exit 1
 fi

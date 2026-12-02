@@ -1,4 +1,5 @@
 .NOTPARALLEL:
+package_preset := $(PRESET)
 PRESET ?= debug
 TARGET ?= x86_64-linux-gnu
 DEPENDENCY ?=
@@ -18,7 +19,7 @@ package-source-smoke:
 test-source-archive:
 	scripts/test_source_archive.sh
 package:
-	scripts/package.sh --preset "$(PRESET)"
+	scripts/package.sh $(if $(package_preset),--preset "$(package_preset)")
 package-checksums:
 	scripts/package_checksums.sh "$(ARTIFACT_DIRECTORY)" "$(ARTIFACT_VERSION)" "$(ARTIFACT_LIST)"
 package-verify:
