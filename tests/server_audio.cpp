@@ -315,7 +315,7 @@ void speak(websocket &voice) {
 }
 
 template <class OnTranscript, class OnPacket>
-void listen(websocket &speech, const char *path, OnTranscript on_first,
+void listen(websocket &speech, const char *path, OnTranscript on_transcript,
             OnPacket on_packet) {
   auto metadata = speech.receive();
   CHECK(has(metadata, R"("type":"Metadata")") &&
@@ -349,10 +349,10 @@ void listen(websocket &speech, const char *path, OnTranscript on_first,
       transcript.append(" ").append(message.bytes, begin, end - begin);
       ++fragments;
       last = sent;
-      if (!first) {
+      const bool initial = first == 0;
+      if (initial)
         first = sent;
-        on_first();
-      }
+      on_transcript(initial);
     } else if (has(message, R"("type":"Diarization")")) {
       CHECK(!has(message, R"("text":)") && has(message, R"("overlap":)"));
       if (has(message, R"("speaker":1,)"))
@@ -414,7 +414,7 @@ chat_interval stream_chat(const std::string &base, const char *ca,
                           const std::string &token) {
   static constexpr std::string_view text = R"("delta":{"content":")";
   struct body {
-    std::vector<char> bytes = std::vector<char>(256 * 1024);
+    std::vector<char> bytes = std::vector<char>(384 * 1024);
     size_t used = 0;
     clock_type::time_point first_text{};
   } output;
@@ -430,11 +430,11 @@ chat_interval stream_chat(const std::string &base, const char *ca,
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_CAINFO, ca));
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_NOPROXY, "*"));
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L));
-  check_curl(curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, 15000L));
+  check_curl(curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, 22000L));
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, headers.get()));
   check_curl(curl_easy_setopt(
       curl.get(), CURLOPT_POSTFIELDS,
-      R"({"model":"ailo","messages":[{"role":"user","content":"List the integers from 1 to 200 in ascending order, with spaces between them and no other text."}],"stream":true,"max_tokens":256,"n":2,"temperature":0})"));
+      R"({"model":"ailo","messages":[{"role":"user","content":"List the integers from 1 to 200 in ascending order, with spaces between them and no other text."}],"stream":true,"max_tokens":384,"n":2,"temperature":0})"));
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &output));
   check_curl(curl_easy_setopt(
       curl.get(), CURLOPT_WRITEFUNCTION,
@@ -478,10 +478,14 @@ void concurrent(const std::string &base, const char *ca, const char *path,
   websocket voice((wss + AILO_SPEAK_WS_PATH).c_str(), ca, tts);
   CHECK(has(voice.receive(), R"("type":"Metadata")"));
   std::future<chat_interval> chat;
-  std::vector<clock_type::time_point> opus_sent, pcm_received;
+  std::vector<clock_type::time_point> opus_sent, pcm_received,
+      transcript_received;
   listen(
       speech, path,
-      [&] {
+      [&](bool initial) {
+        transcript_received.push_back(clock_type::now());
+        if (!initial)
+          return;
         voice.text(
             R"({"type":"Speak","text":"The window is open. Please take a moment to listen carefully. "})");
         const auto pcm = voice.receive();
@@ -510,10 +514,13 @@ void concurrent(const std::string &base, const char *ca, const char *path,
       std::count_if(opus_sent.begin(), opus_sent.end(), during_chat);
   const auto chunks =
       std::count_if(pcm_received.begin(), pcm_received.end(), during_chat);
+  const auto transcripts = std::count_if(
+      transcript_received.begin(), transcript_received.end(), during_chat);
   std::printf("During streamed Chat, sent %td Opus packets and received %td "
-              "PCM frames across three Bearer clients\n",
-              packets, chunks);
-  CHECK(packets > 0 && chunks > 0);
+              "PCM frames and %td transcript fragments across three Bearer "
+              "clients\n",
+              packets, chunks, transcripts);
+  CHECK(packets > 0 && chunks > 0 && transcripts > 0);
 
   voice.text(R"({"type":"Clear"})");
   frame ack;
@@ -598,7 +605,7 @@ int main(int argc, char **argv) {
         wire.close(wire.receive(), 1007);
       } else {
         CHECK(mode == "listen" && argc == 5);
-        listen(wire, argv[4], [] {}, [] {});
+        listen(wire, argv[4], [](bool) {}, [] {});
       }
     }
     curl_global_cleanup();
