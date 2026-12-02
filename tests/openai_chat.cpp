@@ -425,6 +425,59 @@ void retained_history_and_pages(const char *model,
             tool.get(), conversation.c_str(), additions.data(),
             additions.size(), output::send, &seen, &info, &error) == AILO_OK);
   CHECK(respond(attached + next) == AILO_OK);
+  const std::string orphan =
+      R"({"items":[{"type":"function_call_output","call_id":"unknown","output":"result"}]})";
+  seen = {};
+  CHECK(ailo_client_conversation_create(
+            tool.get(), orphan.data(), orphan.size(), output::send, &seen,
+            &info, &error) == AILO_INVALID_ARGUMENT &&
+        !info.stored && !info.started);
+  CHECK(ailo_client_conversation_items_create(
+            tool.get(), conversation.c_str(), orphan.data(), orphan.size(),
+            output::send, &seen, &info, &error) == AILO_INVALID_ARGUMENT &&
+        !info.stored && !info.started);
+  const std::string pending =
+      R"({"items":[{"type":"function_call","call_id":"one","name":"lookup","arguments":"{}"},{"type":"function_call","call_id":"two","name":"lookup","arguments":"{}"}]})";
+  CHECK(ailo_client_conversation_create(tool.get(), pending.data(),
+                                        pending.size(), output::send, &seen,
+                                        &info, &error) == AILO_OK &&
+        info.stored);
+  const std::string pending_id = info.id;
+  const auto append_pending = [&](const std::string &body) {
+    seen = {};
+    return ailo_client_conversation_items_create(
+        tool.get(), pending_id.c_str(), body.data(), body.size(), output::send,
+        &seen, &info, &error);
+  };
+  CHECK(append_pending(R"({"items":[{"role":"user","content":"Too soon"}]})") ==
+            AILO_INVALID_ARGUMENT &&
+        !info.stored);
+  const std::string result_one =
+      R"({"items":[{"type":"function_call_output","call_id":"one","output":"first"}]})";
+  CHECK(append_pending(result_one) == AILO_OK && info.stored);
+  CHECK(append_pending(result_one) == AILO_INVALID_ARGUMENT && !info.stored);
+  const std::string result_two =
+      R"({"items":[{"type":"function_call_output","call_id":"two","output":"second"}]})";
+  CHECK(append_pending(result_two) == AILO_OK && info.stored);
+  CHECK(append_pending(pending) == AILO_INVALID_ARGUMENT && !info.stored);
+  CHECK(respond("{\"conversation\":\"" + pending_id + "\"" + next) == AILO_OK);
+  std::string page_items = "{\"items\":[";
+  for (size_t i = 0; i < 17; ++i) {
+    if (i)
+      page_items += ',';
+    page_items += R"({"role":"user","content":"Archived"})";
+  }
+  page_items += "]}";
+  for (int page = 0; page < 4; ++page)
+    CHECK(append_pending(page_items) == AILO_OK);
+  CHECK(
+      append_pending(
+          R"({"items":[{"type":"function_call","call_id":"late","name":"lookup","arguments":"{}"}]})") ==
+      AILO_OK);
+  CHECK(
+      append_pending(
+          R"({"items":[{"type":"function_call_output","call_id":"late","output":"result"}]})") ==
+      AILO_OK);
   tool.reset();
 
   api.max_record_bytes = 700;

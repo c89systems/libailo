@@ -1,6 +1,8 @@
 #ifndef AILO_CONVERSATION_INTERNAL_HPP
 #define AILO_CONVERSATION_INTERNAL_HPP
 #include "ailo_client_internal.hpp"
+#include <map>
+#include <set>
 #include <string_view>
 
 namespace ailo {
@@ -24,6 +26,18 @@ struct conversation {
   // this lower-trust message verbatim rather than silently dropping history.
   std::string compaction_text;
   std::vector<std::shared_ptr<const media_part>> media;
+};
+class tool_history {
+  std::map<std::string, std::string> calls;
+  std::set<std::string> pending;
+  bool results_started = false;
+
+public:
+  size_t pending_count() const { return pending.size(); }
+  void message(bool assistant) const;
+  void reasoning() const;
+  void call(const std::string &id, const std::string &name);
+  const std::string &result(const std::string &id, const std::string &name);
 };
 void validate_arguments(std::string_view arguments);
 void validate_conversation_text(std::string_view text);

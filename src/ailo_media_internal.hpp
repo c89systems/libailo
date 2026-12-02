@@ -40,9 +40,14 @@ struct media_prompt {
   void evaluate_prefix();
   media_prompt(const media_prompt &) = delete;
 };
-mtmd_bitmap *decode_media(state &, const media_part &,
+mtmd_bitmap *decode_media(state &, ailo_content_kind, std::string_view,
+                          ailo_media_detail,
                           const std::function<void(size_t)> &);
-mtmd_bitmap *decode_audio(state &, const media_part &, int,
+inline mtmd_bitmap *decode_media(state &self, const media_part &part,
+                                 const std::function<void(size_t)> &reserve) {
+  return decode_media(self, part.kind, part.bytes, part.detail, reserve);
+}
+mtmd_bitmap *decode_audio(state &, std::string_view, int,
                           const std::function<void(size_t)> &);
 class media_base64_decoder {
   std::string output, pending;
@@ -56,6 +61,7 @@ public:
 };
 std::shared_ptr<transcript> resolve_media(state &, const ailo_request &);
 void resolve_media(state &, struct openai_request &);
+void validate_retained_media(state &, const std::vector<ailo_item> &);
 std::string media_format(const void *, size_t, ailo_content_kind);
 const char *media_mime(const std::string &);
 std::string media_base64(const void *, size_t);

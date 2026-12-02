@@ -202,20 +202,20 @@ const char *media_mime(const std::string &format) {
     return "audio/flac";
   throw failure(AILO_UNSUPPORTED, "Unsupported media format");
 }
-mtmd_bitmap *decode_media(state &self, const media_part &part,
+mtmd_bitmap *decode_media(state &self, ailo_content_kind kind,
+                          std::string_view encoded, ailo_media_detail detail,
                           const std::function<void(size_t)> &reserve) {
   const auto &limits = self.media->config;
-  const auto *bytes =
-      reinterpret_cast<const unsigned char *>(part.bytes.data());
-  if (part.kind == AILO_CONTENT_IMAGE) {
+  const auto *bytes = reinterpret_cast<const unsigned char *>(encoded.data());
+  if (kind == AILO_CONTENT_IMAGE) {
     mtmd_bitmap *result = nullptr;
     image::decode(
-        bytes, part.bytes.size(), limits.max_image_pixels, reserve,
+        bytes, encoded.size(), limits.max_image_pixels, reserve,
         [&] { return self.is_cancelled(); },
         [&](const unsigned char *image, int width, int height) {
           const size_t pixels =
               static_cast<size_t>(width) * static_cast<size_t>(height);
-          if (part.detail == AILO_MEDIA_DETAIL_LOW &&
+          if (detail == AILO_MEDIA_DETAIL_LOW &&
               std::max(width, height) > 512) {
             const double scale = 512.0 / std::max(width, height);
             const int nx = std::max(1, static_cast<int>(width * scale));
@@ -270,13 +270,12 @@ mtmd_bitmap *decode_media(state &self, const media_part &part,
     return result;
   }
   const int rate = mtmd_get_audio_sample_rate(self.media->context.get());
-  return decode_audio(self, part, rate, reserve);
+  return decode_audio(self, encoded, rate, reserve);
 }
-mtmd_bitmap *decode_audio(state &self, const media_part &part, int rate,
+mtmd_bitmap *decode_audio(state &self, std::string_view encoded, int rate,
                           const std::function<void(size_t)> &reserve) {
   const auto &limits = self.media->config;
-  const auto *bytes =
-      reinterpret_cast<const unsigned char *>(part.bytes.data());
+  const auto *bytes = reinterpret_cast<const unsigned char *>(encoded.data());
   if (rate <= 0 || rate > 384000)
     throw failure(AILO_UNSUPPORTED,
                   "Audio encoder has no supported sample rate");
@@ -292,7 +291,7 @@ mtmd_bitmap *decode_audio(state &self, const media_part &part, int rate,
   };
   config.allocationCallbacks.onFree = [](void *p, void *) { codec_free(p); };
   ma_decoder decoder;
-  if (ma_decoder_init_memory(bytes, part.bytes.size(), &config, &decoder) !=
+  if (ma_decoder_init_memory(bytes, encoded.size(), &config, &decoder) !=
       MA_SUCCESS) {
     memory.check();
     throw failure(AILO_INVALID_ARGUMENT,

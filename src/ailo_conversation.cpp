@@ -130,6 +130,41 @@ void validate_arguments(std::string_view value) {
                       : AILO_INVALID_ARGUMENT,
                   "Function arguments are malformed or exceed JSON limits");
 }
+void tool_history::message(bool assistant) const {
+  if (!pending.empty() && (results_started || !assistant))
+    throw failure(AILO_INVALID_ARGUMENT,
+                  "Function call groups need complete results before "
+                  "another turn");
+}
+void tool_history::reasoning() const {
+  if (!pending.empty())
+    throw failure(AILO_INVALID_ARGUMENT,
+                  "Invalid or interrupted reasoning history item");
+}
+void tool_history::call(const std::string &id, const std::string &name) {
+  if (!pending.empty() && results_started)
+    throw failure(AILO_INVALID_ARGUMENT,
+                  "A function call cannot interrupt a pending result group");
+  if (!calls.emplace(id, name).second)
+    throw failure(AILO_INVALID_ARGUMENT, "Function call IDs must be unique");
+  if (pending.empty())
+    results_started = false;
+  pending.insert(id);
+}
+const std::string &tool_history::result(const std::string &id,
+                                        const std::string &name) {
+  const auto found = calls.find(id);
+  if (found == calls.end() || !pending.count(id))
+    throw failure(AILO_INVALID_ARGUMENT,
+                  "Function result is orphaned, duplicated or outside its "
+                  "pending group");
+  if (!name.empty() && name != found->second)
+    throw failure(AILO_INVALID_ARGUMENT,
+                  "Function result name does not match its call");
+  pending.erase(id);
+  results_started = true;
+  return found->second;
+}
 conversation prepare_conversation(const ailo_request &request,
                                   bool allow_pending,
                                   bool allow_unanswered_reasoning,
@@ -149,15 +184,10 @@ conversation prepare_conversation(const ailo_request &request,
   }
   media_prefix += '_';
   size_t total = 0, group_size = 0;
-  bool results_started = false;
   std::string reasoning;
   bool pending_reasoning = false;
-  std::set<std::string> item_ids, pending;
-  struct call_state {
-    std::string name;
-    bool answered = false;
-  };
-  std::map<std::string, call_state> calls;
+  std::set<std::string> item_ids;
+  tool_history tools;
   const auto finish_reasoning_turn = [&] {
     // A length-truncated Responses turn can contain only reasoning. Give the
     // template an assistant turn without creating a stored conversation item.
@@ -192,11 +222,8 @@ conversation prepare_conversation(const ailo_request &request,
       if (item.call_id || item.arguments)
         throw failure(AILO_INVALID_ARGUMENT,
                       "Message items cannot contain function call fields");
-      if (!pending.empty()) {
-        if (results_started || item.role != AILO_ROLE_ASSISTANT)
-          throw failure(AILO_INVALID_ARGUMENT,
-                        "Function call groups need complete results before "
-                        "another turn");
+      tools.message(item.role == AILO_ROLE_ASSISTANT);
+      if (tools.pending_count()) {
         // Responses preserves output order. Trailing assistant text still
         // belongs to the same assistant turn as its pending calls.
         auto &message = output.messages.back();
@@ -227,22 +254,16 @@ conversation prepare_conversation(const ailo_request &request,
           (item.role != AILO_ROLE_USER && item.role != AILO_ROLE_ASSISTANT))
         throw failure(AILO_INVALID_ARGUMENT,
                       "Function call items contain invalid message fields");
-      if (!pending.empty() && results_started)
-        throw failure(
-            AILO_INVALID_ARGUMENT,
-            "A function call cannot interrupt a pending result group");
       chat_call call;
       call.id = bounded(item.call_id, 256, true);
       call.name = name(item.name, true);
       call.arguments = bounded(item.arguments, 4 * 1024 * 1024 - total, true);
       total += call.arguments.size();
       validate_arguments(call.arguments);
-      if (!calls.emplace(call.id, call_state{call.name, false}).second)
-        throw failure(AILO_INVALID_ARGUMENT,
-                      "Function call IDs must be unique");
-      if (pending.empty()) {
+      const bool new_group = !tools.pending_count();
+      tools.call(call.id, call.name);
+      if (new_group) {
         group_size = 0;
-        results_started = false;
         const bool append = i &&
                             request.items[i - 1].kind == AILO_ITEM_MESSAGE &&
                             request.items[i - 1].role == AILO_ROLE_ASSISTANT;
@@ -258,7 +279,6 @@ conversation prepare_conversation(const ailo_request &request,
           reasoning.clear();
         }
       }
-      pending.insert(call.id);
       output.max_parallel_calls =
           std::max(output.max_parallel_calls, ++group_size);
       output.messages.back().calls.push_back(std::move(call));
@@ -266,8 +286,8 @@ conversation prepare_conversation(const ailo_request &request,
       continue;
     }
     if (item.kind == AILO_ITEM_REASONING) {
-      if (pending_reasoning || !pending.empty() || item.call_id || item.name ||
-          item.arguments ||
+      tools.reasoning();
+      if (pending_reasoning || item.call_id || item.name || item.arguments ||
           (item.role != AILO_ROLE_USER && item.role != AILO_ROLE_ASSISTANT))
         throw failure(AILO_INVALID_ARGUMENT,
                       "Invalid or interrupted reasoning history item");
@@ -282,25 +302,12 @@ conversation prepare_conversation(const ailo_request &request,
         throw failure(AILO_INVALID_ARGUMENT,
                       "Function result items contain invalid message fields");
       const auto call_id = bounded(item.call_id, 256, true);
-      const auto found = calls.find(call_id);
-      if (found == calls.end() || found->second.answered ||
-          !pending.count(call_id))
-        throw failure(AILO_INVALID_ARGUMENT,
-                      "Function result is orphaned, duplicated or outside its "
-                      "pending group");
-      const auto result_name = name(item.name);
-      if (!result_name.empty() && result_name != found->second.name)
-        throw failure(AILO_INVALID_ARGUMENT,
-                      "Function result name does not match its call");
       chat_message message;
       message.role = "tool";
-      message.name = found->second.name;
+      message.name = tools.result(call_id, name(item.name));
       message.call_id = call_id;
       message.content = content(item, total, output, media_prefix);
       output.messages.push_back(std::move(message));
-      found->second.answered = true;
-      pending.erase(call_id);
-      results_started = true;
       output.rich = true;
       continue;
     }
@@ -308,7 +315,7 @@ conversation prepare_conversation(const ailo_request &request,
         AILO_UNSUPPORTED,
         "The requested conversation item kind needs an unavailable adapter");
   }
-  if (!allow_pending && !pending.empty())
+  if (!allow_pending && tools.pending_count())
     throw failure(
         AILO_INVALID_ARGUMENT,
         "Unresolved function calls need their results before generation");
@@ -318,7 +325,7 @@ conversation prepare_conversation(const ailo_request &request,
                     "Reasoning history needs its assistant message or call");
     finish_reasoning_turn();
   }
-  output.pending_calls = pending.size();
+  output.pending_calls = tools.pending_count();
   return output;
 }
 } // namespace client

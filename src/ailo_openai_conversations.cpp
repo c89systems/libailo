@@ -1,5 +1,6 @@
 #include "ailo_cache_internal.hpp"
 #include "ailo_conversation_internal.hpp"
+#include "ailo_json_stream_internal.hpp"
 #include "ailo_media_internal.hpp"
 #include "ailo_openai_internal.hpp"
 #include <algorithm>
@@ -317,6 +318,162 @@ void api_conversation_query_output(state &, const char *, const char *,
                                    const void *, size_t, ailo_output_sink,
                                    void *, ailo_api_info &);
 namespace {
+struct history_item {
+  std::string id, type, role, call_id, name;
+
+  void validate(tool_history &history) const {
+    if (type == "message" || type == "compaction")
+      history.message(role == "assistant" || type == "compaction");
+    else if (type == "reasoning")
+      history.reasoning();
+    else if (type == "function_call")
+      history.call(call_id, name);
+    else if (type == "function_call_output")
+      history.result(call_id, name);
+  }
+};
+
+struct history_projection {
+  bool checkpoint;
+  const std::function<void(const history_item &)> &receive;
+  history_item item;
+
+  bool item_path(const lonejson_value_path *path, size_t suffix) const {
+    if (path->segment_count != (checkpoint ? 2 : 1) + suffix)
+      return false;
+    if (!checkpoint)
+      return true;
+    const auto &segment = path->segments[0];
+    const std::string_view field(segment.data, segment.len);
+    return field == "input" || field == "output";
+  }
+
+  void read(size_t limit, const std::function<void(byte_sink)> &source) {
+    auto visit = lonejson_default_path_value_visitor();
+    visit.object_begin = [](void *user, const lonejson_value_path *path,
+                            lonejson_error *) {
+      auto &self = *static_cast<history_projection *>(user);
+      if (self.item_path(path, 0))
+        self.item = {};
+      return LONEJSON_STATUS_OK;
+    };
+    visit.string_chunk = [](void *user, const lonejson_value_path *path,
+                            const char *p, size_t n, lonejson_error *) {
+      auto &self = *static_cast<history_projection *>(user);
+      if (!self.item_path(path, 1))
+        return LONEJSON_STATUS_OK;
+      const auto &segment = path->segments[path->segment_count - 1];
+      const std::string_view field(segment.data, segment.len);
+      auto &item = self.item;
+      std::string *out = field == "id"        ? &item.id
+                         : field == "type"    ? &item.type
+                         : field == "role"    ? &item.role
+                         : field == "call_id" ? &item.call_id
+                         : field == "name"    ? &item.name
+                                              : nullptr;
+      if (out) {
+        if (n > 256 - out->size())
+          throw failure(AILO_IO_FAILED, "Invalid stored tool history fields");
+        out->append(p, n);
+      }
+      return LONEJSON_STATUS_OK;
+    };
+    visit.object_end = [](void *user, const lonejson_value_path *path,
+                          lonejson_error *) {
+      auto &self = *static_cast<history_projection *>(user);
+      if (self.item_path(path, 0))
+        self.receive(self.item);
+      return LONEJSON_STATUS_OK;
+    };
+    json_stream stream(visit, this, limit);
+    source([&](const void *bytes, size_t size) {
+      stream.push(static_cast<const char *>(bytes), size);
+    });
+    stream.finish();
+  }
+};
+
+void query_history(openai_state &owner, const conversation_snapshot &snapshot,
+                   const char *after, size_t limit, bool descending,
+                   const std::function<void(const history_item &)> &receive) {
+  const ailo_conversation_query query{owner.policy.namespace_id.c_str(),
+                                      snapshot.id.c_str(),
+                                      nullptr,
+                                      after,
+                                      limit,
+                                      descending,
+                                      1};
+  const auto max_bytes = api_page_bytes(owner.record_limit, limit + 1);
+  history_projection projection{false, receive, {}};
+  projection.read(max_bytes, [&](byte_sink sink) {
+    query_conversation(owner, query, std::move(sink), max_bytes);
+  });
+}
+
+void validate_tool_history(openai_state &owner,
+                           const conversation_snapshot &snapshot,
+                           const std::vector<ailo_item> &items,
+                           bool appending) {
+  tool_history history;
+  const std::function<void(const history_item &)> validate =
+      [&](const auto &item) { item.validate(history); };
+  if (appending && !items.empty()) {
+    if (!snapshot.rebuild) {
+      history_projection projection{true, validate, {}};
+      projection.read(snapshot.state_json.size(), [&](byte_sink sink) {
+        sink(snapshot.state_json.data(), snapshot.state_json.size());
+      });
+    } else {
+      const bool adds_call =
+          std::any_of(items.begin(), items.end(), [](const ailo_item &item) {
+            return item.kind == AILO_ITEM_FUNCTION_CALL;
+          });
+      bool scan = true;
+      if (!adds_call) {
+        // A non-assistant message cannot follow an unresolved call. Most
+        // ordinary appends can check the latest row and skip older history.
+        bool first = true;
+        query_history(owner, snapshot, nullptr, 1, true, [&](const auto &item) {
+          if (first)
+            scan = item.type != "message" || item.role == "assistant";
+          first = false;
+        });
+        scan = scan && !first;
+      }
+      if (scan) {
+        constexpr size_t page = 64;
+        std::string after;
+        for (;;) {
+          std::string last;
+          query_history(owner, snapshot,
+                        after.empty() ? nullptr : after.c_str(), page, false,
+                        [&](const auto &item) {
+                          validate(item);
+                          last = item.id;
+                        });
+          if (last.empty())
+            break;
+          if (last == after)
+            throw failure(AILO_IO_FAILED,
+                          "Conversation cursor did not advance");
+          after = std::move(last);
+        }
+      }
+    }
+  }
+  for (const auto &item : items) {
+    if (item.kind == AILO_ITEM_MESSAGE || item.kind == AILO_ITEM_COMPACTION)
+      history.message(item.role == AILO_ROLE_ASSISTANT ||
+                      item.kind == AILO_ITEM_COMPACTION);
+    else if (item.kind == AILO_ITEM_REASONING)
+      history.reasoning();
+    else if (item.kind == AILO_ITEM_FUNCTION_CALL)
+      history.call(item.call_id, item.name);
+    else if (item.kind == AILO_ITEM_FUNCTION_RESULT)
+      history.result(item.call_id, item.name ? item.name : "");
+  }
+}
+
 void manage(state &self, ailo_conversation_action action, const char *id,
             const char *item_id, const void *json, size_t size,
             ailo_output_sink sink, void *user, ailo_api_info &info) {
@@ -370,6 +527,9 @@ void manage(state &self, ailo_conversation_action action, const char *id,
       add(assigned, item);
     }
     bind(request, std::move(assigned));
+    validate_tool_history(owner, *s, request.items,
+                          action == AILO_CONVERSATION_APPEND);
+    validate_retained_media(self, request.items);
     if (compacted(request.items))
       api_require_replay_storage(self, true);
     api_expand_compaction(self, request);

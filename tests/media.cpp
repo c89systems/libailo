@@ -189,11 +189,11 @@ int main(int argc, char **argv) {
     media_part audio_part{AILO_CONTENT_AUDIO, fixture("tone.wav"), "",
                           AILO_MEDIA_DETAIL_AUTO};
     std::unique_ptr<mtmd_bitmap, decltype(&mtmd_bitmap_free)> pcm(
-        decode_audio(owner, audio_part, 16000, [](size_t) {}),
+        decode_audio(owner, audio_part.bytes, 16000, [](size_t) {}),
         mtmd_bitmap_free);
     CHECK(pcm && mtmd_bitmap_is_audio(pcm.get()));
     reject(AILO_OUT_OF_RANGE, [&] {
-      decode_audio(owner, audio_part, 16000, [](size_t) {
+      decode_audio(owner, audio_part.bytes, 16000, [](size_t) {
         throw failure(AILO_OUT_OF_RANGE, "fixture audio allocation budget");
       });
     });
@@ -201,16 +201,19 @@ int main(int argc, char **argv) {
       auto encoded = audio_part;
       encoded.bytes = fixture(name);
       std::unique_ptr<mtmd_bitmap, decltype(&mtmd_bitmap_free)> decoded(
-          decode_audio(owner, encoded, 16000, [](size_t) {}), mtmd_bitmap_free);
+          decode_audio(owner, encoded.bytes, 16000, [](size_t) {}),
+          mtmd_bitmap_free);
       CHECK(decoded && mtmd_bitmap_is_audio(decoded.get()));
     }
     owner.media->config.max_audio_seconds = 1;
-    reject(AILO_OUT_OF_RANGE,
-           [&] { decode_audio(owner, audio_part, 16000, [](size_t) {}); });
+    reject(AILO_OUT_OF_RANGE, [&] {
+      decode_audio(owner, audio_part.bytes, 16000, [](size_t) {});
+    });
     owner.media->config.max_audio_seconds = 60;
     audio_part.bytes = fixture("nan.wav");
-    reject(AILO_INVALID_ARGUMENT,
-           [&] { decode_audio(owner, audio_part, 16000, [](size_t) {}); });
+    reject(AILO_INVALID_ARGUMENT, [&] {
+      decode_audio(owner, audio_part.bytes, 16000, [](size_t) {});
+    });
     auto broken = *input.media[0];
     broken.bytes.resize(9);
     reject(AILO_INVALID_ARGUMENT,

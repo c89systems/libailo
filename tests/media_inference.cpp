@@ -333,6 +333,34 @@ int main(int argc, char **argv) {
     CHECK(!vision || (reference.calls == 1 && api_info.stored &&
                       api_info.run.usage.compaction_passes == 0));
     if (vision) {
+      const std::string truncated_image =
+          R"({"items":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgo="}]}]})";
+      observations archived;
+      CHECK(ailo_client_conversation_create(
+                raw, truncated_image.data(), truncated_image.size(),
+                observations::wire, &archived, &api_info,
+                &error) == AILO_INVALID_ARGUMENT &&
+            !api_info.started && !api_info.stored);
+      const std::string valid_image =
+          R"({"items":[{"role":"user","content":[{"type":"input_image","file_id":"fixture-red"}]}]})";
+      ok(ailo_client_conversation_create(raw, valid_image.data(),
+                                         valid_image.size(), observations::wire,
+                                         &archived, &api_info, &error),
+         error);
+      CHECK(api_info.stored);
+      const std::string vision_conversation = api_info.id;
+      archived = {};
+      CHECK(ailo_client_conversation_items_create(
+                raw, vision_conversation.c_str(), truncated_image.data(),
+                truncated_image.size(), observations::wire, &archived,
+                &api_info, &error) == AILO_INVALID_ARGUMENT &&
+            !api_info.started && !api_info.stored);
+      ok(ailo_client_conversation_items_list(raw, vision_conversation.c_str(),
+                                             nullptr, 0, observations::wire,
+                                             &archived, &api_info, &error),
+         error);
+      CHECK(archived.text.find("fixture-red") != std::string::npos &&
+            archived.text.find("iVBORw0KGgo=") == std::string::npos);
       // Fill the text-only prompt close to the context limit. The actual
       // image tokens make the original input too large even before reduction.
       const auto context = llama_n_ctx(native.context.get());

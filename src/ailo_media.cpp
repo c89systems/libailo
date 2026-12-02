@@ -21,6 +21,24 @@ void cancelled(state &s) {
   if (s.is_cancelled())
     throw failure(AILO_CANCELLED, "Media operation cancelled");
 }
+void reserve_decoded(state &self, size_t &reserved, size_t bytes) {
+  cancelled(self);
+  if (bytes > self.media->config.max_decoded_bytes - reserved)
+    throw failure(AILO_OUT_OF_RANGE, "Decoded media request budget exceeded");
+  size_t used = decoded_bytes.load();
+  do {
+    if (bytes > decoded_process_limit - used)
+      throw failure(AILO_BUSY, "Concurrent decoded media budget is exhausted");
+  } while (!decoded_bytes.compare_exchange_weak(used, used + bytes));
+  reserved += bytes;
+}
+void require_media_modality(state &self, ailo_content_kind kind) {
+  const auto projector = self.media->context.get();
+  if (!(kind == AILO_CONTENT_IMAGE ? mtmd_support_vision(projector)
+                                   : mtmd_support_audio(projector)))
+    throw failure(AILO_UNSUPPORTED,
+                  "Loaded projector does not support this input modality");
+}
 bool progress(float, void *p) {
   return !static_cast<state *>(p)->is_cancelled();
 }
@@ -314,6 +332,35 @@ void resolve_media(state &self, openai_request &request) {
   request.generation.items = request.items.data();
   request.generation.item_count = request.items.size();
 }
+void validate_retained_media(state &self, const std::vector<ailo_item> &items) {
+  struct decoded_budget {
+    size_t reserved = 0;
+    ~decoded_budget() { decoded_bytes.fetch_sub(reserved); }
+  } budget;
+  for (const auto &item : items)
+    for (size_t j = 0; j < item.content_count; ++j) {
+      const auto &part = item.content[j];
+      if (part.kind != AILO_CONTENT_IMAGE && part.kind != AILO_CONTENT_AUDIO)
+        continue;
+      if (part.kind == AILO_CONTENT_AUDIO)
+        self.ensure_loaded();
+      // Borrow the admitted encoded bytes. Decode before archiving them and
+      // release the temporary bitmap without evaluating any model tokens.
+      std::unique_ptr<mtmd_bitmap, decltype(&mtmd_bitmap_free)> bitmap(
+          decode_media(self, part.kind,
+                       {static_cast<const char *>(part.data), part.size},
+                       part.media ? part.media->detail : AILO_MEDIA_DETAIL_AUTO,
+                       [&](size_t bytes) {
+                         reserve_decoded(self, budget.reserved, bytes);
+                       }),
+          mtmd_bitmap_free);
+      if (!bitmap)
+        throw failure(AILO_MODEL_FAILED,
+                      "Cannot allocate decoded media bitmap");
+      self.ensure_loaded();
+      require_media_modality(self, part.kind);
+    }
+}
 
 void media_write_base64(const void *data, size_t size,
                         const std::function<void(const char *, size_t)> &sink) {
@@ -395,12 +442,7 @@ media_prompt::media_prompt(state &self, const conversation &input,
         throw failure(AILO_OUT_OF_RANGE,
                       "Conversation exceeds its media byte limit");
       encoded += part->bytes.size();
-      if ((part->kind == AILO_CONTENT_IMAGE &&
-           !mtmd_support_vision(self.media->context.get())) ||
-          (part->kind == AILO_CONTENT_AUDIO &&
-           !mtmd_support_audio(self.media->context.get())))
-        throw failure(AILO_UNSUPPORTED,
-                      "Loaded projector does not support this input modality");
+      require_media_modality(self, part->kind);
       const size_t at = prompt.find(part->marker, offset);
       if (at == std::string::npos ||
           prompt.find(part->marker, at + part->marker.size()) !=
@@ -409,25 +451,12 @@ media_prompt::media_prompt(state &self, const conversation &input,
                       "Chat template drops or duplicates a media part");
       texts.emplace_back(prompt.substr(offset, at - offset));
       offset = at + part->marker.size();
-      bitmaps.emplace_back(
-          decode_media(
-              self, *part,
-              [&](size_t bytes) {
-                cancelled(self);
-                if (bytes > self.media->config.max_decoded_bytes - reserved)
-                  throw failure(AILO_OUT_OF_RANGE,
-                                "Decoded media request budget exceeded");
-                size_t used = decoded_bytes.load();
-                do {
-                  if (bytes > decoded_process_limit - used)
-                    throw failure(
-                        AILO_BUSY,
-                        "Concurrent decoded media budget is exhausted");
-                } while (
-                    !decoded_bytes.compare_exchange_weak(used, used + bytes));
-                reserved += bytes;
-              }),
-          mtmd_bitmap_free);
+      bitmaps.emplace_back(decode_media(self, *part,
+                                        [&](size_t bytes) {
+                                          reserve_decoded(self, reserved,
+                                                          bytes);
+                                        }),
+                           mtmd_bitmap_free);
       if (!bitmaps.back())
         throw failure(AILO_MODEL_FAILED,
                       "Cannot allocate decoded media bitmap");
