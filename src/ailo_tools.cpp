@@ -268,11 +268,21 @@ void qualify_tools(tool_plan &plan, const char *source,
     for (const auto &field : value.items())
       if (field.value() == "ailo.probe.call.0")
         plan.format.id = field.key();
-    if (value.contains("function") && value["function"].is_object()) {
+    const auto probe_arguments = [](const json &candidate) {
+      const auto key = candidate.find("ailo_probe_key");
+      return key != candidate.end() && *key == "ailo_probe_value";
+    };
+    const auto name_keyed = [&](const json &candidate) {
+      const auto key = candidate.find(name);
+      return key != candidate.end() && probe_arguments(*key);
+    };
+    // A name-keyed tool can itself be named "function".
+    if (!name_keyed(value) && value.contains("function") &&
+        value["function"].is_object()) {
       plan.format.wrapper = "function";
       value = value["function"];
     }
-    if (value.contains(name) && value[name].is_object()) {
+    if (name_keyed(value)) {
       plan.format.name_is_key = true;
       plan.format.id.clear();
     } else {
@@ -282,8 +292,7 @@ void qualify_tools(tool_plan &plan, const char *source,
           plan.format.name = field.key();
           found_name = true;
         }
-        if (field.value().is_object() &&
-            field.value().contains("ailo_probe_key")) {
+        if (probe_arguments(field.value())) {
           plan.format.arguments = field.key();
           found_args = true;
         }

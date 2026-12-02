@@ -149,6 +149,37 @@ int main(int argc, char **argv) {
     }
     request.tool_choice = AILO_TOOLS_REQUIRED;
     request.tool_name = nullptr;
+    const ailo_function_tool named_function{"function", "A key named function",
+                                            R"({"const":{"answer":4}})", 1};
+    auto collision = request;
+    collision.tools = &named_function;
+    collision.tool_count = 1;
+    collision.allowed_tools = nullptr;
+    collision.allowed_tool_count = 0;
+    const char *name_keyed_template =
+        "{% if tools %}{{ tools | tojson }}{% endif %}"
+        "{% for m in messages %}{{ m.role }}:{{ m.content }}"
+        "{% if m.tool_calls is defined %}{% for c in m.tool_calls %}"
+        "<call>{{'{'}}{{ c.function.name | tojson }}:"
+        "{% if c.function.arguments is string %}{{ c.function.arguments }}"
+        "{% else %}{{ c.function.arguments | tojson }}{% endif %}}</call>"
+        "{% endfor %}{% endif %}|{% endfor %}"
+        "{% if add_generation_prompt %}assistant:{% endif %}";
+    auto keyed = prepare_tools(collision);
+    qualify_tools(keyed, name_keyed_template, vocab);
+    CHECK(keyed.format.name_is_key && keyed.format.wrapper.empty());
+    CHECK(accepts(vocab, tool_grammar(keyed, collision),
+                  R"(<call>{"function":{"answer":4}}</call>)"));
+    std::string wrapped_source = tool_template;
+    wrapped_source.insert(wrapped_source.find("<call>{") + 7, "\"function\":{");
+    wrapped_source.insert(wrapped_source.find("</call>"), "}");
+    auto wrapped = prepare_tools(collision);
+    qualify_tools(wrapped, wrapped_source.c_str(), vocab);
+    CHECK(!wrapped.format.name_is_key && wrapped.format.wrapper == "function");
+    CHECK(accepts(
+        vocab, tool_grammar(wrapped, collision),
+        R"(<call>{"function":{"name":"function","arguments":{"answer":4}}}</call>)"));
+
     auto ignored = std::string(tool_template);
     const std::string serialization = "{{ tools | tojson }}";
     ignored.replace(ignored.find(serialization), serialization.size(),
