@@ -380,8 +380,9 @@ std::string tool_grammar(const tool_plan &plan,
                std::to_string(plan.limit - 1) + "} \"]\"";
       } else
         body = call;
-      body = "[ \\t\\r\\n]{0,20} " + body + " [ \\t\\r\\n]{0,20} " +
-             gbnf_format_literal(plan.close);
+      body = "[ \\t\\r\\n]{0,20} " + body;
+      if (!plan.close.empty())
+        body += " [ \\t\\r\\n]{0,20} " + gbnf_format_literal(plan.close);
       builder.add_rule("call-body", body);
     }
     auto after = [&](size_t n) {

@@ -178,6 +178,21 @@ int main(int argc, char **argv) {
       output.push(&c, 1);
     output.finish(false);
     CHECK(ends == 2);
+    const size_t envelope_size = call.size() - plan.close.size();
+    for (size_t close_bytes = 0; close_bytes < plan.close.size();
+         ++close_bytes) {
+      std::string arguments;
+      tool_output_stream cut(plan, tool_output_mode::interleaved, 4096,
+                             [&](const tool_output_event &event) {
+                               CHECK(event.kind != tool_output_kind::end);
+                               if (event.kind == tool_output_kind::arguments)
+                                 arguments.append(event.data, event.size);
+                             });
+      cut.push(call.data(), envelope_size + close_bytes);
+      CHECK(!cut.between_calls() && arguments == R"({"answer":4})");
+      cut.finish(true);
+      CHECK(cut.count() == 0);
+    }
     auto array_plan = prepare_tools(request);
     qualify_tools(array_plan, array_template, vocab);
     CHECK(array_plan.format.array);
@@ -194,8 +209,10 @@ int main(int argc, char **argv) {
                                 if (event.kind == tool_output_kind::end)
                                   ++ends;
                               });
-    for (char c : array)
-      arrays.push(&c, 1);
+    const size_t array_envelope = array.size() - array_plan.close.size();
+    arrays.push(array.data(), array_envelope);
+    CHECK(ends == 1 && arrays.count() == 1 && !arrays.between_calls());
+    arrays.push(array.data() + array_envelope, array_plan.close.size());
     arrays.finish(false);
     CHECK(ends == 2);
     request.output_format = AILO_OUTPUT_JSON_SCHEMA;
@@ -208,6 +225,25 @@ int main(int argc, char **argv) {
     CHECK(accepts(vocab, combined, call + call));
     CHECK(!accepts(vocab, combined, call + "junk"));
     CHECK(!accepts(vocab, combined, "{\"answer\":5}"));
+    auto no_close_source = std::string(tool_template);
+    no_close_source.erase(no_close_source.find(plan.close), plan.close.size());
+    auto no_close = prepare_tools(request);
+    qualify_tools(no_close, no_close_source.c_str(), vocab);
+    CHECK(no_close.close.empty());
+    const auto bare_call = call.substr(0, envelope_size);
+    const auto no_close_grammar = tool_grammar(no_close, request);
+    CHECK(accepts(vocab, no_close_grammar, bare_call));
+    CHECK(accepts(vocab, no_close_grammar, bare_call + bare_call));
+    CHECK(!accepts(vocab, no_close_grammar, bare_call + " "));
+    ends = 0;
+    tool_output_stream bare(no_close, tool_output_mode::structured, 4096,
+                            [&](const tool_output_event &event) {
+                              if (event.kind == tool_output_kind::end)
+                                ++ends;
+                            });
+    bare.push(bare_call.data(), bare_call.size());
+    bare.finish(false);
+    CHECK(ends == 1);
     size_t structured_calls = 0;
     tool_output_stream structured(plan, tool_output_mode::structured, 4096,
                                   [&](const tool_output_event &event) {

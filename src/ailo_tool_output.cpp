@@ -16,6 +16,12 @@ tool_output_stream::tool_output_stream(
                   ? stage::answer
                   : stage::text) {}
 
+void tool_output_stream::complete_call() {
+  sink({tool_output_kind::end, calls, nullptr, 0});
+  ++calls;
+  call_ended = false;
+}
+
 void tool_output_stream::push(const char *data, size_t size, uint64_t origin) {
   if (origin == no_offset)
     origin = next;
@@ -29,6 +35,8 @@ void tool_output_stream::push(const char *data, size_t size, uint64_t origin) {
       json.reset();
       current = plan.close.empty() ? stage::text : stage::close;
       closing = 0;
+      if (current == stage::text)
+        complete_call();
     } else if (current == stage::close) {
       const char ch = data[offset++];
       next = origin + offset;
@@ -37,8 +45,10 @@ void tool_output_stream::push(const char *data, size_t size, uint64_t origin) {
       if (ch != plan.close[closing++])
         throw failure(AILO_MODEL_FAILED,
                       "Generated function-call delimiter is invalid");
-      if (closing == plan.close.size())
+      if (closing == plan.close.size()) {
+        complete_call();
         current = stage::text;
+      }
     } else if (current == stage::answer) {
       (void)text.push({data + offset, size - offset}, text_boundary::more,
                       origin + offset);
@@ -77,18 +87,23 @@ void tool_output_stream::push(const char *data, size_t size, uint64_t origin) {
             (plan.format.array && calls))
           throw failure(AILO_MODEL_FAILED,
                         "Generated function-call count or choice is invalid");
-        base = calls;
         json = std::make_unique<tool_json_stream>(
             plan.format, plan.names, plan.limit - calls, quota,
             [&](const tool_json_event &event) {
+              // Keep the last call open until its envelope closes. A new
+              // array element confirms the previous element's boundary.
+              if (event.kind == tool_json_kind::end) {
+                call_ended = true;
+                return;
+              }
+              if (event.kind == tool_json_kind::begin && call_ended)
+                complete_call();
               emitted = json->output_offset();
-              const tool_output_kind kinds[] = {
-                  tool_output_kind::begin, tool_output_kind::name,
-                  tool_output_kind::arguments, tool_output_kind::end};
-              sink({kinds[static_cast<unsigned>(event.kind)],
-                    base + event.index, event.data, event.size});
-              if (event.kind == tool_json_kind::end)
-                ++calls;
+              const tool_output_kind kinds[] = {tool_output_kind::begin,
+                                                tool_output_kind::name,
+                                                tool_output_kind::arguments};
+              sink({kinds[static_cast<unsigned>(event.kind)], calls, event.data,
+                    event.size});
             });
         current = stage::json;
       }

@@ -785,8 +785,10 @@ Each function item has stable, independent receiver-owned `item_id` and `call_id
 deltas; `ITEM_END` carries the final name. Function items have no message content
 events. Text between calls remains ordinary message items, indexed in output
 order. Names can be partial until item end; consumers must never execute a call
-before successful completion. A normal choice containing calls finishes with
-`TOOL_CALLS`. Length exhaustion may leave a partial call and reports `LENGTH`;
+before successful completion. An envelope's final call remains open until its
+closing syntax arrives. In an array, the next element confirms the preceding
+element's boundary. A normal choice containing calls finishes with `TOOL_CALLS`.
+Length exhaustion may leave a partial call and reports `LENGTH`;
 an unfinished forced opening marker is not exposed as answer text. Cancellation,
 sink failure, quota exhaustion and an interrupted/invalid envelope cannot produce
 a successful run end. JSON response formats constrain the ordinary answer branch

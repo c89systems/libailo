@@ -975,11 +975,20 @@ int main(int argc, char **argv) {
           seen.bytes.find("event: response.incomplete") == std::string::npos);
     const std::string response_tools =
         R"({"input":"Hi","store":false,"stream":true,"max_output_tokens":64,"temperature":0,"tools":[{"type":"function","name":"lookup","strict":true,"parameters":{"type":"object","properties":{"text":{"const":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},"required":["text"],"additionalProperties":false}}],"tool_choice":{"type":"function","name":"lookup"},"parallel_tool_calls":false,"stream_options":{"include_obfuscation":false}})";
+    // The fixture can sample the envelope's final brace and </call> in one
+    // token. Extend the marker so the budget expires inside the closing syntax.
+    auto long_close = std::string(tool_source);
+    const std::string closing_marker = "</call>";
+    long_close.insert(long_close.find(closing_marker) + closing_marker.size(),
+                      80, '~');
+    auto truncated_tools =
+        create(tool_path.c_str(), nullptr, false, long_close.c_str());
     seen = {};
     seen.info = &info;
-    CHECK(tool_client->responses(tool_client.get(), response_tools.data(),
-                                 response_tools.size(), output::send, &seen,
-                                 &info, &error) == AILO_OK);
+    CHECK(truncated_tools->responses(truncated_tools.get(),
+                                     response_tools.data(),
+                                     response_tools.size(), output::send, &seen,
+                                     &info, &error) == AILO_OK);
     events = response_frames(seen.bytes);
     deltas.clear();
     unsigned fragments = 0;
@@ -1002,6 +1011,8 @@ int main(int argc, char **argv) {
           deltas == "{\"text\":\"" + std::string(32, 'a') + "\"}" &&
           string_at(events.back().second,
                     {"response", "output", "0", "name"}) == "lookup" &&
+          string_at(events.back().second,
+                    {"response", "output", "0", "status"}) == "incomplete" &&
           events.back().first == "response.incomplete");
     const std::string response_thought =
         R"({"input":"Hi","store":false,"stream":true,"max_output_tokens":8,"temperature":0,"stream_options":{"include_obfuscation":false}})";

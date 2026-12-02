@@ -34,13 +34,15 @@ struct tool_output_event {
 class tool_output_stream {
   const tool_plan &plan;
   tool_output_mode mode;
-  size_t quota, calls = 0, base = 0, closing = 0;
+  size_t quota, calls = 0, closing = 0;
+  bool call_ended = false;
   uint64_t next = 0, pending_start = 0, emitted = 0;
   std::string pending;
   std::function<void(const tool_output_event &)> sink;
   text_stream text;
   std::unique_ptr<tool_json_stream> json;
   enum class stage { text, answer, json, close } current;
+  void complete_call();
 
 public:
   tool_output_stream(const tool_plan &plan, tool_output_mode mode,
