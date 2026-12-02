@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <strings.h>
 
 namespace ailo::server {
 namespace {
@@ -30,6 +31,35 @@ std::string header(const knurl_request *request, const char *name) {
   knurl_bytes bytes{};
   knurl_request_header_first(request, name, &bytes, nullptr);
   return copy(bytes);
+}
+
+knurl_status content_encoding(const knurl_request *request, std::string &value,
+                              knurl_error *error) {
+  constexpr char name[] = "Content-Encoding";
+  bool seen = false;
+  const size_t count = knurl_request_header_count(request);
+  for (size_t i = 0; i < count; ++i) {
+    knurl_header field{};
+    const auto status = knurl_request_header_at(request, i, &field, error);
+    if (status != KNURL_OK)
+      return status;
+    if (field.name.length != sizeof(name) - 1 ||
+        strncasecmp(static_cast<const char *>(field.name.data), name,
+                    field.name.length))
+      continue;
+    // The C89 route validators receive the entire coding list, including
+    // repeated fields in the order received.
+    if (seen)
+      value.push_back(',');
+    const auto *bytes = static_cast<const char *>(field.value.data);
+    if (field.value.length) {
+      if (std::memchr(bytes, 0, field.value.length))
+        return KNURL_INVALID;
+      value.append(bytes, field.value.length);
+    }
+    seen = true;
+  }
+  return KNURL_OK;
 }
 
 std::string tenant(const knurl_auth_identity &identity, const runtime &app) {
@@ -425,7 +455,9 @@ knurl_status headers(knurl_request *request, knurl_request_plan *plan,
     state->target = std::move(target);
     state->route = route;
     state->type = header(request, "Content-Type");
-    state->encoding = header(request, "Content-Encoding");
+    const auto encoding = content_encoding(request, state->encoding, error);
+    if (encoding != KNURL_OK)
+      return encoding;
     state->identity = tenant(*identity, app);
     if (state->identity.empty())
       return KNURL_IO;

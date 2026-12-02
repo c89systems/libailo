@@ -341,6 +341,17 @@ request 401 "$next_alice" /v1/speak "${upgrade[@]}"
 request 200 "$bob" /v1/models
 request 405 "$bob" /v1/audio/speech
 request 400 "$bob" /v1/audio/speech --json '{'
+request 400 "$bob" /v1/audio/speech --http1.1 --json '{}' \
+  -H 'Content-Encoding: identity'
+request 415 "$bob" /v1/audio/speech --http1.1 --json '{}' \
+  -H 'Content-Encoding: gzip'
+request 415 "$bob" /v1/audio/speech --http1.1 --json '{}' \
+  -H 'Content-Encoding: identity' -H 'content-encoding: gzip'
+jq -e '.error.code == "unsupported"' "$work/speech.pcm" >/dev/null
+request 415 "$bob" /v1/audio/speech --http1.1 --json '{}' \
+  -H 'Content-Encoding: gzip' -H 'Content-Encoding: identity'
+request 415 "$bob" /v1/audio/speech --http1.1 --json '{}' \
+  -H 'Content-Encoding: identity, gzip'
 request 404 "$bob" /v1/audio/speech --json '{"model":"unknown","voice":"alloy","input":"Hello."}'
 if rg -q 'could not open speech model' "$work/server.log"; then
   printf 'Invalid speech request attempted to open a model\n' >&2
