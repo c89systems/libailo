@@ -105,13 +105,23 @@ if cmake -S "$root/tests/install-consumer" -B "$work/missing-sdk" -G Ninja \
 fi
 rg -q 'cpkt >= 0.8.0' "$work/missing.log"
 [[ ! -d "$prefix/include/ggml" && ! -f "$prefix/include/llama.h" ]] || { printf 'install-tree: native headers leaked\n' >&2; exit 1; }
-for mode in static shared pkg-static pkg-shared; do
+for mode in static shared shared-optional-static pkg-static pkg-shared; do
   for language in OFF ON; do
+    [[ "$mode" != shared-optional-static || "$language" == OFF ]] || continue
     consumer="$work/$mode-$language"
+    prefixes="$prefix;$dep/lonejson/install;$dep/cpktmisc/install;$dep/pslog/install;$dep/lockdc/install;$dep/liblql/install"
+    discovery=()
+    if [[ "$mode" == static && "$language" == OFF ]]; then
+      discovery+=("-Dailo_EXTERNAL_ROOT=$dep/cpkt/install")
+    elif [[ "$mode" == shared-optional-static ]]; then
+      discovery+=(-DCMAKE_DISABLE_FIND_PACKAGE_CpktCore=ON)
+    else
+      prefixes+=";$dep/cpkt/install"
+    fi
     cmake -E env "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$dep/cpkt/install/lib/pkgconfig:$dep/lonejson/install/lib/pkgconfig:$dep/cpktmisc/install/lib/pkgconfig:$dep/pslog/install/lib/pkgconfig:$dep/lockdc/install/lib/pkgconfig:$dep/liblql/install/lib/pkgconfig" \
       cmake -S "$root/tests/install-consumer" -B "$consumer" -G Ninja \
       -DCMAKE_TOOLCHAIN_FILE="$toolchain" -DAILO_TARGET_ID="$target" \
-      -DCMAKE_BUILD_TYPE=Debug "-DCMAKE_PREFIX_PATH=$prefix;$dep/cpkt/install;$dep/lonejson/install;$dep/cpktmisc/install;$dep/pslog/install;$dep/lockdc/install;$dep/liblql/install" \
+      -DCMAKE_BUILD_TYPE=Debug "-DCMAKE_PREFIX_PATH=$prefixes" "${discovery[@]}" \
       "-DAILO_CONSUMER_KIND=$mode" "-DAILO_CONSUMER_CXX=$language" \
       "-DAILO_POLICY_ROOT=$root" "-DAILO_TEST_DEPENDENCY_ROOT=$dep" "-DAILO_TEST_PREFIX=$prefix"
     cmake --build "$consumer" --parallel 1
