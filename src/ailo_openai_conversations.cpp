@@ -32,6 +32,28 @@ void add(transcript &out, const ailo_item &item) {
   out.items.push_back(std::make_shared<owned_item>(
       item, out.bytes, openai_replay_limit, out.parts));
 }
+void validate_replayable_item(const ailo_item &item) {
+  const std::string_view arguments = item.arguments ? item.arguments : "";
+  size_t remaining = conversation_text_limit;
+  const auto charge = [&](size_t bytes) {
+    if (bytes > remaining)
+      throw failure(AILO_INVALID_ARGUMENT,
+                    "Conversation item text and arguments exceed 4 MiB");
+    remaining -= bytes;
+  };
+  if (item.kind == AILO_ITEM_FUNCTION_CALL) {
+    charge(arguments.size());
+    validate_arguments(arguments);
+  }
+  for (size_t i = 0; i < item.content_count; ++i) {
+    const auto &part = item.content[i];
+    if (part.kind == AILO_CONTENT_TEXT && part.size) {
+      charge(part.size);
+      validate_conversation_text(
+          {static_cast<const char *>(part.data), part.size});
+    }
+  }
+}
 void incoming(const openai_request &request, conversation_snapshot &snapshot,
               const std::vector<ailo_item> *resolved = nullptr) {
   std::set<std::string> ids;
@@ -40,6 +62,8 @@ void incoming(const openai_request &request, conversation_snapshot &snapshot,
     const bool replayable = api_input_replayable(request, i);
     auto item =
         resolved && replayable ? resolved->at(native++) : request.items[i];
+    if (replayable)
+      validate_replayable_item(item);
     ailo_api_info identity{};
     const bool missing = !item.id;
     if (missing) {
@@ -515,16 +539,7 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     for (size_t i = 0; i < s->incoming.items.size(); ++i) {
       if (!s->wire_items[i].replayable)
         continue;
-      const auto item = s->incoming.items[i]->view();
-      if (item.kind == AILO_ITEM_FUNCTION_CALL)
-        validate_arguments(item.arguments ? item.arguments : "");
-      for (size_t j = 0; j < item.content_count; ++j) {
-        const auto &part = item.content[j];
-        if (part.kind == AILO_CONTENT_TEXT && part.size)
-          validate_conversation_text(
-              {static_cast<const char *>(part.data), part.size});
-      }
-      add(assigned, item);
+      add(assigned, s->incoming.items[i]->view());
     }
     bind(request, std::move(assigned));
     validate_tool_history(owner, *s, request.items,

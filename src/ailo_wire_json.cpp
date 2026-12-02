@@ -32,6 +32,10 @@ wire_json::wire_json(byte_sink output, size_t limit)
     : sink(std::move(output)), remaining(limit) {
   auto config = lonejson_default_config();
   config.write_max_output_bytes = limit;
+  // Nested values are validated incrementally. Apply the enclosing byte
+  // budget to their strings too, including retained text and base64 media.
+  config.json_value_max_total_bytes = config.json_value_max_string_bytes =
+      limit;
   runtime.reset(lonejson_new(&config, nullptr));
   if (!runtime)
     throw std::bad_alloc();

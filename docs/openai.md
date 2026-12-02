@@ -369,6 +369,7 @@ Create and item-create accept at most 20 items. IDs omitted on input are assigne
 before admission; duplicate input IDs are rejected. Easy messages are normalized
 to item objects with IDs, type, status and content arrays. Supplied wire diagnostics
 are preserved for item retrieval while canonical model input omits diagnostics.
+Each replayable item can contain up to 4 MiB of text and function arguments.
 Updates replace the metadata map; null clears it. Query options are `after`,
 `limit` (1..100, default 20), `order` (`asc`/`desc`, default `desc`) and `include`
 (`reasoning.encrypted_content`, `message.output_text.logprobs`). Pages return

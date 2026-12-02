@@ -7,6 +7,7 @@
 
 namespace ailo {
 namespace client {
+inline constexpr size_t conversation_text_limit = 4 * 1024 * 1024;
 struct chat_call {
   std::string id, name, arguments;
 };

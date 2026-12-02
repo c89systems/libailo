@@ -547,6 +547,69 @@ void history_budget(const fs::path &work, const char *model) {
     CHECK(input.items[i].content_count == 1 &&
           input.items[i].content[0].size == 3200);
 }
+void conversation_item_admission(const fs::path &work, const char *model) {
+  const auto root = (work / "conversation-item-limit").string();
+  const auto key = (work / "conversation-item-key/pouch.key").string();
+  auto policy = ailo_openai_default_config();
+  policy.namespace_id = "tenant";
+  policy.state_directory = root.c_str();
+  policy.encryption_key_file = key.c_str();
+  auto config = ailo_client_default_config();
+  config.openai = &policy;
+  config.source.local_path = model;
+  config.lazy = 1;
+  ailo_client *raw = nullptr;
+  CHECK(ailo_client_new(&config, &raw, nullptr) == AILO_OK);
+  const std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> client(
+      raw, ailo_client_destroy);
+  const auto receive = [](void *user, const void *bytes, size_t count) {
+    static_cast<std::string *>(user)->append(static_cast<const char *>(bytes),
+                                             count);
+    return 1;
+  };
+  const std::string text(2 * 1024 * 1024 + 64, 'x');
+  const auto part = R"({"type":"input_text","text":")" + text + R"("})";
+  const auto body = [](const char *id, const std::string &content) {
+    return std::string(R"({"items":[{"role":"user","id":")") + id +
+           R"(","content":[)" + content + "]}]}";
+  };
+  const auto oversized = body("msg_large_append", part + "," + part);
+  ailo_api_info info{};
+  ailo_error error{};
+  std::string result;
+  CHECK(ailo_client_conversation_create(
+            client.get(), oversized.data(), oversized.size(), receive, &result,
+            &info, &error) == AILO_INVALID_ARGUMENT);
+  CHECK(!info.started && !info.stored && result.empty() &&
+        std::string(error.message).find("exceed 4 MiB") != std::string::npos);
+  const auto initial = body("msg_large_create", part);
+  CHECK(ailo_client_conversation_create(client.get(), initial.data(),
+                                        initial.size(), receive, &result, &info,
+                                        &error) == AILO_OK &&
+        info.stored);
+  const std::string id = info.id;
+  result.clear();
+  // The rejected append must leave the same ID available for a valid item.
+  CHECK(ailo_client_conversation_items_create(
+            client.get(), id.c_str(), oversized.data(), oversized.size(),
+            receive, &result, &info, &error) == AILO_INVALID_ARGUMENT);
+  CHECK(!info.started && !info.stored && result.empty());
+  const auto appended = body("msg_large_append", part);
+  CHECK(ailo_client_conversation_items_create(
+            client.get(), id.c_str(), appended.data(), appended.size(), receive,
+            &result, &info, &error) == AILO_OK &&
+        info.stored);
+  CHECK(result.find(text) != std::string::npos);
+  // Separate items may accumulate beyond the renderer's per-window budget.
+  for (const auto *item : {"msg_large_create", "msg_large_append"}) {
+    result.clear();
+    CHECK(ailo_client_conversation_item_retrieve(client.get(), id.c_str(), item,
+                                                 nullptr, 0, receive, &result,
+                                                 &info, &error) == AILO_OK &&
+          info.stored);
+    CHECK(result.find(text) != std::string::npos);
+  }
+}
 void inactivity(const fs::path &work) {
   constexpr uint64_t ttl = 90 * 24 * 60 * 60;
   std::atomic<uint64_t> time{1000};
@@ -804,6 +867,7 @@ int main(int argc, char **argv) {
     chat_update_wire_limit(work, argv[2]);
     large_input_page(work);
     history_budget(work, argv[2]);
+    conversation_item_admission(work, argv[2]);
     const auto state = (work / "state").string(),
                config = (work / "config").string(),
                home = (work / "home").string();

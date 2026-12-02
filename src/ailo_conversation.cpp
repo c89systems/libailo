@@ -87,7 +87,8 @@ std::string content(const ailo_item &item, size_t &total, conversation &output,
     if (part.kind != AILO_CONTENT_TEXT)
       throw failure(AILO_UNSUPPORTED,
                     "This model adapter accepts text content only");
-    if ((!part.data && part.size) || part.size > 4 * 1024 * 1024 - total)
+    if ((!part.data && part.size) ||
+        part.size > conversation_text_limit - total)
       throw failure(AILO_INVALID_ARGUMENT,
                     "Request text is missing or exceeds 4 MiB");
     if (part.size) {
@@ -257,7 +258,8 @@ conversation prepare_conversation(const ailo_request &request,
       chat_call call;
       call.id = bounded(item.call_id, 256, true);
       call.name = name(item.name, true);
-      call.arguments = bounded(item.arguments, 4 * 1024 * 1024 - total, true);
+      call.arguments =
+          bounded(item.arguments, conversation_text_limit - total, true);
       total += call.arguments.size();
       validate_arguments(call.arguments);
       const bool new_group = !tools.pending_count();
