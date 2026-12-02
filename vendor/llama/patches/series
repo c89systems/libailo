@@ -16,3 +16,4 @@
 0016-bound-schema-grammar-output.patch
 0017-match-decoded-schema-property-names.patch
 0018-encode-bounded-array-and-property-rules.patch
+0019-balance-optional-object-properties.patch

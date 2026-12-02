@@ -161,6 +161,24 @@ void grammar_contract(const llama_vocab *vocab) {
   const auto defaults =
       compile(R"({"type":"object","properties":{"x":{"type":"boolean"}}})");
   CHECK(accepts(vocab, defaults, "{\"z\":1}"));
+  std::string wide_source = R"({"type":"object","properties":{)";
+  for (int i = 0; i < 256; ++i) {
+    if (i)
+      wide_source += ',';
+    wide_source += "\"field" + std::to_string(i) + "\":{\"const\":true}";
+  }
+  const auto wide_optional = compile((wide_source + "}}").c_str());
+  CHECK(accepts(vocab, wide_optional, "{}"));
+  CHECK(accepts(vocab, wide_optional, R"({"field255":true})"));
+  CHECK(accepts(
+      vocab, wide_optional,
+      R"({"field0":true,"field128":true,"field255":true,"x":1,"y":2})"));
+  CHECK(!accepts(vocab, wide_optional, R"({"field255":123})"));
+  const auto wide_required = compile(
+      (wide_source + R"(},"required":["field0"],"additionalProperties":false})")
+          .c_str());
+  CHECK(accepts(vocab, wide_required, R"({"field0":true,"field255":true})"));
+  CHECK(!accepts(vocab, wide_required, R"({"field255":true})"));
   const auto star = compile(
       R"({"type":"object","properties":{"*":{"type":"boolean"}},"required":["*"]})");
   CHECK(accepts(vocab, star, R"({"*":true,"x":1})"));
@@ -197,6 +215,15 @@ void grammar_contract(const llama_vocab *vocab) {
     const std::string key = std::string("{\"") + other + "\":";
     CHECK(accepts(vocab, escaped, key + "1}"));
     CHECK(!accepts(vocab, escaped, key + "true}"));
+  }
+  for (const char *empty_type :
+       {R"({"type":""})", R"({"type":["integer",""]})"}) {
+    try {
+      compile(empty_type);
+      CHECK(false);
+    } catch (const failure &e) {
+      CHECK(e.status == AILO_INVALID_ARGUMENT);
+    }
   }
   for (
       const char *invalid :
@@ -354,6 +381,30 @@ void receiver_contract(const char *path) {
   CHECK(client->generate(client.get(), &request, observe, &seen, &info,
                          &error) == AILO_OK);
   CHECK(seen.text == "{}" && info.finish_reason == AILO_FINISH_STOP);
+
+  request.output_format = AILO_OUTPUT_JSON_SCHEMA;
+  request.json_schema = R"({"const":"\u00e9"})";
+  request.logprobs = 0;
+  request.top_logprobs = 0;
+  request.logit_bias = nullptr;
+  request.logit_bias_count = 0;
+  auto append_text = [](void *user, const ailo_event *event) {
+    if (event->kind == AILO_EVENT_TEXT_DELTA)
+      static_cast<std::string *>(user)->append(
+          static_cast<const char *>(event->data), event->size);
+    return 1;
+  };
+  std::string utf8;
+  request.max_tokens = 2;
+  CHECK(client->generate(client.get(), &request, append_text, &utf8, &info,
+                         &error) == AILO_OK);
+  CHECK(utf8 == "\"" && info.finish_reason == AILO_FINISH_LENGTH &&
+        info.usage.completion_tokens.lo == 2);
+  utf8.clear();
+  request.max_tokens = 32;
+  CHECK(client->generate(client.get(), &request, append_text, &utf8, &info,
+                         &error) == AILO_OK);
+  CHECK(utf8 == "\"\xc3\xa9\"" && info.finish_reason == AILO_FINISH_STOP);
 }
 
 int main(int argc, char **argv) {

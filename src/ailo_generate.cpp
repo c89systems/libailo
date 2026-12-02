@@ -549,7 +549,10 @@ void generate(state &self, const ailo_request &request, ailo_event_sink sink,
         }
       }
     }
-    (void)carry.push({}, true);
+    // Length exhaustion can leave the final UTF-8 scalar split across tokens.
+    (void)carry.push({}, finish == AILO_FINISH_LENGTH
+                             ? text_boundary::truncated
+                             : text_boundary::complete);
     if (audio_output)
       audio_output->finish(finish == AILO_FINISH_LENGTH);
     if (reasoning_output)

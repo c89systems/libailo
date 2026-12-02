@@ -303,12 +303,12 @@ size_t tool_json_stream::push(const char *data, size_t size, uint64_t origin) {
   auto flush = [&](size_t end, bool final) {
     if (argument_start != size) {
       (void)argument_utf8.push(
-          std::string(data + argument_start, end - argument_start), false,
-          origin + argument_start);
+          std::string(data + argument_start, end - argument_start),
+          text_boundary::more, origin + argument_start);
       argument_start = size;
     }
     if (final)
-      (void)argument_utf8.push({}, true);
+      (void)argument_utf8.push({}, text_boundary::complete);
   };
   // At most one input byte is pending in the parser. No future token or
   // argument completion is needed to forward the original argument bytes.

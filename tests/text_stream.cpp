@@ -11,6 +11,7 @@
 
 int main() {
   try {
+    using ailo::client::text_boundary;
     using ailo::client::text_stream;
     std::string output;
     auto sink = [&](const char *data, size_t size) {
@@ -23,7 +24,7 @@ int main() {
     CHECK(output == "a");
     CHECK(!utf8.push("\xac"));
     CHECK(output == "a\xe2\x82\xac");
-    CHECK(!utf8.push({}, true));
+    CHECK(!utf8.push({}, text_boundary::complete));
     output.clear();
     text_stream stop({"END", "ENough"}, sink);
     CHECK(!stop.push("helloE"));
@@ -32,7 +33,7 @@ int main() {
     CHECK(output == "hello");
     CHECK(stop.push("Ddiscard"));
     CHECK(output == "hello");
-    CHECK(stop.push("discard", true));
+    CHECK(stop.push("discard", text_boundary::complete));
     CHECK(output == "hello");
     output.clear();
     text_stream unmatched({"END"}, sink);
@@ -42,8 +43,19 @@ int main() {
     CHECK(output == "aENX");
     CHECK(!unmatched.push("E"));
     CHECK(output == "aENX");
-    CHECK(!unmatched.push({}, true));
+    CHECK(!unmatched.push({}, text_boundary::complete));
     CHECK(output == "aENXE");
+    output.clear();
+    text_stream truncated({"END"}, sink);
+    CHECK(!truncated.push("a\xe2\x82"));
+    CHECK(!truncated.push({}, text_boundary::truncated));
+    CHECK(output == "a" &&
+          truncated.pending_offset() == ailo::client::no_offset);
+    text_stream truncated_stop({"END"}, sink);
+    CHECK(!truncated_stop.push("EN"));
+    CHECK(output == "a");
+    CHECK(!truncated_stop.push({}, text_boundary::truncated));
+    CHECK(output == "aEN");
     output.clear();
     text_stream unicode_stop({"\xe2\x82\xac"}, sink);
     CHECK(!unicode_stop.push("a\xe2"));
@@ -70,7 +82,15 @@ int main() {
     failed = false;
     try {
       text_stream incomplete({}, sink);
-      incomplete.push("\xe2", true);
+      incomplete.push("\xe2", text_boundary::complete);
+    } catch (const ailo::client::failure &e) {
+      failed = e.status == AILO_MODEL_FAILED;
+    }
+    CHECK(failed);
+    failed = false;
+    try {
+      text_stream invalid({}, sink);
+      invalid.push("\xed\xa0", text_boundary::truncated);
     } catch (const ailo::client::failure &e) {
       failed = e.status == AILO_MODEL_FAILED;
     }

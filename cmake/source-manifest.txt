@@ -14,6 +14,7 @@ vendor/llama/patches/0015-isolate-system-info-by-thread.patch
 vendor/llama/patches/0016-bound-schema-grammar-output.patch
 vendor/llama/patches/0017-match-decoded-schema-property-names.patch
 vendor/llama/patches/0018-encode-bounded-array-and-property-rules.patch
+vendor/llama/patches/0019-balance-optional-object-properties.patch
 TODO.md
 cmake/AiloSpeech.cmake
 cmake/AiloAudioCodecs.cmake

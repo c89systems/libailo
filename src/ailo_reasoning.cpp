@@ -216,7 +216,7 @@ reasoning_stream::reasoning_stream(
 void reasoning_stream::feed(const char *data, size_t size, uint64_t origin) {
   if (current == stage::answer) {
     if (size)
-      answer_text.push({data, size}, false, origin);
+      answer_text.push({data, size}, text_boundary::more, origin);
     return;
   }
   size_t offset = 0;
@@ -245,19 +245,21 @@ void reasoning_stream::feed(const char *data, size_t size, uint64_t origin) {
         break;
       }
   if (safe)
-    reasoning_text.push(pending.substr(0, safe), false, pending_start);
+    reasoning_text.push(pending.substr(0, safe), text_boundary::more,
+                        pending_start);
   if (end == std::string::npos) {
     pending.erase(0, safe);
     pending_start += safe;
     return;
   }
   current = stage::answer;
-  reasoning_text.push({}, true);
+  reasoning_text.push({}, text_boundary::complete);
   emitted = pending_start + end + format.close.size();
   sink(reasoning_output_kind::end, nullptr, 0);
   const size_t start = end + format.close.size();
   if (start < pending.size())
-    answer_text.push(pending.substr(start), false, pending_start + start);
+    answer_text.push(pending.substr(start), text_boundary::more,
+                     pending_start + start);
   pending.clear();
 }
 void reasoning_stream::push(const char *data, size_t size, uint64_t origin) {
@@ -287,8 +289,10 @@ void reasoning_stream::finish(bool truncated) {
                   "Generated reasoning ended before its closing delimiter");
   // A withheld delimiter prefix is protocol syntax, never reasoning or answer.
   pending.clear();
-  reasoning_text.push({}, true);
-  answer_text.push({}, true);
+  const auto boundary =
+      truncated ? text_boundary::truncated : text_boundary::complete;
+  reasoning_text.push({}, boundary);
+  answer_text.push({}, boundary);
 }
 } // namespace client
 } // namespace ailo

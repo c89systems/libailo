@@ -275,7 +275,7 @@ public:
       return json{{"anyOf", std::move(alts)}};
     }
     const std::string type = out.value("type", std::string{});
-    if (!type.empty() && type != "object" && type != "array" &&
+    if (out.contains("type") && type != "object" && type != "array" &&
         type != "string" && type != "number" && type != "integer" &&
         type != "boolean" && type != "null")
       invalid("Unknown JSON schema type");

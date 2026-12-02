@@ -9,6 +9,7 @@
 namespace ailo {
 namespace client {
 constexpr uint64_t no_offset = std::numeric_limits<uint64_t>::max();
+enum class text_boundary { more, complete, truncated };
 class text_stream {
   std::vector<std::string> stops;
   std::function<void(const char *, size_t)> emit;
@@ -19,7 +20,8 @@ class text_stream {
 public:
   text_stream(std::vector<std::string> stop,
               std::function<void(const char *, size_t)> sink);
-  bool push(const std::string &piece, bool final = false,
+  bool push(const std::string &piece,
+            text_boundary boundary = text_boundary::more,
             uint64_t origin = no_offset);
   uint64_t output_offset() const { return emitted; }
   uint64_t pending_offset() const { return carry.empty() ? no_offset : start; }

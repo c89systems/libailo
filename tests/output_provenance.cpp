@@ -122,18 +122,18 @@ int main(int argc, char **argv) {
       offsets.push_back(text.output_offset());
       delivered.append(p, n);
     });
-    text.push("\xe2", false, 100);
+    text.push("\xe2", text_boundary::more, 100);
     CHECK(text.pending_offset() == 100);
-    text.push("\x98", false, 101);
+    text.push("\x98", text_boundary::more, 101);
     CHECK(text.pending_offset() == 100);
-    text.push("\x83", false, 102);
+    text.push("\x83", text_boundary::more, 102);
     CHECK(text.pending_offset() == no_offset && delivered == "\xe2\x98\x83");
-    text.push("x", false, 500);
+    text.push("x", text_boundary::more, 500);
     CHECK(offsets == std::vector<uint64_t>({100, 500}));
-    text.push("\xe2", false, 501);
+    text.push("\xe2", text_boundary::more, 501);
     bool rejected = false;
     try {
-      text.push("\x98", false, 900);
+      text.push("\x98", text_boundary::more, 900);
     } catch (const failure &e) {
       rejected = e.status == AILO_INTERNAL_ERROR;
     }

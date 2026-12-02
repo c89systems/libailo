@@ -1,0 +1,71 @@
+diff --git a/common/json-schema-to-grammar.cpp b/common/json-schema-to-grammar.cpp
+--- a/common/json-schema-to-grammar.cpp
++++ b/common/json-schema-to-grammar.cpp
+@@ -946,41 +946,36 @@
+         }
+ 
+         if (!optional_props.empty()) {
+-            rule += " (";
+-            if (!required_props.empty()) {
+-                rule += " \",\" space ( ";
+-            }
+-
+-            std::function<std::string(size_t, bool)> get_recursive_refs = [&](size_t index, bool first_is_optional) {
+-                std::string res;
+-                const auto & property = optional_props[index];
+-                std::string comma_ref = "( \",\" space " + property.rule + " )";
+-                if (first_is_optional) {
+-                    res = comma_ref + (property.repeat ? "*" : "?");
+-                } else {
+-                    res = property.rule + (property.repeat ? " " + comma_ref + "*" : "");
++            struct optional_group {
++                std::string tail;
++                std::string first;
++            };
++            const bool needs_first = required_props.empty();
++            // Balance the nullable tails. A linear chain of omitted fields
++            // can exceed the sampler's left-recursion check at schema limits.
++            std::function<optional_group(size_t, size_t)> group = [&](size_t begin, size_t end) -> optional_group {
++                const auto & property = optional_props[begin];
++                if (end - begin == 1) {
++                    auto tail = _add_rule(property.rule + "-tail",
++                        "( \",\" space " + property.rule + " )" + (property.repeat ? "*" : "?"));
++                    auto first = property.rule + (property.repeat ? " " + tail : "");
++                    return {std::move(tail), std::move(first)};
+                 }
+-                if (index + 1 < optional_props.size()) {
+-                    res += " " + _add_rule(
+-                        property.rule + "-rest",
+-                        get_recursive_refs(index + 1, true)
+-                    );
++                const size_t middle = begin + (end - begin) / 2;
++                const auto left = group(begin, middle);
++                const auto right = group(middle, end);
++                const auto range = property.rule + "-optional-" + std::to_string(end - begin);
++                auto tail = _add_rule(range + "-tail", left.tail + " " + right.tail);
++                std::string first;
++                if (needs_first) {
++                    first = _add_rule(range + "-first",
++                        left.first + " " + right.tail + " | " + right.first);
+                 }
+-                return res;
++                return {std::move(tail), std::move(first)};
+             };
+ 
+-            for (size_t i = 0; i < optional_props.size(); i++) {
+-                if (i > 0) {
+-                    rule += " | ";
+-                }
+-                const auto alternative = get_recursive_refs(i, false);
+-                _check_grammar_bytes(rule.size(), alternative.size());
+-                rule += alternative;
+-            }
+-            if (!required_props.empty()) {
+-                rule += " )";
+-            }
+-            rule += " )?";
++            const auto body = group(0, optional_props.size());
++            rule += needs_first ? " (" + body.first + ")?" : " " + body.tail;
+         }
+ 
+         rule += " space \"}\"";

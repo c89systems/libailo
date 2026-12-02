@@ -11,19 +11,15 @@ size_t utf8_prefix(const char *data, size_t size, bool final) {
   while (i < size) {
     const auto first = static_cast<unsigned char>(data[i]);
     size_t count = 0;
-    uint32_t code = 0;
     if (first < 0x80) {
       ++i;
       continue;
     } else if (first >= 0xc2 && first <= 0xdf) {
       count = 2;
-      code = first & 0x1f;
     } else if (first >= 0xe0 && first <= 0xef) {
       count = 3;
-      code = first & 0x0f;
     } else if (first >= 0xf0 && first <= 0xf4) {
       count = 4;
-      code = first & 7;
     } else {
       throw failure(AILO_INVALID_ARGUMENT, "Text contains invalid UTF-8");
     }
@@ -32,7 +28,11 @@ size_t utf8_prefix(const char *data, size_t size, bool final) {
       if ((ch & 0xc0) != 0x80)
         throw failure(AILO_INVALID_ARGUMENT,
                       "Text contains invalid UTF-8 continuation");
-      code = (code << 6) | (ch & 0x3f);
+      if (j == 1 &&
+          ((first == 0xe0 && ch < 0xa0) || (first == 0xed && ch >= 0xa0) ||
+           (first == 0xf0 && ch < 0x90) || (first == 0xf4 && ch >= 0x90)))
+        throw failure(AILO_INVALID_ARGUMENT,
+                      "Text contains invalid Unicode scalar");
     }
     if (size - i < count) {
       if (!final)
@@ -40,10 +40,6 @@ size_t utf8_prefix(const char *data, size_t size, bool final) {
       throw failure(AILO_INVALID_ARGUMENT,
                     "Text ends inside a UTF-8 character");
     }
-    if ((count == 3 && code < 0x800) || (count == 4 && code < 0x10000) ||
-        code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff))
-      throw failure(AILO_INVALID_ARGUMENT,
-                    "Text contains invalid Unicode scalar");
     i += count;
   }
   return i;
@@ -58,7 +54,8 @@ text_stream::text_stream(std::vector<std::string> stop,
                          std::function<void(const char *, size_t)> sink)
     : stops(std::move(stop)), emit(std::move(sink)) {}
 
-bool text_stream::push(const std::string &piece, bool final, uint64_t origin) {
+bool text_stream::push(const std::string &piece, text_boundary boundary,
+                       uint64_t origin) {
   if (stopped)
     return true;
   if (!piece.empty()) {
@@ -75,7 +72,7 @@ bool text_stream::push(const std::string &piece, bool final, uint64_t origin) {
   for (const auto &stop : stops)
     match = std::min(match, carry.find(stop));
   size_t safe = match == std::string::npos ? carry.size() : match;
-  if (!final && match == std::string::npos)
+  if (boundary == text_boundary::more && match == std::string::npos)
     for (const auto &stop : stops)
       for (size_t n = std::min(stop.size() - 1, carry.size()); n; --n)
         if (carry.compare(carry.size() - n, n, stop, 0, n) == 0) {
@@ -83,7 +80,9 @@ bool text_stream::push(const std::string &piece, bool final, uint64_t origin) {
           break;
         }
   try {
-    safe = utf8_prefix(carry.data(), safe, final || match != std::string::npos);
+    safe = utf8_prefix(carry.data(), safe,
+                       boundary == text_boundary::complete ||
+                           match != std::string::npos);
   } catch (const failure &) {
     throw failure(AILO_MODEL_FAILED,
                   "Native output contains incomplete or invalid UTF-8");
@@ -94,10 +93,10 @@ bool text_stream::push(const std::string &piece, bool final, uint64_t origin) {
     start += safe;
   }
   carry.erase(0, safe);
-  if (match != std::string::npos) {
+  if (match != std::string::npos || boundary == text_boundary::truncated) {
     carry.clear();
     start = next;
-    stopped = true;
+    stopped = match != std::string::npos;
   }
   return stopped;
 }

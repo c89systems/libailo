@@ -44,12 +44,13 @@ void tool_output_stream::push(const char *data, size_t size, uint64_t origin) {
       pending += data[offset++];
       next = origin + offset;
       while (plan.open.compare(0, pending.size(), pending) != 0) {
-        (void)text.push(pending.substr(0, 1), false, pending_start);
+        (void)text.push(pending.substr(0, 1), text_boundary::more,
+                        pending_start);
         pending.erase(0, 1);
         ++pending_start;
       }
       if (pending == plan.open) {
-        (void)text.push({}, true);
+        (void)text.push({}, text_boundary::complete);
         pending.clear();
         if (calls >= plan.limit || plan.names.empty() ||
             (plan.format.array && calls))
@@ -83,7 +84,9 @@ void tool_output_stream::finish(bool truncated) {
   if (truncated && !calls &&
       (plan.choice == AILO_TOOLS_REQUIRED || plan.choice == AILO_TOOLS_NAMED))
     pending.clear();
-  (void)text.push(pending, true, pending_start);
+  (void)text.push(
+      pending, truncated ? text_boundary::truncated : text_boundary::complete,
+      pending_start);
   pending.clear();
   if (!truncated && !calls &&
       (plan.choice == AILO_TOOLS_REQUIRED || plan.choice == AILO_TOOLS_NAMED))
