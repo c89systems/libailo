@@ -3,6 +3,11 @@ get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 string(RANDOM LENGTH 12 ALPHABET abcdef0123456789 random)
 set(work "${root}/build/tests/drivers-${random}")
 file(MAKE_DIRECTORY "${work}")
+file(READ "${root}/CMakePresets.json" presets)
+string(JSON preset_version GET "${presets}" version)
+if(preset_version GREATER 5)
+  message(FATAL_ERROR "CMake 3.24 supports preset schema up to version 5")
+endif()
 
 function(expect_preset preset expected)
   execute_process(COMMAND "${CMAKE_COMMAND}" "-DAILO_PRESET=${preset}" "-DAILO_PRESET_RESULT=${work}/preset"
