@@ -66,6 +66,22 @@ void grammar_contract(const llama_vocab *vocab) {
   CHECK(accepts(vocab, ref, "null"));
   CHECK(accepts(vocab, ref, "\"ok\""));
   CHECK(!accepts(vocab, ref, "3"));
+  const auto fragment =
+      compile(R"({"$defs":{"a /b":{"const":true}},"$ref":"#/$defs/a%20~1b"})");
+  CHECK(accepts(vocab, fragment, "true"));
+  CHECK(!accepts(vocab, fragment, "false"));
+  for (const char *malformed :
+       {R"({"$defs":{"a%":{"const":true}},"$ref":"#/$defs/a%"})",
+        R"({"$defs":{"a%2g":{"const":true}},"$ref":"#/$defs/a%2g"})"}) {
+    try {
+      compile(malformed);
+      CHECK(false);
+    } catch (const failure &e) {
+      CHECK(e.status == AILO_INVALID_ARGUMENT &&
+            std::string(e.what()).find("Malformed percent escape") !=
+                std::string::npos);
+    }
+  }
   const auto alt = compile(
       R"({"anyOf":[{"const":true},{"type":"string","enum":["a","b"]}]})");
   CHECK(accepts(vocab, alt, "true"));

@@ -6,6 +6,7 @@
 #include <json-schema-to-grammar.h>
 #include <nlohmann/json.hpp>
 #include <set>
+#include <string_view>
 
 namespace ailo {
 namespace client {
@@ -42,6 +43,31 @@ bool type_matches(const json &value, const std::string &type) {
   if (type == "null")
     return value.is_null();
   return false;
+}
+
+std::string reference_pointer(std::string_view fragment) {
+  const auto hex = [](unsigned char ch) {
+    if (ch >= '0' && ch <= '9')
+      return ch - '0';
+    ch |= 0x20;
+    return ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : -1;
+  };
+  std::string decoded;
+  decoded.reserve(fragment.size());
+  for (size_t i = 0; i < fragment.size(); ++i) {
+    if (fragment[i] != '%') {
+      decoded.push_back(fragment[i]);
+      continue;
+    }
+    if (fragment.size() - i < 3)
+      invalid("Malformed percent escape in JSON schema reference");
+    const int high = hex(fragment[i + 1]), low = hex(fragment[i + 2]);
+    if (high < 0 || low < 0)
+      invalid("Malformed percent escape in JSON schema reference");
+    decoded.push_back(static_cast<char>(high * 16 + low));
+    i += 2;
+  }
+  return decoded;
 }
 
 class normalizer {
@@ -104,8 +130,9 @@ public:
       const auto ref = out["$ref"].get<std::string>();
       if (ref.empty() || ref[0] != '#')
         unsupported();
+      const auto pointer = reference_pointer(std::string_view(ref).substr(1));
       try {
-        return visit(root.at(json::json_pointer(ref.substr(1))), depth + 1);
+        return visit(root.at(json::json_pointer(pointer)), depth + 1);
       } catch (const json::exception &) {
         invalid("JSON schema reference does not resolve in this document");
       }
