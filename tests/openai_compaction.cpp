@@ -306,6 +306,16 @@ void media_provenance_after_rebase(ailo_client *client) {
                                            self.conversation_identity);
   verify_compaction_binding(*opened, rebased.items.data(), rebased.items.size(),
                             1);
+  const removed_conversation_ids removed{"photo"};
+  openai_request filtered(openai_protocol::responses, replay.data(),
+                          replay.size(), self.id);
+  CHECK(!api_expand_compaction(self, filtered, false, &removed));
+  CHECK(filtered.items.size() == 2 && filtered.instruction_items == 1 &&
+        filtered.items[1].kind == AILO_ITEM_MESSAGE &&
+        filtered.items[1].content_count == 1 &&
+        std::string_view(
+            static_cast<const char *>(filtered.items[1].content[0].data),
+            filtered.items[1].content[0].size) == "Continue");
   const auto facts = parse_summary(opened->summary, opened->source_items);
   CHECK(facts.size() == 1 && facts[0].media == media && facts[0].source == 1);
 }
@@ -742,6 +752,45 @@ void import_checkpoint_conversation(const std::string &path,
           R"({"items":[{"type":"function_call_output","call_id":"call_pending","output":"new result"}]})") ==
       AILO_OK);
 
+  receiver = use_store("removed");
+  CHECK(
+      handle(
+          "POST", "/v1/conversations",
+          R"({"items":[{"id":"archive_anchor","role":"user","content":"Archived branch."},{"type":"function_call","id":"embedded_call","call_id":"call_pending","name":"lookup","arguments":"{}"}]})") ==
+      AILO_OK);
+  const std::string removed_id = info.id;
+  const auto removed_path = "/v1/conversations/" + removed_id;
+  const auto removed_items = removed_path + "/items";
+  CHECK(handle("POST", removed_items, "{\"items\":[" + encoded + "]}") ==
+        AILO_OK);
+  CHECK(handle("DELETE", removed_items + "/embedded_call", {}) == AILO_OK);
+  CHECK(handle("GET", removed_items + "/embedded_call", {}) == AILO_NOT_FOUND);
+  receiver = create(path, profile, owner, tool_template);
+  CHECK(handle("POST", removed_path,
+               R"({"metadata":{"round":"after-delete"}})") == AILO_OK);
+  const auto reject_removed_result = [&] {
+    CHECK(
+        handle(
+            "POST", removed_items,
+            R"({"items":[{"type":"function_call_output","call_id":"call_pending","output":"stale"}]})") ==
+            AILO_INVALID_ARGUMENT &&
+        !info.stored && !info.started);
+  };
+  reject_removed_result();
+  for (const char *text : {"Continue.", "Continue again."}) {
+    CHECK(handle("POST", "/v1/responses",
+                 "{\"conversation\":\"" + removed_id + "\",\"input\":\"" +
+                     text + R"(","store":true,"max_output_tokens":2})") ==
+          AILO_OK);
+  }
+  const std::string retained_id = info.id;
+  CHECK(handle("GET", "/v1/responses/" + retained_id + "/input_items", {}) ==
+            AILO_OK &&
+        seen.bytes.find("embedded_user") != std::string::npos &&
+        seen.bytes.find("embedded_call") == std::string::npos);
+  CHECK(handle("DELETE", removed_items + "/archive_anchor", {}) == AILO_OK);
+  reject_removed_result();
+
   receiver = use_store("large");
   CHECK(
       handle(
@@ -813,7 +862,7 @@ void triggered_cases(const std::string &path, ailo_openai_config profile,
   output seen;
   ailo_api_info info{};
   auto pending = std::string(
-      R"({"model":"local-model","input":[{"id":"embedded_user","role":"user","content":"Use the tool."},{"type":"function_call","call_id":"call_pending","name":"lookup","arguments":"{}"}]})");
+      R"({"model":"local-model","input":[{"id":"embedded_user","role":"user","content":"Use the tool."},{"type":"function_call","id":"embedded_call","call_id":"call_pending","name":"lookup","arguments":"{}"}]})");
   auto pending_client = create(path, profile, owner, tool_template);
   CHECK(pending_client->response_compact(pending_client.get(), pending.data(),
                                          pending.size(), output::send, &seen,

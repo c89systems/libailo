@@ -124,6 +124,7 @@ void state_header(wire_json &out, const conversation_snapshot &snapshot) {
   out.boolean(snapshot.deleted);
   out.key("ailo_rebuild");
   out.boolean(snapshot.rebuild);
+  api_write_removed_conversation_ids(out, snapshot);
 }
 ailo_conversation_change change(openai_state &owner,
                                 const conversation_snapshot &s,
@@ -219,6 +220,7 @@ load_conversation(openai_state &owner, const char *id,
   s->revision = state.record_revision;
   s->deleted = state.record_deleted;
   s->rebuild = state.record_rebuild;
+  s->removed_ids = std::move(state.record_removed_ids);
   if (!s->revision || s->revision == std::numeric_limits<uint64_t>::max())
     throw failure(AILO_OUT_OF_RANGE,
                   "Invalid or exhausted conversation revision");
@@ -258,6 +260,17 @@ std::string read_replay_archive(openai_state &owner,
   return bytes;
 }
 } // namespace
+void api_write_removed_conversation_ids(wire_json &out,
+                                        const conversation_snapshot &s) {
+  if (s.removed_ids.empty())
+    return;
+  out.key("ailo_removed_item_ids");
+  out.array();
+  for (const auto &id : s.removed_ids)
+    out.string(id);
+  out.end_array();
+}
+
 void api_conversation_header(wire_json &out, const conversation_snapshot &s) {
   out.object();
   out.key("id");
@@ -550,7 +563,7 @@ void validate_history(state &self, const conversation_snapshot &snapshot,
               read_replay_archive(owner, snapshot, openai_item_limit);
           openai_request replay(openai_protocol::responses, bytes.data(),
                                 bytes.size(), self.id, "input");
-          api_expand_compaction(self, replay);
+          api_expand_compaction(self, replay, false, &snapshot.removed_ids);
           history = {};
           for (const auto &item : replay.items)
             if (item.id && ids.count(item.id))
@@ -617,7 +630,8 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     imported_checkpoint = compacted(request.items);
     if (imported_checkpoint)
       api_require_replay_storage(self, true);
-    replaced_window = api_expand_compaction(self, request);
+    replaced_window =
+        api_expand_compaction(self, request, false, &s->removed_ids);
     if (appending && imported_checkpoint && !replaced_window) {
       // This complete standalone window was authenticated at its supplied
       // offsets. Any archived canonical prefix would shift its bound positions.
@@ -635,7 +649,10 @@ void manage(state &self, ailo_conversation_action action, const char *id,
   if (action == AILO_CONVERSATION_DELETE) {
     s->deleted = true;
     s->metadata.clear();
+    s->removed_ids.clear();
   }
+  if (action == AILO_CONVERSATION_DELETE_ITEM && !s->deleted)
+    s->removed_ids.insert(item_id);
   std::unique_ptr<openai_request> saved_input;
   std::unique_ptr<openai_request> saved_output;
   if (action == AILO_CONVERSATION_UPDATE ||

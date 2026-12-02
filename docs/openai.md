@@ -393,6 +393,9 @@ replayable input. An imported automatic window becomes the active checkpoint
 while earlier rows remain readable in the archive. A Responses request that
 posts an automatic replacement lists its new input in the response's input
 items. Earlier archive rows remain available through the conversation listing.
+The encrypted conversation state remembers deleted item IDs. Replay of an
+imported window skips those items and restores the remaining inputs and outputs.
+It drops older semantic summaries that may contain text from the deleted items.
 
 The bounded inference checkpoint is distinct from the full durable item archive.
 Context decoding uses the same 64 MiB and 4096 item and part limits as retained

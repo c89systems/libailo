@@ -178,7 +178,8 @@ sealed_summary api_automatic_window(state &self,
   return seal(self, window.views(), &output, id);
 }
 bool api_expand_compaction(state &self, openai_request &request,
-                           bool automatic_only) {
+                           bool automatic_only,
+                           const removed_conversation_ids *removed) {
   size_t position = request.items.size();
   for (size_t i = 0; i < request.items.size(); ++i)
     if (request.items[i].kind == AILO_ITEM_COMPACTION)
@@ -196,26 +197,9 @@ bool api_expand_compaction(state &self, openai_request &request,
     return false;
   const size_t cut = token_position(decoded.items, false),
                count = decoded.items.size(), prefix = request.instruction_items;
-  // A triggered compact of an already-small window still returns an opaque,
-  // replayable checkpoint. The outer authenticated envelope contains the whole
-  // canonical window; there is no inner semantic summary in this case.
-  if (cut == count) {
-    if (!decoded.record_automatic)
-      invalid();
-    transcript expanded;
-    for (size_t i = 0; i < prefix; ++i)
-      add(expanded, request.items[i]);
-    for (const auto &item : decoded.items)
-      add(expanded, item);
-    openai_request output(openai_protocol::responses, plain.bytes.data(),
-                          plain.bytes.size(), self.id, "output");
-    for (const auto &item : output.items)
-      add(expanded, item);
-    for (size_t i = position + 1; i < request.items.size(); ++i)
-      add(expanded, request.items[i]);
-    bind_request(request, std::move(expanded));
-    return true;
-  }
+  // An automatic checkpoint of a small window may carry only original items.
+  if (cut == count && !decoded.record_automatic)
+    invalid();
   if (!decoded.record_automatic) {
     (void)token_position(request.items, false);
     if (position != prefix + cut || count > request.items.size() - prefix)
@@ -233,41 +217,63 @@ bool api_expand_compaction(state &self, openai_request &request,
         invalid();
     }
   }
-  auto payload = self.compactor->open(decoded.items[cut].id,
-                                      decoded.items[cut].encrypted_content,
-                                      self.conversation_identity, &self);
-  verify_compaction_binding(*payload, decoded.items.data(), count, cut);
-  if (prefix > 4096 - payload->source_items)
-    throw failure(
-        AILO_OUT_OF_RANGE,
-        "Responses instruction prefix exceeds its compaction item budget");
-  shift_sources(*payload, prefix, false, self.compactor->max_item_bytes);
-  std::vector<compaction_digest> retained;
-  for (size_t i = 0; i < prefix; ++i)
-    retained.push_back(fingerprint(request.items[i]));
-  retained.insert(retained.end(), payload->retained.begin(),
-                  payload->retained.end());
-  payload->retained = std::move(retained);
-  payload->cut += prefix;
-  payload->source_items += prefix;
-  const auto native =
-      self.compactor->seal(*payload, self.conversation_identity, &self);
+  const bool keep_summary = !removed || removed->empty();
+  sealed_summary native;
+  if (cut < count) {
+    auto payload = self.compactor->open(decoded.items[cut].id,
+                                        decoded.items[cut].encrypted_content,
+                                        self.conversation_identity, &self);
+    verify_compaction_binding(*payload, decoded.items.data(), count, cut);
+    // A summary may contain deleted source text without its original ID.
+    // Authenticate the old window, then restore only its surviving items.
+    if (keep_summary) {
+      if (prefix > 4096 - payload->source_items)
+        throw failure(
+            AILO_OUT_OF_RANGE,
+            "Responses instruction prefix exceeds its compaction item budget");
+      shift_sources(*payload, prefix, false, self.compactor->max_item_bytes);
+      std::vector<compaction_digest> retained;
+      for (size_t i = 0; i < prefix; ++i)
+        retained.push_back(fingerprint(request.items[i]));
+      retained.insert(retained.end(), payload->retained.begin(),
+                      payload->retained.end());
+      payload->retained = std::move(retained);
+      payload->cut += prefix;
+      payload->source_items += prefix;
+      native =
+          self.compactor->seal(*payload, self.conversation_identity, &self);
+    }
+  }
   transcript expanded;
+  removed_conversation_ids removed_calls;
+  const auto restore = [&](const ailo_item &item) {
+    if (removed && item.id && removed->count(item.id)) {
+      if (item.kind == AILO_ITEM_FUNCTION_CALL && item.call_id)
+        removed_calls.insert(item.call_id);
+      return;
+    }
+    if (item.kind == AILO_ITEM_FUNCTION_RESULT && item.call_id &&
+        removed_calls.count(item.call_id))
+      return;
+    add(expanded, item);
+  };
   for (size_t i = 0; i < prefix; ++i)
     add(expanded, request.items[i]);
   for (size_t i = 0; i < count; ++i) {
     auto item = decoded.items[i];
     if (i == cut) {
+      if (!keep_summary)
+        continue;
       item.id = native.id.c_str();
       item.encrypted_content = native.encrypted_content.c_str();
     }
-    add(expanded, item);
+    restore(item);
   }
   if (decoded.record_automatic) {
     openai_request output(openai_protocol::responses, plain.bytes.data(),
                           plain.bytes.size(), self.id, "output");
     for (const auto &i : output.items)
-      add(expanded, i);
+      restore(i);
   }
   const size_t suffix =
       decoded.record_automatic ? position + 1 : prefix + count;

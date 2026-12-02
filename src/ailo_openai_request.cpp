@@ -946,6 +946,16 @@ class decoder {
         expect(k, kind::boolean);
         (field == "ailo_deleted" ? out.record_deleted : out.record_rebuild) =
             v == "1";
+      } else if (field == "ailo_removed_item_ids" &&
+                 !std::strcmp(selected_items, "__header__")) {
+        if (p.size() == 1)
+          expect(k, kind::array);
+        else {
+          expect(k, kind::string);
+          text_limit(v, 256, true);
+          if (p.size() != 2 || !out.record_removed_ids.insert(v).second)
+            invalid("Invalid removed conversation item IDs");
+        }
       } else if (p.size() == 1 && field == "id") {
         expect(k, kind::string);
         text_limit(v, 256, true);

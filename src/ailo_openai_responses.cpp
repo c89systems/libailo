@@ -767,6 +767,7 @@ class response_writer {
     if (conversation_state) {
       input.key("ailo_revision");
       input.number(conversation->revision + 1);
+      api_write_removed_conversation_ids(input, *conversation);
       if (conversation->replacement_checkpoint) {
         input.key("ailo_automatic");
         input.boolean(true);
@@ -1256,7 +1257,8 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
         // An authenticated automatic checkpoint supplies its entire context.
         // Give its suffix the assigned archive IDs without reading old rows.
         api_replay_conversation(call.self, request, *conversation, true);
-        replaced_window = api_expand_compaction(call.self, request, true);
+        replaced_window = api_expand_compaction(call.self, request, true,
+                                                &conversation->removed_ids);
       }
       if (conversation && !replaced_window)
         api_replay_conversation(call.self, request, *conversation);
@@ -1268,8 +1270,14 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
         api_require_replay_storage(call.self, conversation != nullptr);
       if (request.automatic_compaction || request.compaction_trigger)
         call.self.ensure_replay_compactor();
-      if (!replaced_window)
-        replaced_window = api_expand_compaction(call.self, request);
+      if (!replaced_window) {
+        const auto *removed =
+            conversation && (posted_checkpoint || conversation->rebuild)
+                ? &conversation->removed_ids
+                : nullptr;
+        replaced_window =
+            api_expand_compaction(call.self, request, false, removed);
+      }
       if (conversation && replaced_window)
         conversation->replacement_checkpoint = true;
       api_expand_reasoning(call.self, request);
