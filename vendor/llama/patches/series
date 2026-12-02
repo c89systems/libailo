@@ -14,3 +14,4 @@
 0014-avoid-json-pointer-key-comparison.patch
 0015-isolate-system-info-by-thread.patch
 0016-bound-schema-grammar-output.patch
+0017-match-decoded-schema-property-names.patch

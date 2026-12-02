@@ -133,6 +133,26 @@ void grammar_contract(const llama_vocab *vocab) {
   const auto defaults =
       compile(R"({"type":"object","properties":{"x":{"type":"boolean"}}})");
   CHECK(accepts(vocab, defaults, "{\"z\":1}"));
+  const auto star = compile(
+      R"({"type":"object","properties":{"*":{"type":"boolean"}},"required":["*"]})");
+  CHECK(accepts(vocab, star, R"({"*":true,"x":1})"));
+  CHECK(!accepts(vocab, star, R"({"*":1})"));
+  CHECK(!accepts(vocab, star, R"({"x":1})"));
+
+  const auto escaped = compile(
+      R"({"type":"object","properties":{"x":{"type":"boolean"},"xyz":{"type":"boolean"},"\u00e9":{"type":"boolean"},"\uD83D\uDE03":{"type":"boolean"},"\n":{"type":"boolean"}},"additionalProperties":{"type":"integer"}})");
+  for (const char *name : {"x", R"(\u0078)", R"(\u0078yz)", R"(\u00E9)",
+                           R"(\uD83d\uDe03)", R"(\u000a)", R"(\n)"}) {
+    const std::string key = std::string("{\"") + name + "\":";
+    CHECK(accepts(vocab, escaped, key + "true}"));
+    CHECK(!accepts(vocab, escaped, key + "1}"));
+  }
+  for (const char *other : {"", R"(\u0078y)", R"(\u0078yaw)", R"(\u0079)",
+                            R"(\uD83D\uDE04)", R"(\uD83E\uDE03)"}) {
+    const std::string key = std::string("{\"") + other + "\":";
+    CHECK(accepts(vocab, escaped, key + "1}"));
+    CHECK(!accepts(vocab, escaped, key + "true}"));
+  }
   for (
       const char *invalid :
       {R"({"type":"number","minimum":1})",
