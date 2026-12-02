@@ -149,6 +149,18 @@ int main(int argc, char **argv) {
     }
     request.tool_choice = AILO_TOOLS_REQUIRED;
     request.tool_name = nullptr;
+    for (const std::string opening : {"[call]", "[0]"}) {
+      auto source = std::string(tool_template);
+      source.replace(source.find("<call>"), 6, opening);
+      source.replace(source.find("</call>"), 7, "[/call]");
+      auto bracketed = prepare_tools(request);
+      qualify_tools(bracketed, source.c_str(), vocab);
+      CHECK(bracketed.open == opening && bracketed.close == "[/call]" &&
+            !bracketed.format.array);
+      CHECK(accepts(vocab, tool_grammar(bracketed, request),
+                    opening + call.substr(6, call.size() - 13) + "[/call]"));
+    }
+
     const ailo_function_tool named_function{"function", "A key named function",
                                             R"({"const":{"answer":4}})", 1};
     auto collision = request;

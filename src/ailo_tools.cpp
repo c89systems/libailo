@@ -152,6 +152,94 @@ json envelope_schema(const tool_plan &plan, const function_tool &tool) {
           {"required", required},
           {"additionalProperties", false}};
 }
+
+tool_json_format probe_format(json value, const std::string &name) {
+  tool_json_format format;
+  format.array = value.is_array();
+  if (format.array) {
+    if (value.size() != 1)
+      unsupported();
+    value = value[0];
+  }
+  if (!value.is_object())
+    unsupported();
+  format.id.clear();
+  for (const auto &field : value.items())
+    if (field.value() == "ailo.probe.call.0")
+      format.id = field.key();
+  const auto probe_arguments = [](const json &candidate) {
+    const auto key = candidate.find("ailo_probe_key");
+    return key != candidate.end() && *key == "ailo_probe_value";
+  };
+  const auto name_keyed = [&](const json &candidate) {
+    const auto key = candidate.find(name);
+    return key != candidate.end() && probe_arguments(*key);
+  };
+  // A name-keyed tool can itself be named "function".
+  if (!name_keyed(value) && value.contains("function") &&
+      value["function"].is_object()) {
+    format.wrapper = "function";
+    value = value["function"];
+  }
+  if (name_keyed(value)) {
+    format.name_is_key = true;
+    format.id.clear();
+  } else {
+    bool found_name = false, found_args = false;
+    for (const auto &field : value.items()) {
+      if (field.value() == name) {
+        format.name = field.key();
+        found_name = true;
+      }
+      if (probe_arguments(field.value())) {
+        format.arguments = field.key();
+        found_args = true;
+      }
+    }
+    if (!found_name || !found_args)
+      unsupported();
+  }
+  return format;
+}
+
+struct rendered_envelope {
+  size_t start, end;
+  tool_json_format format;
+};
+rendered_envelope probe_envelope(const std::string &rendered,
+                                 const std::string &name) {
+  auto visitor = lonejson_default_path_value_visitor();
+  visitor.object_end =
+      visitor.array_end = [](void *user, const lonejson_value_path *path,
+                             lonejson_error *) -> lonejson_status {
+    if (!path->segment_count)
+      *static_cast<bool *>(user) = true;
+    return LONEJSON_STATUS_OK;
+  };
+  // A literal marker may begin with or contain brackets. Only a value with
+  // this call's probe name and arguments can identify the JSON envelope.
+  for (size_t start = rendered.find_first_of("{[");
+       start != std::string::npos && start <= 128;
+       start = rendered.find_first_of("{[", start + 1)) {
+    try {
+      bool done = false;
+      json_stream parser(visitor, &done, 16384);
+      size_t end = start;
+      while (end < rendered.size() && !done)
+        parser.push(rendered.data() + end++, 1);
+      parser.finish();
+      return {
+          start, end,
+          probe_format(json::parse(rendered.substr(start, end - start)), name)};
+    } catch (const failure &error) {
+      if (error.status != AILO_MODEL_FAILED && error.status != AILO_UNSUPPORTED)
+        throw;
+    } catch (const json::parse_error &) {
+      // Continue scanning within the bounded marker prefix.
+    }
+  }
+  unsupported();
+}
 } // namespace
 
 tool_plan prepare_tools(const ailo_request &request) {
@@ -238,72 +326,12 @@ void qualify_tools(tool_plan &plan, const char *source,
   try {
     const auto &name = plan.definitions.front().name;
     const auto single = probe_output(plan, source, vocab, 1, name);
-    const auto start = single.find_first_of("{[");
-    if (start == std::string::npos || start > 128)
-      unsupported();
-    bool done = false;
-    auto visitor = lonejson_default_path_value_visitor();
-    visitor.object_end =
-        visitor.array_end = [](void *user, const lonejson_value_path *path,
-                               lonejson_error *) -> lonejson_status {
-      if (!path->segment_count)
-        *static_cast<bool *>(user) = true;
-      return LONEJSON_STATUS_OK;
-    };
-    json_stream parser(visitor, &done, 16384);
-    size_t end = start;
-    while (end < single.size() && !done)
-      parser.push(single.data() + end++, 1);
-    parser.finish();
-    auto value = json::parse(single.substr(start, end - start));
-    plan.format.array = value.is_array();
-    if (plan.format.array) {
-      if (value.size() != 1)
-        unsupported();
-      value = value[0];
-    }
-    if (!value.is_object())
-      unsupported();
-    plan.format.id.clear();
-    for (const auto &field : value.items())
-      if (field.value() == "ailo.probe.call.0")
-        plan.format.id = field.key();
-    const auto probe_arguments = [](const json &candidate) {
-      const auto key = candidate.find("ailo_probe_key");
-      return key != candidate.end() && *key == "ailo_probe_value";
-    };
-    const auto name_keyed = [&](const json &candidate) {
-      const auto key = candidate.find(name);
-      return key != candidate.end() && probe_arguments(*key);
-    };
-    // A name-keyed tool can itself be named "function".
-    if (!name_keyed(value) && value.contains("function") &&
-        value["function"].is_object()) {
-      plan.format.wrapper = "function";
-      value = value["function"];
-    }
-    if (name_keyed(value)) {
-      plan.format.name_is_key = true;
-      plan.format.id.clear();
-    } else {
-      bool found_name = false, found_args = false;
-      for (const auto &field : value.items()) {
-        if (field.value() == name) {
-          plan.format.name = field.key();
-          found_name = true;
-        }
-        if (probe_arguments(field.value())) {
-          plan.format.arguments = field.key();
-          found_args = true;
-        }
-      }
-      if (!found_name || !found_args)
-        unsupported();
-    }
-    plan.open = single.substr(0, start);
+    auto envelope = probe_envelope(single, name);
+    plan.format = std::move(envelope.format);
+    plan.open = single.substr(0, envelope.start);
     while (!plan.open.empty() && white(plan.open.back()))
       plan.open.pop_back();
-    plan.close = trim(single.substr(end));
+    plan.close = trim(single.substr(envelope.end));
     if (plan.open.empty() || plan.open.size() > 128 || plan.close.size() > 128)
       unsupported();
     for (unsigned char ch : plan.open + plan.close)
