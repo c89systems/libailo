@@ -28,6 +28,24 @@ for ((i=0; i<60; ++i)); do
 done
 [[ -S "$work/pipewire-0" ]]
 
+if [[ "$mode" == startup-disconnect ]]; then
+  # With no sink or session manager, playback cannot enter STREAMING.
+  "$example" --playback-startup-disconnect "$work/ready" >"$work/example.log" 2>&1 &
+  speaker=$!
+  for ((i=0; i<80; ++i)); do
+    [[ ! -f "$work/ready" ]] || break
+    kill -0 "$speaker"
+    sleep 0.05
+  done
+  [[ -f "$work/ready" ]] || { cat "$work/example.log" >&2; exit 1; }
+  kill "$server"
+  wait "$server" || :
+  server=
+  wait "$speaker" || { cat "$work/example.log" >&2; exit 1; }
+  speaker=
+  exit 0
+fi
+
 wireplumber --profile=policy >"$work/manager.log" 2>&1 &
 manager=$!
 sink='{ factory.name = support.null-audio-sink node.name = tts-fixture-sink media.class = Audio/Sink audio.position = [ FL FR ] object.linger = true }'
@@ -47,7 +65,10 @@ done
 pw-link -l | grep -F 'tts-fixture-recorder:'
 
 assets=("$model" af_heart)
-if [[ "$mode" == tty ]]; then
+if [[ "$mode" == long-write ]]; then
+  "$example" --playback-long-write >"$work/example.log" 2>&1 ||
+    { cat "$work/example.log" "$work/record.log" >&2; exit 1; }
+elif [[ "$mode" == tty ]]; then
   mkfifo "$work/keys"
   exec 3<>"$work/keys"
   printf -v command ' %q' "$example" "${assets[@]}"
@@ -118,5 +139,7 @@ od -An -v -t d2 "$work/monitor.pcm" |
   END {
     printf "%d audible samples, longest interior quiet interval %.3f s\n",
            audible, gap / 24000;
+    if (mode == "long-write")
+      exit (audible < 323000 || audible > 325000 || gap > 500);
     exit (audible < 12000 || (mode == "realtime" && gap > 28800));
   }'

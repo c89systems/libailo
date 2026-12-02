@@ -1,11 +1,13 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #define _GNU_SOURCE
 #include "ailo/tts.h"
+#include "ailo/audio_playback.h"
 #include "ailo/speech.h"
 
 #include <float.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -437,11 +439,64 @@ static void *worker(void *user) {
   return NULL;
 }
 
+static int playback_long_write(void) {
+  const size_t frames = 27 * AILO_TTS_SAMPLE_RATE / 2;
+  ailo_audio_playback *playback = NULL;
+  ailo_error error = {0};
+  float *pcm = malloc(frames * sizeof(*pcm));
+  size_t i;
+  int ok = 0;
+  if (!pcm)
+    return 1;
+  for (i = 0; i < frames; ++i)
+    pcm[i] = 0.25f;
+  if (check(ailo_audio_playback_open(&playback, &error) == AILO_OK,
+            "Could not open playback", &error) &&
+      check(playback->write(playback, pcm, frames) == 1,
+            "Long write timed out while PCM was playing", NULL))
+    ok = check(playback->drain(playback, &error) == AILO_OK,
+               "Could not drain playback", &error);
+  free(pcm);
+  ailo_audio_playback_close(playback);
+  return !ok;
+}
+
+static int playback_startup_disconnect(const char *ready_path) {
+  ailo_audio_playback *playback = NULL;
+  ailo_error error = {0};
+  struct timespec interval = {0, 20000000};
+  float sample = 0.25f;
+  unsigned attempt;
+  FILE *ready;
+  int ok = 0;
+  if (!check(ailo_audio_playback_open(&playback, &error) == AILO_OK,
+             "Could not open playback", &error))
+    return 1;
+  ready = fopen(ready_path, "w");
+  if (!ready || fclose(ready))
+    goto done;
+  for (attempt = 0; attempt < 125; ++attempt) {
+    nanosleep(&interval, NULL);
+    if (playback->write(playback, NULL, 0) < 0)
+      break;
+  }
+  ok = check(attempt < 125 && playback->write(playback, &sample, 1) < 0 &&
+                 playback->drain(playback, &error) == AILO_IO_FAILED,
+             "Playback did not report the startup disconnect", &error);
+done:
+  playback->close(playback);
+  return !ok;
+}
+
 int main(int argc, char **argv) {
   pthread_attr_t attr;
   pthread_t thread;
   arguments args;
   int error;
+  if (argc == 2 && strcmp(argv[1], "--playback-long-write") == 0)
+    return playback_long_write();
+  if (argc == 3 && strcmp(argv[1], "--playback-startup-disconnect") == 0)
+    return playback_startup_disconnect(argv[2]);
   if (argc <= 2)
     return run(argc, argv);
   if (pthread_attr_init(&attr))

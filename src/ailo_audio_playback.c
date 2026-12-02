@@ -32,12 +32,12 @@ static int playback_write(ailo_audio_playback *self, const float *pcm,
 static void playback_state(void *user, enum pw_stream_state old_state,
                            enum pw_stream_state state, const char *message) {
   struct audio_playback_state *p = user;
-  (void)old_state;
   (void)message;
   if (state == PW_STREAM_STATE_STREAMING)
     p->started = 1;
   if (state == PW_STREAM_STATE_ERROR ||
-      (state == PW_STREAM_STATE_UNCONNECTED && p->started))
+      (state == PW_STREAM_STATE_UNCONNECTED &&
+       old_state != PW_STREAM_STATE_UNCONNECTED))
     p->failed = 1;
   pw_thread_loop_signal(p->loop, false);
 }
@@ -163,16 +163,25 @@ failed:
 int ailo_audio_playback_write(void *user, const float *pcm, size_t frames) {
   ailo_audio_playback *self = user;
   struct audio_playback_state *p = self ? self->state : NULL;
-  struct timespec deadline;
-  if (!p || (!pcm && frames) ||
-      pw_thread_loop_get_time(p->loop, &deadline, PLAYBACK_TIMEOUT_NS) < 0)
+  int ok;
+  if (!p || (!pcm && frames))
     return -1;
 
   pw_thread_loop_lock(p->loop);
   while (!p->failed && !p->sealed && frames) {
     if (p->queued == PLAYBACK_FRAMES) {
-      if (pw_thread_loop_timed_wait_full(p->loop, &deadline) < 0)
-        break;
+      struct timespec deadline;
+      int waited;
+      /* Allow the device a full timeout to make room for more samples.
+       * Signals that leave the queue full do not extend that wait. */
+      if (pw_thread_loop_get_time(p->loop, &deadline, PLAYBACK_TIMEOUT_NS) < 0)
+        goto done;
+      do {
+        waited = pw_thread_loop_timed_wait_full(p->loop, &deadline);
+      } while (waited >= 0 && !p->failed && !p->sealed &&
+               p->queued == PLAYBACK_FRAMES);
+      if (waited < 0 && p->queued == PLAYBACK_FRAMES)
+        goto done;
       continue;
     }
     const size_t at = (p->read_at + p->queued) % PLAYBACK_FRAMES;
@@ -183,7 +192,8 @@ int ailo_audio_playback_write(void *user, const float *pcm, size_t frames) {
     pcm += count;
     frames -= count;
   }
-  const int ok = !p->failed && !p->sealed && frames == 0;
+done:
+  ok = !p->failed && !p->sealed && frames == 0;
   pw_thread_loop_unlock(p->loop);
   return ok ? 1 : -1;
 }
