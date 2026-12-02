@@ -2,10 +2,11 @@
 
 Audit on 2026-11-03, with JSON/storage updates on 2026-11-08 and coordinated
 cpkt/cpktmisc/lonejson/liblockdc upgrades on 2026-11-11 and lonejson 0.50.0
-on 2026-11-12, followed by cpkt 0.8.0 on 2026-11-14 and lonejson 0.51.0 on
-2026-12-02.
-`cmake/dependencies.json` records the authoritative URLs and
-SHA-256 values. Select stable releases and published version tags; exclude
+on 2026-11-12, followed by cpkt 0.8.0 on 2026-11-14 and lonejson 0.52.0
+and libknurl 0.7.0 on 2026-12-02.
+`cmake/dependencies.json` and `cmake/server-dependencies.json` record the
+authoritative URLs and SHA-256 values. Select stable releases and published
+version tags; exclude
 prereleases and development branches. SDKs come from release assets, including
 liblockdc; no adjacent dependency repository is built here.
 
@@ -27,7 +28,8 @@ changes the receiver layouts from ABI 9 to ABI 10.
 | Vulkan loader | SDK 1.4.363.0 | [1.4.367](https://github.com/KhronosGroup/Vulkan-Loader/tree/v1.4.367) |
 | SPIRV-LLVM-Translator | 23.1.0 | [23.1.3](https://github.com/KhronosGroup/SPIRV-LLVM-Translator/releases/tag/v23.1.3) |
 | llama.cpp | v0.8.0 | Already current: [stable v0.8.0](https://github.com/ggml-org/llama.cpp/releases/tag/v0.8.0) |
-| lonejson | 0.50.0 | [0.51.0](https://github.com/c89systems/lonejson/releases/tag/v0.51.0), ABI 29 |
+| lonejson | 0.51.0 | [0.52.0](https://github.com/c89systems/lonejson/releases/tag/v0.52.0), ABI 29 |
+| libknurl (server only) | 0.5.0 | [0.7.0](https://github.com/c89systems/libknurl/releases/tag/v0.7.0), ABI 0 |
 | SPIRV-Tools | 2026.4 | Already current: [2026.4](https://github.com/KhronosGroup/SPIRV-Tools/releases/tag/v2026.4) |
 | SPIR-V headers | SDK 1.4.363.0 | Latest SDK tag; Tools uses its own exact [released DEPS revision](https://github.com/KhronosGroup/SPIRV-Tools/blob/v2026.4/DEPS), `496543121ce6419f23d6fa5d7194ba66c36212d2` |
 | Translator SPIR-V headers | Shared the Tools input | Exact revision `cb42dec3830d3ac67fa449ecdc0c0f73d5e74498` required by [Translator 23.1.3](https://github.com/KhronosGroup/SPIRV-LLVM-Translator/blob/v23.1.3/spirv-headers-tag.conf) |
@@ -49,10 +51,10 @@ The optional cpktdb package is
 not consumed by libailo or required by the selected core storage SDK components.
 No database SDK is added to this dependency set.
 
-Lonejson 0.51.0 delivers SSE data as it arrives and fixes fragmented mapped
-keys, UTF-8 visitor chunks and callback error propagation. Its shared ABI
-remains 29. The build downloads 0.51.0 by default. SDK consumers require
-lonejson 0.50.0 or a compatible newer release.
+The build downloads lonejson 0.52.0, which declares CMake minimum and range
+compatibility within ABI 29. SDK consumers require lonejson 0.50.0 or a
+compatible newer release. The server uses libknurl 0.7.0's CMake package to
+resolve its static dependency on the same lonejson SDK.
 Liblockdc 0.31.0's minimum lonejson 0.49.0 requirement accepts this compatible
 SDK without a storage dependency upgrade. Libailo's path-aware JSON
 projection still uses the mapped visitor because the new direct stream supplies
