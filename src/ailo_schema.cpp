@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <json-schema-to-grammar.h>
 #include <nlohmann/json.hpp>
@@ -69,6 +70,73 @@ std::string reference_pointer(std::string_view fragment) {
   }
   return decoded;
 }
+
+// Compare the values of two JSON decimal spellings without converting them
+// to binary floating point. The exponent cap is above both the input byte
+// limit and any finite exponent the serializer can emit.
+std::string decimal_identity(std::string_view text) {
+  const bool negative = text.front() == '-';
+  const size_t start = negative ? 1 : 0;
+  const auto marker = text.find_first_of("eE");
+  const auto mantissa = text.substr(start, marker - start);
+  const auto point = mantissa.find('.');
+  std::string digits(mantissa);
+  int exponent = 0;
+  if (marker != std::string_view::npos) {
+    size_t i = marker + 1;
+    const bool negative_power = text[i] == '-';
+    if (text[i] == '+' || text[i] == '-')
+      ++i;
+    for (; i < text.size(); ++i)
+      exponent = std::min(1000000, 10 * exponent + text[i] - '0');
+    if (negative_power)
+      exponent = -exponent;
+  }
+  if (point != std::string_view::npos) {
+    exponent -= static_cast<int>(mantissa.size() - point - 1);
+    digits.erase(point, 1);
+  }
+  const auto first = digits.find_first_not_of('0');
+  if (first == std::string::npos)
+    return "0";
+  const auto last = digits.find_last_not_of('0');
+  exponent += static_cast<int>(digits.size() - last - 1);
+  return (negative ? "-" : "") + digits.substr(first, last - first + 1) + "e" +
+         std::to_string(exponent);
+}
+
+struct schema_numbers {
+  std::string token;
+  std::exception_ptr error;
+
+  static lonejson_status chunk(void *opaque, const char *data, size_t size,
+                               lonejson_error *) noexcept {
+    auto &self = *static_cast<schema_numbers *>(opaque);
+    try {
+      self.token.append(data, size);
+      return LONEJSON_STATUS_OK;
+    } catch (...) {
+      self.error = std::current_exception();
+      return LONEJSON_STATUS_IO_ERROR;
+    }
+  }
+  static lonejson_status end(void *opaque, lonejson_error *) noexcept {
+    auto &self = *static_cast<schema_numbers *>(opaque);
+    try {
+      if (self.token.size() > 18 ||
+          self.token.find_first_of(".eE") != std::string::npos) {
+        const auto emitted = json::parse(self.token).dump();
+        if (decimal_identity(self.token) != decimal_identity(emitted))
+          invalid("JSON schema number cannot be represented exactly");
+      }
+      self.token.clear();
+      return LONEJSON_STATUS_OK;
+    } catch (...) {
+      self.error = std::current_exception();
+      return LONEJSON_STATUS_IO_ERROR;
+    }
+  }
+};
 
 class normalizer {
   const json &root;
@@ -339,8 +407,15 @@ std::string schema_document(const char *source, bool normalize,
           lonejson_new(&config, nullptr), lonejson_free);
       if (!runtime)
         throw std::bad_alloc();
-      if (lonejson_validate_buffer(runtime.get(), source, size, nullptr) !=
-          LONEJSON_STATUS_OK)
+      schema_numbers numbers;
+      auto visitor = lonejson_default_value_visitor();
+      visitor.number_chunk = schema_numbers::chunk;
+      visitor.number_end = schema_numbers::end;
+      const auto status = lonejson_visit_value_buffer(
+          runtime.get(), source, size, &visitor, &numbers, nullptr);
+      if (numbers.error)
+        std::rethrow_exception(numbers.error);
+      if (status != LONEJSON_STATUS_OK)
         invalid("JSON schema is malformed or exceeds JSON limits");
       std::vector<std::set<std::string>> objects;
       schema = json::parse(

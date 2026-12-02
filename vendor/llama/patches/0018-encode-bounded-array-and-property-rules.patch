@@ -1,0 +1,129 @@
+diff --git a/common/json-schema-to-grammar.cpp b/common/json-schema-to-grammar.cpp
+--- a/common/json-schema-to-grammar.cpp
++++ b/common/json-schema-to-grammar.cpp
+@@ -486,6 +486,8 @@
+     std::map<std::string, std::string> _rules;
+     std::map<uint32_t, std::string> _key_symbols;
+     std::map<std::vector<uint32_t>, std::string> _key_mismatches;
++    size_t _property_id = 0;
++    size_t _key_tail_id = 0;
+     std::unordered_set<std::string> _refs_being_resolved;
+     std::vector<std::string> _errors;
+     std::vector<std::string> _warnings;
+@@ -844,33 +846,28 @@
+     std::string _not_strings(const std::vector<std::string> & strings) {
+         common_trie trie(strings);
+         std::string char_rule = _add_primitive("char", PRIMITIVE_RULES.at("char"));
+-        std::ostringstream out;
+-        out << R"("\"")";
+-        std::function<void(size_t, int)> visit = [&](size_t idx, int depth) {
+-            if (depth >= COMMON_RECURSIVE_LIMIT) {
+-                throw std::invalid_argument("JSON schema property name is longer than " + std::to_string(COMMON_RECURSIVE_LIMIT) + " chars");
+-            }
++        std::vector<std::string> tails(trie.nodes.size());
++        // Parents have smaller indices than their children. Use referenced
++        // productions so long property names take no compiler stack depth.
++        for (size_t idx = trie.nodes.size(); idx-- > 0;) {
+             const auto & node = trie.nodes[idx];
+             if (node.children.empty()) {
+-                out << " " << char_rule << "+";
+-                return;
++                tails[idx] = char_rule + "+";
++                continue;
+             }
+-            out << " (";
++            std::string body = "(";
+             std::vector<uint32_t> rejects;
+             for (const auto & [code, child] : node.children) {
+-                out << _key_symbol(code);
+-                visit(child, depth + 1);
+-                out << " | ";
++                body += _key_symbol(code) + " " + tails[child] + " | ";
+                 rejects.push_back(code);
+             }
+-            out << _key_mismatch(std::move(rejects)) << " " << char_rule << "*)";
++            body += _key_mismatch(std::move(rejects)) + " " + char_rule + "*)";
+             if (node.pattern < 0) {
+-                out << "?";
++                body += "?";
+             }
+-        };
+-        visit(0, 0);
+-        out << R"( "\"")";
+-        return out.str();
++            tails[idx] = _add_rule("json-key-tail-" + std::to_string(_key_tail_id++), body);
++        }
++        return format_literal("\"") + " " + tails.front() + " " + format_literal("\"");
+     }
+ 
+     std::string _resolve_ref(const common_chat_schema_ref & schema) {
+@@ -906,9 +903,12 @@
+             const auto &prop_name = kv.first;
+             const auto &prop_schema = kv.second;
+ 
+-            std::string prop_rule_name = visit(*prop_schema, name + (name.empty() ? "" : "-") + prop_name);
++            // JSON names are data, including the empty string and strings
++            // which sanitize to reserved grammar identifiers.
++            const auto internal_name = "json-schema-property-" + std::to_string(_property_id++);
++            std::string prop_rule_name = visit(*prop_schema, internal_name);
+             std::string kv_rule = _add_rule(
+-                name + (name.empty() ? "" : "-") + prop_name + "-kv",
++                internal_name + "-kv",
+                 _key_literal(prop_name) + " space \":\" space " + prop_rule_name
+             );
+             if (required.find(prop_name) != required.end()) {
+@@ -988,6 +988,43 @@
+         return rule;
+     }
+ 
++    std::string _array_repetition(const std::string &name, const std::string &item, int minimum, int maximum) {
++        if (maximum >= 0 && minimum > maximum) {
++            throw std::invalid_argument("Array minimum exceeds maximum");
++        }
++        if (maximum == 0) {
++            return {};
++        }
++        const auto next = _add_rule(name + "-next", "\",\" space " + item);
++        std::vector<std::string> powers{next};
++        auto repeat = [&](unsigned count) {
++            std::string result;
++            for (size_t bit = 0; count; ++bit, count >>= 1) {
++                if (bit == powers.size()) {
++                    const auto previous = powers.back();
++                    powers.push_back(_add_rule(name + "-repeat-" + std::to_string(bit), previous + " " + previous));
++                }
++                if (count & 1) {
++                    result += " " + powers[bit];
++                }
++            }
++            return result;
++        };
++        const int required = std::max(minimum, 1);
++        std::string tail;
++        if (maximum < 0) {
++            tail = " " + next + "*";
++        } else {
++            // Factor out the next comma and item so each accepted element
++            // advances one state. Large native quantifiers lose their cap.
++            for (int count = 1; count <= maximum - required; ++count) {
++                tail = " " + _add_rule(name + "-optional-" + std::to_string(count), "(" + next + tail + ")?");
++            }
++        }
++        auto nonempty = item + repeat(static_cast<unsigned>(required - 1)) + tail;
++        return minimum == 0 ? "(" + nonempty + ")?" : nonempty;
++    }
++
+     std::string _add_primitive(const std::string & name, const BuiltinRule & rule) {
+         auto n = _add_rule(name, rule.content);
+         for (const auto & dep : rule.deps) {
+@@ -1128,8 +1165,8 @@
+                     return _visit_primitive(rule_name, "array");
+                 }
+                 std::string item_rule_name = visit(*arr.items, sub_name + "item");
+-                int max_items = arr.max_items < 0 ? std::numeric_limits<int>::max() : arr.max_items;
+-                return _add_rule(rule_name, "\"[\" space " + build_repetition(item_rule_name, arr.min_items, max_items, "\",\" space") + " space \"]\"");
++                return _add_rule(rule_name, "\"[\" space " +
++                    _array_repetition(sub_name + "array", item_rule_name, arr.min_items, arr.max_items) + " space \"]\"");
+             }
+             case common_chat_schema::KIND_STRING: {
+                 const auto & str = as<common_chat_schema_string>(schema);

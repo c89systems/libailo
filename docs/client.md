@@ -827,6 +827,7 @@ and `examples` are annotations; recognized dialect declarations are draft
 
 Schema limits are 4096 expanded nodes, a 4 MiB budget for expansion copies,
 32 levels, 256 properties per object, 128 enum values and 32 alternatives.
+Schema numbers must round-trip without changing their decimal value.
 Array size bounds are integers in
 [0,4096]. Inclusive `minimum`/`maximum` apply to integer schemas only, with
 integer bounds within +/-10^15. Floating-point bounds, exclusive bounds,

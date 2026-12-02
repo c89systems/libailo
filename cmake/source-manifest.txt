@@ -13,6 +13,7 @@ vendor/llama/patches/0014-avoid-json-pointer-key-comparison.patch
 vendor/llama/patches/0015-isolate-system-info-by-thread.patch
 vendor/llama/patches/0016-bound-schema-grammar-output.patch
 vendor/llama/patches/0017-match-decoded-schema-property-names.patch
+vendor/llama/patches/0018-encode-bounded-array-and-property-rules.patch
 TODO.md
 cmake/AiloSpeech.cmake
 cmake/AiloAudioCodecs.cmake

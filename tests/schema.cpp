@@ -17,13 +17,10 @@ bool accepts(const llama_vocab *vocab, const std::string &grammar,
       llama_sampler_free);
   CHECK(sampler);
   auto allowed = [&](llama_token token) {
-    std::vector<llama_token_data> data(
-        static_cast<size_t>(llama_vocab_n_tokens(vocab)));
-    for (size_t i = 0; i < data.size(); ++i)
-      data[i] = {static_cast<llama_token>(i), 0, 0};
-    llama_token_data_array view{data.data(), data.size(), -1, false};
+    llama_token_data data{token, 0, 0};
+    llama_token_data_array view{&data, 1, -1, false};
     llama_sampler_apply(sampler.get(), &view);
-    return std::isfinite(data[static_cast<size_t>(token)].logit);
+    return std::isfinite(data.logit);
   };
   for (unsigned char ch : value) {
     const auto token = static_cast<llama_token>(ch) + 3;
@@ -74,6 +71,22 @@ void grammar_contract(const llama_vocab *vocab) {
   CHECK(!accepts(vocab, array, "[]"));
   CHECK(!accepts(vocab, array, "[true,true,true]"));
   CHECK(!accepts(vocab, array, "[false]"));
+  const auto zeros = [](size_t count) {
+    std::string text = "[0";
+    for (size_t i = 1; i < count; ++i)
+      text += ",0";
+    return text + "]";
+  };
+  const auto max_array =
+      compile(R"({"type":"array","items":{"const":0},"maxItems":4096})");
+  CHECK(accepts(vocab, max_array, "[]"));
+  CHECK(accepts(vocab, max_array, zeros(4096)));
+  CHECK(!accepts(vocab, max_array, zeros(4097)));
+  const auto min_array =
+      compile(R"({"type":"array","items":{"const":0},"minItems":4096})");
+  CHECK(!accepts(vocab, min_array, zeros(4095)));
+  CHECK(accepts(vocab, min_array, zeros(4096)));
+  CHECK(accepts(vocab, min_array, zeros(4097)));
   const auto ref = compile(
       R"({"$defs":{"a/b":{"type":["string","null"]}},"$ref":"#/$defs/a~1b"})");
   CHECK(accepts(vocab, ref, "null"));
@@ -101,6 +114,21 @@ void grammar_contract(const llama_vocab *vocab) {
   CHECK(accepts(vocab, alt, "\"a\""));
   CHECK(!accepts(vocab, alt, "false"));
   CHECK(!accepts(vocab, alt, "\"c\""));
+  const auto decimal = compile(R"({"enum":[1e-1,2.50,-0.00]})");
+  CHECK(accepts(vocab, decimal, "0.1"));
+  CHECK(accepts(vocab, decimal, "2.5"));
+  for (const char *rounded : {R"({"const":0.10000000000000001})",
+                              R"({"enum":[{"value":0.10000000000000001}]})",
+                              R"({"const":9223372036854775808123})"}) {
+    try {
+      compile(rounded);
+      CHECK(false);
+    } catch (const failure &e) {
+      CHECK(e.status == AILO_INVALID_ARGUMENT &&
+            std::string(e.what()).find("cannot be represented exactly") !=
+                std::string::npos);
+    }
+  }
   auto budgeted = ailo_request_default();
   budgeted.output_format = AILO_OUTPUT_JSON_SCHEMA;
   budgeted.json_schema =
@@ -138,6 +166,23 @@ void grammar_contract(const llama_vocab *vocab) {
   CHECK(accepts(vocab, star, R"({"*":true,"x":1})"));
   CHECK(!accepts(vocab, star, R"({"*":1})"));
   CHECK(!accepts(vocab, star, R"({"x":1})"));
+  const auto empty_name = compile(
+      R"({"type":"object","properties":{"":{"const":7}},"required":[""]})");
+  CHECK(accepts(vocab, empty_name, R"({"":7})"));
+  CHECK(!accepts(vocab, empty_name, "7"));
+  const auto reserved = compile(
+      R"({"type":"object","properties":{"integral_part":{"const":true},"amount":{"type":"number"}},"required":["integral_part","amount"]})");
+  CHECK(accepts(vocab, reserved, R"({"integral_part":true,"amount":1})"));
+  CHECK(!accepts(vocab, reserved, R"({"integral_part":true,"amount":true})"));
+  const std::string long_key(1024, 'x');
+  const auto long_source =
+      R"({"type":"object","properties":{")" + long_key +
+      R"(":{"type":"boolean"}},"additionalProperties":{"type":"integer"}})";
+  const auto long_property = compile(long_source.c_str());
+  CHECK(accepts(vocab, long_property, "{\"" + long_key + "\":true}"));
+  CHECK(!accepts(vocab, long_property, "{\"" + long_key + "\":4}"));
+  CHECK(accepts(vocab, long_property,
+                "{\"" + long_key.substr(0, 1023) + "\":4}"));
 
   const auto escaped = compile(
       R"({"type":"object","properties":{"x":{"type":"boolean"},"xyz":{"type":"boolean"},"\u00e9":{"type":"boolean"},"\uD83D\uDE03":{"type":"boolean"},"\n":{"type":"boolean"}},"additionalProperties":{"type":"integer"}})");
