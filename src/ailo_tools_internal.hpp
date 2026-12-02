@@ -24,6 +24,7 @@ void qualify_tools(tool_plan &plan, const char *source,
 std::string tool_grammar(const tool_plan &plan, const ailo_request &request);
 
 enum class tool_output_kind { text, begin, name, arguments, end };
+enum class tool_output_mode { interleaved, structured };
 struct tool_output_event {
   tool_output_kind kind;
   size_t index;
@@ -32,16 +33,18 @@ struct tool_output_event {
 };
 class tool_output_stream {
   const tool_plan &plan;
+  tool_output_mode mode;
   size_t quota, calls = 0, base = 0, closing = 0;
   uint64_t next = 0, pending_start = 0, emitted = 0;
   std::string pending;
   std::function<void(const tool_output_event &)> sink;
   text_stream text;
   std::unique_ptr<tool_json_stream> json;
-  enum class stage { text, json, close } current = stage::text;
+  enum class stage { text, answer, json, close } current;
 
 public:
-  tool_output_stream(const tool_plan &plan, size_t byte_quota,
+  tool_output_stream(const tool_plan &plan, tool_output_mode mode,
+                     size_t byte_quota,
                      std::function<void(const tool_output_event &)> sink);
   void push(const char *data, size_t size, uint64_t origin = no_offset);
   uint64_t output_offset() const { return emitted; }
@@ -49,7 +52,9 @@ public:
   /** Length may leave an unfinished call; stop must be complete. */
   void finish(bool truncated);
   size_t count() const { return calls; }
-  bool between_calls() const { return current == stage::text; }
+  bool between_calls() const {
+    return current == stage::text || current == stage::answer;
+  }
 };
 } // namespace client
 } // namespace ailo

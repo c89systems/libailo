@@ -364,7 +364,10 @@ void generate(state &self, const ailo_request &request, ailo_event_sink sink,
     std::unique_ptr<tool_output_stream> tool_output;
     if (!tools.definitions.empty())
       tool_output = std::make_unique<tool_output_stream>(
-          tools, output_limit, [&](const tool_output_event &event) {
+          tools,
+          validation ? tool_output_mode::structured
+                     : tool_output_mode::interleaved,
+          output_limit, [&](const tool_output_event &event) {
             if (validation && event.kind == tool_output_kind::text) {
               validation->push(event.data, event.size);
               validated_text = true;

@@ -4,13 +4,17 @@
 namespace ailo {
 namespace client {
 tool_output_stream::tool_output_stream(
-    const tool_plan &value, size_t byte_quota,
+    const tool_plan &value, tool_output_mode output, size_t byte_quota,
     std::function<void(const tool_output_event &)> callback)
-    : plan(value), quota(byte_quota), sink(std::move(callback)),
-      text({}, [&](const char *data, size_t size) {
-        emitted = text.output_offset();
-        sink({tool_output_kind::text, calls, data, size});
-      }) {}
+    : plan(value), mode(output), quota(byte_quota), sink(std::move(callback)),
+      text({},
+           [&](const char *data, size_t size) {
+             emitted = text.output_offset();
+             sink({tool_output_kind::text, calls, data, size});
+           }),
+      current(mode == tool_output_mode::structured && plan.names.empty()
+                  ? stage::answer
+                  : stage::text) {}
 
 void tool_output_stream::push(const char *data, size_t size, uint64_t origin) {
   if (origin == no_offset)
@@ -35,6 +39,11 @@ void tool_output_stream::push(const char *data, size_t size, uint64_t origin) {
                       "Generated function-call delimiter is invalid");
       if (closing == plan.close.size())
         current = stage::text;
+    } else if (current == stage::answer) {
+      (void)text.push({data + offset, size - offset}, text_boundary::more,
+                      origin + offset);
+      next = origin + size;
+      return;
     } else {
       if (pending.empty())
         pending_start = origin + offset;
@@ -43,6 +52,18 @@ void tool_output_stream::push(const char *data, size_t size, uint64_t origin) {
                       "Noncontiguous tool delimiter input");
       pending += data[offset++];
       next = origin + offset;
+      // The structured grammar chooses either one JSON answer or a series
+      // of calls. After selecting the answer, delimiter bytes are JSON data.
+      if (mode == tool_output_mode::structured &&
+          plan.open.compare(0, pending.size(), pending) != 0) {
+        if (calls || plan.choice != AILO_TOOLS_AUTO)
+          throw failure(AILO_MODEL_FAILED,
+                        "Generated function-call delimiter is invalid");
+        current = stage::answer;
+        (void)text.push(pending, text_boundary::more, pending_start);
+        pending.clear();
+        continue;
+      }
       while (plan.open.compare(0, pending.size(), pending) != 0) {
         (void)text.push(pending.substr(0, 1), text_boundary::more,
                         pending_start);
@@ -75,14 +96,16 @@ void tool_output_stream::push(const char *data, size_t size, uint64_t origin) {
   }
 }
 void tool_output_stream::finish(bool truncated) {
-  if (current != stage::text) {
+  if (!between_calls()) {
     if (!truncated)
       throw failure(AILO_MODEL_FAILED, "Function-call output is incomplete");
     return;
   }
-  // A forced call's unfinished opening marker is protocol syntax, not text.
-  if (truncated && !calls &&
-      (plan.choice == AILO_TOOLS_REQUIRED || plan.choice == AILO_TOOLS_NAMED))
+  // An unfinished opening marker in a call-only branch is protocol syntax.
+  if (truncated &&
+      ((mode == tool_output_mode::structured && current == stage::text) ||
+       (!calls && (plan.choice == AILO_TOOLS_REQUIRED ||
+                   plan.choice == AILO_TOOLS_NAMED))))
     pending.clear();
   (void)text.push(
       pending, truncated ? text_boundary::truncated : text_boundary::complete,

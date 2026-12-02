@@ -71,6 +71,17 @@ bool ends(const std::string &value, const std::string &suffix) {
          value.compare(value.size() - suffix.size(), suffix.size(), suffix) ==
              0;
 }
+bool possible_json_prefix(const std::string &value) {
+  json_validation probe(4096);
+  try {
+    probe.push(value.data(), value.size());
+    return true;
+  } catch (const failure &error) {
+    if (error.status != AILO_MODEL_FAILED)
+      throw;
+    return false;
+  }
+}
 std::string probe_output(const tool_plan &plan, const char *source,
                          const llama_vocab *vocab, size_t count,
                          const std::string &function) {
@@ -294,7 +305,8 @@ void qualify_tools(tool_plan &plan, const char *source,
       size_t calls = 0;
       std::string arguments;
       tool_output_stream stream(
-          qualification, 16384, [&](const tool_output_event &event) {
+          qualification, tool_output_mode::interleaved, 16384,
+          [&](const tool_output_event &event) {
             if (event.kind == tool_output_kind::text) {
               for (size_t i = 0; i < event.size; ++i)
                 if (!white(event.data[i]))
@@ -338,6 +350,10 @@ std::string tool_grammar(const tool_plan &plan,
   const size_t limit = plan.names.empty()  ? 0
                        : plan.format.array ? 1
                                            : plan.limit;
+  const bool constrained = request.output_format != AILO_OUTPUT_TEXT;
+  if (constrained && limit && !required && possible_json_prefix(plan.open))
+    throw failure(AILO_UNSUPPORTED,
+                  "Tool opening marker is ambiguous with a JSON answer");
   std::set<char> alphabet(plan.open.begin(), plan.open.end());
   auto state = [](size_t n, size_t k) {
     return "text-" + std::to_string(n) + "-" + std::to_string(k);
@@ -368,7 +384,6 @@ std::string tool_grammar(const tool_plan &plan,
              gbnf_format_literal(plan.close);
       builder.add_rule("call-body", body);
     }
-    const bool constrained = request.output_format != AILO_OUTPUT_TEXT;
     auto after = [&](size_t n) {
       return constrained ? "after-" + std::to_string(n) : state(n, 0);
     };

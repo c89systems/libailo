@@ -772,8 +772,9 @@ function-name-keyed or array-wrapped. Unsupported/tagged argument formats and
 templates that discard tool definitions fail before events. This qualification
 establishes format fidelity, not the model's ability to choose useful functions.
 
-An eager grammar reserves the opening marker for constrained call syntax and
-bounds the number of calls. It never uses the native lazy grammar's retained
+An eager grammar bounds the number of calls. For structured output, the opening
+marker selects calls only at the start and remains ordinary data within a JSON
+answer. It never uses the native lazy grammar's retained
 pre-trigger output. A public lonejson push visitor validates the envelope and
 object arguments. Name/ID metadata is bounded; argument bytes flow directly,
 unchanged, through `FUNCTION_ARGUMENTS_DELTA` as they arrive, with at most 4 KiB

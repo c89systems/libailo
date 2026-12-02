@@ -164,15 +164,16 @@ int main(int argc, char **argv) {
     qualify_tools(plan, tool_template, vocab);
     size_t ends = 0;
     std::string raw;
-    tool_output_stream output(plan, 4096, [&](const tool_output_event &event) {
-      if (event.kind == tool_output_kind::arguments)
-        raw.append(event.data, event.size);
-      if (event.kind == tool_output_kind::end) {
-        CHECK(raw == "{\"answer\":4}");
-        raw.clear();
-        ++ends;
-      }
-    });
+    tool_output_stream output(plan, tool_output_mode::interleaved, 4096,
+                              [&](const tool_output_event &event) {
+                                if (event.kind == tool_output_kind::arguments)
+                                  raw.append(event.data, event.size);
+                                if (event.kind == tool_output_kind::end) {
+                                  CHECK(raw == "{\"answer\":4}");
+                                  raw.clear();
+                                  ++ends;
+                                }
+                              });
     for (char c : call + call)
       output.push(&c, 1);
     output.finish(false);
@@ -188,7 +189,7 @@ int main(int argc, char **argv) {
     CHECK(!accepts(vocab, array_grammar, "<calls>[]</calls>"));
     CHECK(!accepts(vocab, array_grammar, array + array));
     ends = 0;
-    tool_output_stream arrays(array_plan, 4096,
+    tool_output_stream arrays(array_plan, tool_output_mode::interleaved, 4096,
                               [&](const tool_output_event &event) {
                                 if (event.kind == tool_output_kind::end)
                                   ++ends;
@@ -207,6 +208,30 @@ int main(int argc, char **argv) {
     CHECK(accepts(vocab, combined, call + call));
     CHECK(!accepts(vocab, combined, call + "junk"));
     CHECK(!accepts(vocab, combined, "{\"answer\":5}"));
+    size_t structured_calls = 0;
+    tool_output_stream structured(plan, tool_output_mode::structured, 4096,
+                                  [&](const tool_output_event &event) {
+                                    CHECK(event.kind != tool_output_kind::text);
+                                    if (event.kind == tool_output_kind::end)
+                                      ++structured_calls;
+                                  });
+    for (char c : call + call)
+      structured.push(&c, 1);
+    structured.finish(false);
+    CHECK(structured_calls == 2);
+    tool_output_stream split(plan, tool_output_mode::structured, 4096,
+                             [&](const tool_output_event &) { CHECK(false); });
+    split.push("<cal", 4);
+    split.finish(true);
+    CHECK(split.count() == 0);
+    auto ambiguous = plan;
+    ambiguous.open = "true";
+    try {
+      (void)tool_grammar(ambiguous, request);
+      CHECK(false);
+    } catch (const failure &e) {
+      CHECK(e.status == AILO_UNSUPPORTED);
+    }
     request.output_format = AILO_OUTPUT_TEXT;
     request.json_schema = nullptr;
     request.tool_choice = AILO_TOOLS_REQUIRED;
@@ -291,6 +316,27 @@ int main(int argc, char **argv) {
                                        &seen, &info,
                                        &error) == AILO_UNSUPPORTED);
     CHECK(!seen.events);
+
+    request.output_format = AILO_OUTPUT_JSON_SCHEMA;
+    request.json_schema = R"({"const":{"answer":"<call>"}})";
+    ailo_logit_bias answer_bias[] = {{126, 100}, {2, 100}};
+    request.logit_bias = answer_bias;
+    request.logit_bias_count = 2;
+    for (auto choice : {AILO_TOOLS_NONE, AILO_TOOLS_AUTO}) {
+      request.tool_choice = choice;
+      std::string answer;
+      auto collect = [](void *user, const ailo_event *event) {
+        CHECK(event->item_kind != AILO_ITEM_FUNCTION_CALL);
+        if (event->kind == AILO_EVENT_TEXT_DELTA)
+          static_cast<std::string *>(user)->append(
+              static_cast<const char *>(event->data), event->size);
+        return 1;
+      };
+      CHECK(client->generate(client.get(), &request, collect, &answer, &info,
+                             &error) == AILO_OK);
+      CHECK(answer == R"({"answer":"<call>"})" &&
+            info.finish_reason == AILO_FINISH_STOP);
+    }
     std::puts("Tool choices, schema masking, immediate arguments, parallel "
               "layouts and failures passed");
   } catch (const std::exception &e) {
