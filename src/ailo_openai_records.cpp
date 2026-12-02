@@ -1,5 +1,6 @@
 #include "ailo_json_stream_internal.hpp"
 #include "ailo_openai_internal.hpp"
+#include <algorithm>
 #include <cstring>
 #include <set>
 #define AILO_PUBLIC extern "C" __attribute__((visibility("default")))
@@ -256,12 +257,15 @@ void update(state &self, const char *id, openai_request &request,
                        self.openai->record_limit);
   metadata(attributes, request);
   attributes.finish();
-  wire_json saved(tx.section(AILO_RECORD_OUTPUT), self.openai->record_limit);
+  // The replacement is also the HTTP body. Fit both budgets while staging it
+  // so a response-size error leaves the published record untouched.
+  wire_json saved(tx.section(AILO_RECORD_OUTPUT),
+                  std::min(self.openai->record_limit, self.openai->wire_limit));
   object_projection patch{saved, request, id};
   patch.copy(*self.openai, reader);
   tx.commit(self);
   info.stored = 1;
-  wire_json result(api_sink(self, sink, user, info));
+  wire_json result(api_sink(self, sink, user, info), self.openai->wire_limit);
   object_projection response{result, request, id};
   response.copy(*self.openai, reader);
 }

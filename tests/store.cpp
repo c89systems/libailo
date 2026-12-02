@@ -312,6 +312,60 @@ void chat_pages(const fs::path &work) {
   query.after = nullptr;
   CHECK(read(reopened, scan(reopened)) == "[" + body("c") + "]");
 }
+void chat_update_wire_limit(const fs::path &work, const char *model) {
+  const auto root = (work / "chat-edit").string();
+  const auto key = (work / "chat-edit-key/pouch.key").string();
+  auto policy = ailo_openai_default_config();
+  policy.namespace_id = "tenant";
+  policy.state_directory = root.c_str();
+  policy.encryption_key_file = key.c_str();
+  repository r(policy);
+  const char id[] = "chatcmpl_edit";
+  const std::string original =
+      std::string(
+          R"({"id":"chatcmpl_edit","model":"tiny","metadata":{"tag":"old"},"text":")") +
+      std::string(4096, 'a') + "\"}";
+  auto tx = r.reserve(id, policy.namespace_id, 0, AILO_RECORD_CHAT);
+  r.write(tx, AILO_RECORD_OUTPUT, original);
+  r.write(tx, AILO_RECORD_METADATA, R"({"tag":"old"})");
+  r.commit(tx);
+  auto config = ailo_client_default_config();
+  config.openai = &policy;
+  config.source.local_path = model;
+  config.lazy = 1;
+  ailo_client *raw = nullptr;
+  CHECK(ailo_client_new(&config, &raw, nullptr) == AILO_OK);
+  const std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> client(
+      raw, ailo_client_destroy);
+  auto &openai = *static_cast<state *>(client->state)->openai;
+  const auto wire_limit = openai.wire_limit;
+  ailo_api_info info{};
+  std::string bytes;
+  constexpr std::string_view request = R"({"metadata":{"tag":"new"}})";
+  const auto update = [&] {
+    return ailo_client_chat_update(
+        client.get(), id, request.data(), request.size(),
+        [](void *user, const void *data, size_t size) {
+          static_cast<std::string *>(user)->append(
+              static_cast<const char *>(data), size);
+          return 1;
+        },
+        &bytes, &info, nullptr);
+  };
+  openai.wire_limit = original.size() - 1;
+  CHECK(update() == AILO_OUT_OF_RANGE && !info.started && !info.stored &&
+        bytes.empty());
+  auto before = r.open(id, AILO_RECORD_CHAT);
+  CHECK(r.read(before) == original &&
+        r.read(before, AILO_RECORD_METADATA) == R"({"tag":"old"})");
+  r.close(before);
+  openai.wire_limit = wire_limit;
+  CHECK(update() == AILO_OK && info.started && info.stored);
+  auto after = r.open(id, AILO_RECORD_CHAT);
+  CHECK(r.read(after) == bytes &&
+        r.read(after, AILO_RECORD_METADATA) == R"({"tag":"new"})");
+  r.close(after);
+}
 void history_budget(const fs::path &work, const char *model) {
   const auto root = (work / "history-budget").string();
   const auto key = (work / "history-budget-key/pouch.key").string();
@@ -620,6 +674,7 @@ int main(int argc, char **argv) {
     inactivity(work);
     checkpoint_limit(work, argv[2]);
     chat_pages(work);
+    chat_update_wire_limit(work, argv[2]);
     history_budget(work, argv[2]);
     const auto state = (work / "state").string(),
                config = (work / "config").string(),
