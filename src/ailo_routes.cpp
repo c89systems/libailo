@@ -24,12 +24,16 @@ AILO_PUBLIC ailo_route ailo_route_for_target(const char *target) {
     return AILO_ROUTE_SPEAK;
   if (path == AILO_LISTEN_WS_PATH)
     return AILO_ROUTE_LISTEN;
-  if (path == "/v1" || path.substr(0, 4) == "/v1/")
+  const auto slash = path.find('/', 1);
+  const auto version =
+      path.substr(1, slash == std::string_view::npos ? slash : slash - 1);
+  // Match just the raw first segment. An encoded slash is part of a segment.
+  if (version == "v1" || version == "%761" || version == "v%31" ||
+      version == "%76%31")
     return AILO_ROUTE_OPENAI;
   for (const auto &route : ailo::roboflow::routes)
     if (path == route.path)
       return AILO_ROUTE_ROBOFLOW;
-  const auto slash = path.find('/', 1);
   if (slash != std::string_view::npos && slash > 1 && slash + 1 < path.size() &&
       path.find('/', slash + 1) == std::string_view::npos)
     return AILO_ROUTE_ROBOFLOW;

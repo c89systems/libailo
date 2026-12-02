@@ -201,6 +201,13 @@ request 401 '' /v1/models
 request 401 invalid /v1/models
 request 200 "$alice" /v1/models
 jq -e '.object == "list" and .data[0].id == "ailo"' "$work/body" >/dev/null
+for prefix in '%761' 'v%31' '%76%31'; do
+  request 200 "$alice" "/$prefix/%6dodels"
+  jq -e '.object == "list" and .data[0].id == "ailo"' "$work/body" >/dev/null
+done
+request 401 '' /%76%31/models
+# Knurl rejects encoded slashes before the request reaches the route handler.
+request 400 "$alice" /v1%2Fmodels
 request 200 "$bob" /v1/models
 request 404 "$alice" /v1/unknown
 request 405 "$alice" /v1/models --data ''

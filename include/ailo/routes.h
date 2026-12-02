@@ -19,10 +19,10 @@ typedef enum ailo_route {
 } ailo_route;
 
 /* Find the handler for an origin-form target up to 16 KiB. Query text is
- * passed on to the selected handler. The two WebSocket routes match their
- * exact paths, then /v1 belongs to OpenAI. Roboflow owns its documented
- * fixed paths and two-segment hosted routes outside /v1. Each handler
- * validates its own methods, query and body. */
+ * passed on to the selected handler. The audio routes match their exact
+ * paths. The first path segment may encode either byte of v1 for OpenAI.
+ * Roboflow owns its documented fixed paths and two-segment hosted routes
+ * outside /v1. Each handler validates its own methods, query and body. */
 ailo_route ailo_route_for_target(const char *);
 
 /* Borrowed handlers and upgrade configurations for one call. Leave fields

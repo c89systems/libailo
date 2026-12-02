@@ -515,7 +515,8 @@ knurl_status register_http(knurl_router *router, knurl_auth *auth, runtime &app,
                            knurl_error *error) {
   knurl_route_config config;
   knurl_route_config_init(&config);
-  config.path = app.options.has_vision() ? "^/.*$" : "^/v1(/.*)?$";
+  // Keep the raw-segment match in sync with ailo_route_for_target.
+  config.path = app.options.has_vision() ? "^/.*$" : "^/(v|%76)(1|%31)(/.*)?$";
   config.path_kind = KNURL_PATH_REGEX;
   config.methods = KNURL_HTTP_METHODS_ALL;
   config.on_headers = headers;

@@ -74,6 +74,10 @@ int main(int argc, char **argv) {
   http.user_data = &out;
   ws.user = &out;
   CHECK(ailo_route_for_target("/v1/unknown?x=1") == AILO_ROUTE_OPENAI);
+  CHECK(ailo_route_for_target("/%761/models") == AILO_ROUTE_OPENAI);
+  CHECK(ailo_route_for_target("/v%31/models") == AILO_ROUTE_OPENAI);
+  CHECK(ailo_route_for_target("/%76%31/models") == AILO_ROUTE_OPENAI);
+  CHECK(ailo_route_for_target("/v1%2Fmodels") == AILO_ROUTE_UNMATCHED);
   CHECK(ailo_route_for_target(AILO_TTS_HTTP_PATH) == AILO_ROUTE_SPEECH);
   CHECK(ailo_route_for_target("/v1/listen?encoding=opus") == AILO_ROUTE_LISTEN);
   CHECK(ailo_route_for_target(AILO_SPEAK_WS_PATH) == AILO_ROUTE_SPEAK);
@@ -98,6 +102,7 @@ int main(int argc, char **argv) {
   CHECK(ailo_tts_http_handler_new(&speech, &routes.speech, &error) == AILO_OK);
   CHECK(ailo_roboflow_handler_create(&vision, &routes.roboflow, &error) ==
         AILO_OK);
+  request.target = "/%76%31/%6dodels";
   CHECK(ailo_routes_handle(&routes, &request, &http, &info, &error) == AILO_OK);
   CHECK(out.status == 200 && info.completed &&
         strstr(out.data, "\"object\":\"list\""));
