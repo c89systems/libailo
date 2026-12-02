@@ -176,6 +176,9 @@ state::state(const ailo_client_config &input, pslog_logger *logger)
   if (id.empty())
     id = "local-model";
   require_utf8(id.data(), id.size());
+  if (std::any_of(id.begin(), id.end(), request_target_control))
+    throw failure(AILO_INVALID_ARGUMENT,
+                  "Served model ID contains a control character");
   if (id.size() > 256)
     throw failure(AILO_OUT_OF_RANGE, "Served model ID exceeds 256 bytes");
   config.source = source.value;

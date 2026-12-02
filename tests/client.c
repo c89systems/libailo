@@ -70,6 +70,8 @@ static int router(ailo_client *client) {
                        "/v1/models/unknown",
                        "/v1/models/%GG",
                        "/v1/models/%00",
+                       "/v1/models/model%0A",
+                       "/v1/models/model%7F",
                        "/v1/models/%ff",
                        "/v1/models?x=1",
                        "/v1/chat/completions?limit=1&limit=2",
@@ -79,11 +81,17 @@ static int router(ailo_client *client) {
                        "https://example.com/v1/models",
                        "/v1/models#fragment"};
   size_t n;
+  const char *bad_ids[] = {"model\n", "model\x7f", "model\001name"};
   int action, result = 0;
   cfg.source.local_path = "/ailo-catalog-never-load-this-file.gguf";
-  cfg.model_id = "model/one+two";
   cfg.backend = AILO_BACKEND_CPU;
   cfg.lazy = 1;
+  for (n = 0; n < sizeof(bad_ids) / sizeof(bad_ids[0]); ++n) {
+    cfg.model_id = bad_ids[n];
+    CHECK(ailo_client_new(&cfg, &catalog, &error) == AILO_INVALID_ARGUMENT &&
+          !catalog && strstr(error.message, "control character"));
+  }
+  cfg.model_id = "model/one+two";
   CHECK(ailo_client_new(&cfg, &catalog, &error) == AILO_OK);
   memset(&out, 0, sizeof(out));
   CHECK(catalog->handle(catalog, "GET", "/v1/models", NULL, 0, route_bytes,

@@ -65,7 +65,7 @@ std::string decode(const std::string &value, bool form) {
       n += 2;
     } else if (c == '+' && form)
       c = ' ';
-    if (c < 32 || c == 127)
+    if (request_target_control(c))
       invalid("API request target contains a control character");
     out.push_back(static_cast<char>(c));
   }

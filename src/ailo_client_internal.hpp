@@ -177,6 +177,9 @@ void generate(state &self, const ailo_request &request, ailo_event_sink sink,
               struct continuation_transaction *history = nullptr,
               const struct compaction_task *task = nullptr);
 void require_utf8(const char *data, size_t size);
+inline bool request_target_control(unsigned char byte) {
+  return byte < 32 || byte == 127;
+}
 bool template_supported(const char *source);
 } // namespace client
 } // namespace ailo
