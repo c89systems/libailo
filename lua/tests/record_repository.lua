@@ -468,7 +468,7 @@ function M.conversations(ailo,path,memory)
   local function keyed(suffix,thinking)
     local owner=ok(ailo.new_compactor{namespace_id='conversations',key_id='one',key=string.rep('k',32)})
     local template=thinking and "{% for m in messages %}{{m.role}}:{% if m.reasoning_content is defined %}<think>{{m.reasoning_content}}</think>{% endif %}{{m.content}}|{% endfor %}{% if add_generation_prompt %}assistant:{% if enable_thinking %}<think>{% endif %}{% endif %}" or "{% for m in messages %}{{m.role}}:{{m.content}}|{% endfor %}"
-    local receiver=ok(ailo.new{source={local_path=path..suffix},backend='cpu',threads=1,context_tokens=4096,compactor=owner,chat_template=template,
+    local receiver=ok(ailo.new{source={local_path=path..suffix},backend='cpu',threads=1,context_tokens=4096,compactor=owner,chat_template=template,lazy=true,
       openai={namespace_id='J',repository=r,max_record_bytes=65536,compaction={target_tokens=800,summary_context_tokens=8192}}})
     owner:close();return receiver
   end
@@ -477,6 +477,15 @@ function M.conversations(ailo,path,memory)
   local root=ok(joint:conversation_create('{"items":['..table.concat(history,',')..']}',function()end))
   local compacted=ok(joint:responses('{"conversation":"'..root.id..'","instructions":"Only this request","input":"Next","stream":true,"max_output_tokens":2,"temperature":0,"context_management":[{"type":"compaction","compact_threshold":900}]}',function()end))
   assert(compacted.stored and compacted.usage.compaction_passes>0);joint:close();joint=keyed('-auto-compaction',false)
+  local cold=keyed('-must-not-be-opened',false)
+  local rejected='{"conversation":"'..root.id..'","input":"Over quota","max_output_tokens":2}'
+  local aborted=r.aborted
+  r.fault='amend';r.marker={code='out_of_range',message='fixture admission quota'}
+  local deliveries=0
+  local refused,why=cold:responses(rejected,function()deliveries=deliveries+1 end)
+  assert(not refused and why.code=='out_of_range' and why.cause==r.marker and deliveries==0)
+  assert(r.aborted==aborted+1 and next(r.locks)==nil)
+  r.fault=nil;cold:close()
   assert(not ok(joint:responses('{"conversation":"'..root.id..'","input":"After checkpoint","store":false,"max_output_tokens":2,"temperature":0}',function()end)).stored)
   local different=keyed('',false)
   local cv,ce=different:responses('{"conversation":"'..root.id..'","input":"Switch models","store":false,"stream":true,"max_output_tokens":2,"temperature":0}',function()return false end)

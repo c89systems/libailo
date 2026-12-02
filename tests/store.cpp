@@ -351,7 +351,19 @@ void history_budget(const fs::path &work, const char *model) {
       std::string(R"({"conversation":")") + id + R"(","input":"continue"})";
   openai_request input(openai_protocol::responses, turn.data(), turn.size(),
                        self.id);
-  const auto snapshot = api_attach_conversation(self, input);
+  const auto snapshot = api_read_conversation_input(self, input);
+  const ailo_conversation_change change{
+      policy.namespace_id,
+      snapshot->id.c_str(),
+      AILO_CONVERSATION_APPEND,
+      ailo::detail::from_unsigned(snapshot->revision),
+      policy.max_record_bytes,
+      nullptr,
+      nullptr,
+      snapshot->input_ids.data(),
+      snapshot->input_ids.size()};
+  record_transaction reservation(*self.openai, change);
+  api_replay_conversation(self, input, *snapshot);
   CHECK(snapshot->rebuild && input.items.size() == 4);
   for (size_t i = 0; i < 3; ++i)
     CHECK(input.items[i].content_count == 1 &&

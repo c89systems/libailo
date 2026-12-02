@@ -83,7 +83,9 @@ struct conversation_snapshot {
 std::unique_ptr<conversation_snapshot>
 api_load_conversation(openai_state &, const char *, bool deleted = false);
 std::unique_ptr<conversation_snapshot>
-api_attach_conversation(state &, openai_request &);
+api_read_conversation_input(state &, const openai_request &);
+void api_replay_conversation(state &, openai_request &,
+                             conversation_snapshot &);
 void api_conversation_header(wire_json &, const conversation_snapshot &);
 void api_conversation_items(wire_json &, const conversation_snapshot &,
                             const std::vector<ailo_item> &canonical);

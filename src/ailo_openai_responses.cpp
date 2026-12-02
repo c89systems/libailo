@@ -1212,11 +1212,15 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
     info->content_type =
         request.streaming ? "text/event-stream" : "application/json";
     api_identity(*info, "resp_");
-    auto conversation = api_attach_conversation(call.self, request);
+    auto conversation = api_read_conversation_input(call.self, request);
     response_writer output(call.self, request, *info, sink, user, now, plan,
                            conversation.get());
     log_scope logs(call.self.logging.get(), log_phase::generate);
     try {
+      // The writer reserves the revision and quota before model identity or
+      // compaction replay can load the receiver's weights.
+      if (conversation)
+        api_replay_conversation(call.self, request, *conversation);
       prior_input(call.self, request);
       output.input_page();
       bool compacted = false;

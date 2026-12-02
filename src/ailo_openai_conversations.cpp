@@ -236,7 +236,7 @@ void api_conversation_items(wire_json &out, const conversation_snapshot &s,
   }
 }
 std::unique_ptr<conversation_snapshot>
-api_attach_conversation(state &self, openai_request &request) {
+api_read_conversation_input(state &self, const openai_request &request) {
   if (request.conversation_id.empty())
     return nullptr;
   auto s = api_load_conversation(*self.openai, request.conversation_id.c_str());
@@ -245,19 +245,24 @@ api_attach_conversation(state &self, openai_request &request) {
   // Match executable items to the resolved input. The original decode still
   // carries wire-only rows such as interrupted function calls.
   incoming(posted, *s, &request.items);
-  openai_request prior(openai_protocol::responses, s->state_json.data(),
-                       s->state_json.size(), self.id, "input");
-  openai_request output(openai_protocol::responses, s->state_json.data(),
-                        s->state_json.size(), self.id, "output");
+  return s;
+}
+
+void api_replay_conversation(state &self, openai_request &request,
+                             conversation_snapshot &snapshot) {
+  openai_request prior(openai_protocol::responses, snapshot.state_json.data(),
+                       snapshot.state_json.size(), self.id, "input");
+  openai_request output(openai_protocol::responses, snapshot.state_json.data(),
+                        snapshot.state_json.size(), self.id, "output");
   if (compacted(prior.items)) {
     self.ensure_loaded();
     identify_cache(self, true);
-    s->rebuild |= prior.record_identity != self.conversation_identity;
+    snapshot.rebuild |= prior.record_identity != self.conversation_identity;
   }
   transcript merged;
   for (size_t i = 0; i < request.instruction_items; ++i)
     add(merged, request.items[i]);
-  if (s->rebuild) {
+  if (snapshot.rebuild) {
     const size_t reserved =
         merged.items.size() + request.items.size() - request.instruction_items;
     if (reserved > openai_item_limit)
@@ -266,7 +271,7 @@ api_attach_conversation(state &self, openai_request &request) {
     const size_t available = openai_item_limit - reserved;
     std::string bytes = "{\"input\":";
     ailo_conversation_query query{self.openai->policy.namespace_id.c_str(),
-                                  s->id.c_str(),
+                                  snapshot.id.c_str(),
                                   nullptr,
                                   nullptr,
                                   std::max(size_t(1), available),
@@ -296,11 +301,10 @@ api_attach_conversation(state &self, openai_request &request) {
     for (const auto &i : output.items)
       add(merged, i);
   }
-  for (size_t i = 0; i < s->incoming.items.size(); ++i)
-    if (s->wire_items[i].replayable)
-      add(merged, s->incoming.items[i]->view());
+  for (size_t i = 0; i < snapshot.incoming.items.size(); ++i)
+    if (snapshot.wire_items[i].replayable)
+      add(merged, snapshot.incoming.items[i]->view());
   bind(request, std::move(merged));
-  return s;
 }
 
 // Streaming item query projection lives separately from bounded context loads.
