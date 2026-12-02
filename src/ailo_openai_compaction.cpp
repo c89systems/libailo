@@ -177,13 +177,13 @@ sealed_summary api_automatic_window(state &self,
   const auto window = canonical_window(self, items, instructions);
   return seal(self, window.views(), &output, id);
 }
-void api_expand_compaction(state &self, openai_request &request) {
+bool api_expand_compaction(state &self, openai_request &request) {
   size_t position = request.items.size();
   for (size_t i = 0; i < request.items.size(); ++i)
     if (request.items[i].kind == AILO_ITEM_COMPACTION)
       position = i;
   if (position == request.items.size())
-    return;
+    return false;
   self.ensure_loaded();
   identify_cache(self, true);
   api_plaintext plain;
@@ -211,7 +211,7 @@ void api_expand_compaction(state &self, openai_request &request) {
     for (size_t i = position + 1; i < request.items.size(); ++i)
       add(expanded, request.items[i]);
     bind_request(request, std::move(expanded));
-    return;
+    return true;
   }
   if (!decoded.record_automatic) {
     (void)token_position(request.items, false);
@@ -271,6 +271,7 @@ void api_expand_compaction(state &self, openai_request &request) {
   for (size_t i = suffix; i < request.items.size(); ++i)
     add(expanded, request.items[i]);
   bind_request(request, std::move(expanded));
+  return decoded.record_automatic;
 }
 } // namespace client
 } // namespace ailo

@@ -557,8 +557,9 @@ void manage(state &self, ailo_conversation_action action, const char *id,
                               : conversation_read::active);
   if (action == AILO_CONVERSATION_DELETE_ITEM)
     required(owner, item_id);
-  const bool additions =
-      action == AILO_CONVERSATION_CREATE || action == AILO_CONVERSATION_APPEND;
+  const bool appending = action == AILO_CONVERSATION_APPEND;
+  const bool additions = action == AILO_CONVERSATION_CREATE || appending;
+  bool replaced_window = false;
   openai_request request(additions ? (action == AILO_CONVERSATION_CREATE
                                           ? openai_protocol::conversation
                                           : openai_protocol::conversation_items)
@@ -581,21 +582,21 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     validate_retained_media(self, request.items);
     if (compacted(request.items))
       api_require_replay_storage(self, true);
-    api_expand_compaction(self, request);
+    replaced_window = api_expand_compaction(self, request);
     api_expand_reasoning(self, request);
-    // A result can follow a call carried by the authenticated checkpoint.
+    // Validate the restored calls. An automatic window supersedes the saved
+    // prefix.
     validate_tool_history(self, *s, request.items,
-                          action == AILO_CONVERSATION_APPEND);
+                          appending && !replaced_window);
   }
   if (action == AILO_CONVERSATION_DELETE) {
     s->deleted = true;
     s->metadata.clear();
   }
-  const bool appending = action == AILO_CONVERSATION_APPEND;
   std::unique_ptr<openai_request> saved_input;
   std::unique_ptr<openai_request> saved_output;
   if (action == AILO_CONVERSATION_UPDATE ||
-      (appending &&
+      (appending && !replaced_window &&
        (request.items.empty() || (!s->rebuild && !compacted(request.items))))) {
     saved_input = std::make_unique<openai_request>(
         openai_protocol::responses, s->state_json.data(), s->state_json.size(),

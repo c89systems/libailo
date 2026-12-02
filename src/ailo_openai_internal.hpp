@@ -38,7 +38,8 @@ void read_conversation_snapshot(openai_state &, const char *, byte_sink state,
 void api_canonical_item(wire_json &, const ailo_item &,
                         const char *status = nullptr);
 void api_prior_input(state &, openai_request &);
-void api_expand_compaction(state &, openai_request &);
+// True when the authenticated window supersedes earlier conversation items.
+bool api_expand_compaction(state &, openai_request &);
 void api_expand_reasoning(state &, openai_request &);
 void api_prepare_reasoning(state &, const openai_request &, bool store,
                            bool forever = false);

@@ -688,11 +688,13 @@ void import_checkpoint_conversation(const std::string &path,
   CHECK(
       handle(
           "POST", "/v1/conversations",
-          R"({"items":[{"role":"user","content":"Old tool."},{"type":"function_call","id":"old_item","call_id":"old_call","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"old_call","output":"old result"}]})") ==
+          R"({"items":[{"role":"user","content":"Old tool."},{"type":"function_call","id":"old_item","call_id":"call_pending","name":"lookup","arguments":"{}"},{"type":"function_call_output","id":"old_result","call_id":"call_pending","output":"old result"}]})") ==
       AILO_OK);
   const std::string path_items =
       std::string("/v1/conversations/") + info.id + "/items";
   CHECK(handle("POST", path_items, "{\"items\":[" + encoded + "]}") == AILO_OK);
+  CHECK(handle("GET", path_items + "/old_result", {}) == AILO_OK &&
+        seen.bytes.find("old result") != std::string::npos);
   CHECK(handle("DELETE", path_items + "/old_item", {}) == AILO_OK);
   CHECK(
       handle(
