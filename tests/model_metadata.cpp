@@ -144,6 +144,22 @@ int main(int argc, char **argv) {
         load_publisher_metadata(config.source, plan.files[0].path, forbidden);
     CHECK(result.status == "cached" &&
           result.claims.license_id == "apache-2.0");
+    const auto model_cache = fs::path(plan.directory);
+    const auto publication_lock = model_cache / plan.lock_name;
+    CHECK(fs::remove(publication_lock));
+    // A non-file lock also prevents write access when mode bits can be
+    // bypassed.
+    CHECK(fs::create_directory(publication_lock));
+    fs::permissions(model_cache, fs::perms::owner_read | fs::perms::owner_exec);
+    config.source.offline = 0;
+    auto read_only =
+        load_publisher_metadata(config.source, plan.files[0].path, forbidden);
+    config.source.offline = 1;
+    fs::permissions(model_cache, fs::perms::owner_all);
+    CHECK(fs::remove(publication_lock));
+    CHECK(read_only.status == "cached" &&
+          read_only.claims.license_id == result.claims.license_id &&
+          read_only.claims.base_models == result.claims.base_models);
     const char *old_xdg = std::getenv("XDG_CACHE_HOME");
     const std::string saved_xdg = old_xdg ? old_xdg : "";
     CHECK(setenv("XDG_CACHE_HOME", "relative-invalid-cache", 1) == 0);

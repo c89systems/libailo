@@ -356,10 +356,12 @@ load_publisher_metadata(const ailo_model_source &source,
     identity = model::digest_hex(identity.data(), identity.size());
     const std::string name = ".ailo-metadata-" + identity + ".json";
     auto directory = model::directory(p.directory, false);
-    std::unique_ptr<model::publication_lock> lock;
-    if (p.allow_download)
-      lock = std::make_unique<model::publication_lock>(directory.get(), p);
     auto existing = model::existing_file(directory.get(), name);
+    std::unique_ptr<model::publication_lock> lock;
+    if (!existing && p.allow_download) {
+      lock = std::make_unique<model::publication_lock>(directory.get(), p);
+      existing = model::existing_file(directory.get(), name);
+    }
     if (existing) {
       decoder cached(read_metadata(existing.get()), input_kind::cache);
       if (cached.repo != p.repo || cached.revision != p.revision ||
