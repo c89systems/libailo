@@ -88,6 +88,20 @@ void grammar_contract(const llama_vocab *vocab) {
   CHECK(accepts(vocab, alt, "\"a\""));
   CHECK(!accepts(vocab, alt, "false"));
   CHECK(!accepts(vocab, alt, "\"c\""));
+  auto budgeted = ailo_request_default();
+  budgeted.output_format = AILO_OUTPUT_JSON_SCHEMA;
+  budgeted.json_schema =
+      R"({"type":"object","properties":{"a":{"const":1},"b":{"const":2}}})";
+  const auto grammar = output_grammar(budgeted);
+  CHECK(output_grammar(budgeted, grammar.size()) == grammar);
+  try {
+    output_grammar(budgeted, grammar.size() - 1);
+    CHECK(false);
+  } catch (const failure &e) {
+    CHECK(e.status == AILO_OUT_OF_RANGE &&
+          std::string(e.what()).find("Compiled JSON grammar") !=
+              std::string::npos);
+  }
   const char *reused =
       R"({"$defs":{"word":{"const":"hello"}},"anyOf":[{"$ref":"#/$defs/word"},{"$ref":"#/$defs/word"}]})";
   CHECK(schema_document(reused, true, 4096) ==

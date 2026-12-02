@@ -11,6 +11,7 @@ tests/speech_pcm_fixture.py
 tests/test_speech_files.cmake
 vendor/llama/patches/0014-avoid-json-pointer-key-comparison.patch
 vendor/llama/patches/0015-isolate-system-info-by-thread.patch
+vendor/llama/patches/0016-bound-schema-grammar-output.patch
 TODO.md
 cmake/AiloSpeech.cmake
 cmake/AiloAudioCodecs.cmake

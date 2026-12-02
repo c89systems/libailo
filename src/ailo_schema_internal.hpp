@@ -5,9 +5,12 @@
 
 namespace ailo {
 namespace client {
-std::string output_grammar(const ailo_request &request);
+inline constexpr size_t schema_byte_limit = 4 * 1024 * 1024;
+
+std::string output_grammar(const ailo_request &request,
+                           size_t grammar_bytes = schema_byte_limit);
 std::string schema_document(const char *source, bool normalize,
-                            size_t expansion_bytes = 4 * 1024 * 1024);
+                            size_t expansion_bytes = schema_byte_limit);
 // API-specific strict defaults/closed-object validation, using the existing
 // bounded private schema helper. strict=-1 is unspecified, 0/1 explicit.
 std::string openai_tool_parameters(const char *source, int strict,

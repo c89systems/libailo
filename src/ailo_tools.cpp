@@ -162,6 +162,7 @@ tool_plan prepare_tools(const ailo_request &request) {
     invalid("Function choice requires function definitions");
   std::set<std::string> available;
   size_t bytes = 0;
+  size_t remaining_schemas = schema_byte_limit;
   json definitions = json::array();
   for (size_t i = 0; i < request.tool_count; ++i) {
     const auto &input = request.tools[i];
@@ -172,8 +173,13 @@ tool_plan prepare_tools(const ailo_request &request) {
     tool.description = bounded(input.description, 65536, true);
     tool.parameters = schema_document(input.parameters, false);
     tool.strict = input.strict != 0;
-    if (tool.strict)
-      tool.argument_schema = schema_document(input.parameters, true);
+    if (tool.strict) {
+      tool.argument_schema =
+          schema_document(input.parameters, true, remaining_schemas);
+      if (tool.argument_schema.size() > remaining_schemas)
+        throw failure(AILO_OUT_OF_RANGE, "Expanded tool schemas exceed 4 MiB");
+      remaining_schemas -= tool.argument_schema.size();
+    }
     const auto parameters = json::parse(tool.parameters);
     if (tool.strict && !object_schema(json::parse(tool.argument_schema)))
       invalid("Strict function parameters must describe JSON objects");
@@ -322,7 +328,8 @@ void qualify_tools(tool_plan &plan, const char *source,
   }
 }
 
-std::string tool_grammar(const tool_plan &plan, const ailo_request &request) {
+std::string tool_grammar(const tool_plan &plan,
+                         const ailo_request &request) try {
   if (plan.definitions.empty())
     return output_grammar(request);
   // The receiver validates the normal-answer schema before model acquisition.
@@ -335,7 +342,7 @@ std::string tool_grammar(const tool_plan &plan, const ailo_request &request) {
   auto state = [](size_t n, size_t k) {
     return "text-" + std::to_string(n) + "-" + std::to_string(k);
   };
-  auto result = build_grammar([&](const common_grammar_builder &builder) {
+  const auto build_rules = [&](const common_grammar_builder &builder) {
     std::string body;
     if (limit) {
       std::vector<std::string> alternatives;
@@ -372,8 +379,9 @@ std::string tool_grammar(const tool_plan &plan, const ailo_request &request) {
             "\"\"" + (n < limit ? " | " + gbnf_format_literal(plan.open) +
                                       " call-body " + after(n + 1)
                                 : ""));
-    // Each state remembers only a marker prefix. The full marker is reserved
-    // exclusively for a constrained call, never the unrestricted text branch.
+    // Each state remembers only a marker prefix. The full marker is
+    // reserved exclusively for a constrained call, never the unrestricted
+    // text branch.
     if (!constrained)
       for (size_t n = 0; n <= limit; ++n)
         for (size_t k = 0; k < plan.open.size(); ++k) {
@@ -414,10 +422,10 @@ std::string tool_grammar(const tool_plan &plan, const ailo_request &request) {
     builder.add_rule("root", required ? gbnf_format_literal(plan.open) +
                                             " call-body " + after(1)
                                       : normal);
-  });
-  if (result.size() > 4 * 1024 * 1024)
-    throw failure(AILO_OUT_OF_RANGE, "Compiled tool grammar exceeds 4 MiB");
-  return result;
+  };
+  return build_grammar(build_rules, {false, schema_byte_limit});
+} catch (const std::length_error &) {
+  throw failure(AILO_OUT_OF_RANGE, "Compiled tool grammar exceeds 4 MiB");
 }
 } // namespace client
 } // namespace ailo

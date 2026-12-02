@@ -448,7 +448,7 @@ std::string openai_tool_parameters(const char *source, int strict,
   }
 }
 
-std::string output_grammar(const ailo_request &request) {
+std::string output_grammar(const ailo_request &request, size_t grammar_bytes) {
   if (request.output_format < AILO_OUTPUT_TEXT ||
       request.output_format > AILO_OUTPUT_JSON_SCHEMA)
     invalid("Unknown output format");
@@ -458,11 +458,14 @@ std::string output_grammar(const ailo_request &request) {
     return {};
   if (request.output_format == AILO_OUTPUT_JSON_SCHEMA && !request.json_schema)
     invalid("JSON_SCHEMA output requires a schema");
-  auto grammar = json_schema_to_grammar(
-      common_json::parse(schema_document(request.json_schema, true)), true);
-  if (grammar.size() > 4 * 1024 * 1024)
-    throw failure(AILO_OUT_OF_RANGE, "Compiled JSON grammar exceeds 4 MiB");
-  return grammar;
+  try {
+    return json_schema_to_bounded_gbnf(
+        common_json::parse(schema_document(request.json_schema, true)),
+        grammar_bytes);
+  } catch (const std::length_error &) {
+    throw failure(AILO_OUT_OF_RANGE,
+                  "Compiled JSON grammar exceeds its byte budget");
+  }
 }
 
 json_validation::json_validation(size_t limit) {

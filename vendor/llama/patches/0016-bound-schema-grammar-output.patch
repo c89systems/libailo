@@ -1,0 +1,185 @@
+diff --git a/common/json-schema-to-grammar.h b/common/json-schema-to-grammar.h
+--- a/common/json-schema-to-grammar.h
++++ b/common/json-schema-to-grammar.h
+@@ -3,11 +3,14 @@
+ #include "json-schema.h"
+ #include "json.h"
+ 
++#include <cstddef>
+ #include <functional>
+ #include <string>
+ 
+ std::string json_schema_to_grammar(const common_json & schema, bool force_gbnf = false);
+ std::string json_schema_to_grammar(const common_chat_schema_document & schema);
++// Zero keeps the upstream default. A budget violation throws std::length_error.
++std::string json_schema_to_bounded_gbnf(const common_json & schema, size_t max_grammar_bytes);
+ 
+ struct common_grammar_builder {
+     std::function<std::string(const std::string &, const std::string &)>    add_rule;
+@@ -16,6 +19,7 @@
+ 
+ struct common_grammar_options {
+     bool dotall = false;
++    size_t max_grammar_bytes = 0;
+ };
+ 
+ std::string gbnf_format_literal(const std::string & literal);
+diff --git a/common/json-schema-to-grammar.cpp b/common/json-schema-to-grammar.cpp
+--- a/common/json-schema-to-grammar.cpp
++++ b/common/json-schema-to-grammar.cpp
+@@ -9,6 +9,7 @@
+ #include <map>
+ #include <regex>
+ #include <sstream>
++#include <stdexcept>
+ #include <string>
+ #include <unordered_map>
+ #include <unordered_set>
+@@ -357,6 +358,8 @@
+ private:
+     friend std::string build_grammar(const std::function<void(const common_grammar_builder &)> & cb, const common_grammar_options & options);
+     bool _dotall;
++    size_t _max_grammar_bytes;
++    size_t _grammar_bytes = 0;
+     std::map<std::string, std::string> _rules;
+     std::unordered_set<std::string> _refs_being_resolved;
+     std::vector<std::string> _errors;
+@@ -378,10 +381,31 @@
+         return static_cast<const T &>(node);
+     }
+ 
++    void _check_grammar_bytes(size_t prefix, size_t suffix) const {
++        if (_max_grammar_bytes != 0) {
++            const size_t remaining = _max_grammar_bytes - _grammar_bytes;
++            if (prefix > remaining || suffix > remaining - prefix) {
++                throw std::length_error("JSON grammar exceeds its byte budget");
++            }
++        }
++    }
++
++    void _store_rule(const std::string & key, const std::string & rule) {
++        if (_rules.find(key) != _rules.end()) {
++            return; // _add_rule only reuses a key with identical contents.
++        }
++        const size_t framing = key.size() + sizeof(" ::= \n") - 1;
++        _check_grammar_bytes(framing, rule.size());
++        _rules.emplace(key, rule);
++        if (_max_grammar_bytes != 0) {
++            _grammar_bytes += framing + rule.size();
++        }
++    }
++
+     std::string _add_rule(const std::string & name, const std::string & rule) {
+         std::string esc_name = gbnf_format_rule_name(name);
+         if (_rules.find(esc_name) == _rules.end() || _rules[esc_name] == rule) {
+-            _rules[esc_name] = rule;
++            _store_rule(esc_name, rule);
+             return esc_name;
+         }
+         int i = 0;
+@@ -389,7 +413,7 @@
+             i++;
+         }
+         std::string key = esc_name + std::to_string(i);
+-        _rules[key] = rule;
++        _store_rule(key, rule);
+         return key;
+     }
+ 
+@@ -414,15 +438,18 @@
+ 
+     std::string _visit_pattern(const std::string & pattern, const std::string & name) {
+         auto rules_snapshot = _rules;
++        const auto bytes_snapshot = _grammar_bytes;
+         try {
+             return _pattern_to_rule(pattern, name);
+         } catch (const unsupported_pattern & err) {
+             // revert rules
+             _rules = std::move(rules_snapshot);
++            _grammar_bytes = bytes_snapshot;
+             _warnings.push_back("pattern " + pattern + " is not supported (" + err.what() + "), accepting any string");
+             return _add_rule(name, _add_primitive("string", PRIMITIVE_RULES.at("string")));
+         } catch (const invalid_pattern & err) {
+             _rules = std::move(rules_snapshot);
++            _grammar_bytes = bytes_snapshot;
+             _errors.push_back("Invalid pattern " + pattern + ": " + err.what());
+             return "";
+         }
+@@ -773,7 +800,9 @@
+             if (i > 0) {
+                 rule += " \",\" space ";
+             }
+-            rule += prop_kv_rule_names[required_props[i]];
++            const auto & property = prop_kv_rule_names[required_props[i]];
++            _check_grammar_bytes(rule.size(), property.size());
++            rule += property;
+         }
+ 
+         if (!optional_props.empty()) {
+@@ -808,7 +837,9 @@
+                 if (i > 0) {
+                     rule += " | ";
+                 }
+-                rule += get_recursive_refs(std::vector<std::string>(optional_props.begin() + i, optional_props.end()), false);
++                const auto alternative = get_recursive_refs(std::vector<std::string>(optional_props.begin() + i, optional_props.end()), false);
++                _check_grammar_bytes(rule.size(), alternative.size());
++                rule += alternative;
+             }
+             if (!required_props.empty()) {
+                 rule += " )";
+@@ -841,8 +872,9 @@
+     }
+ 
+ public:
+-    explicit common_chat_schema_converter(bool dotall) : _dotall(dotall) {
+-        _rules["space"] = SPACE_RULE;
++    explicit common_chat_schema_converter(bool dotall, size_t max_grammar_bytes = 0)
++        : _dotall(dotall), _max_grammar_bytes(max_grammar_bytes) {
++        _store_rule("space", SPACE_RULE);
+     }
+ 
+     std::string add_schema(const std::string & name, const common_chat_schema & schema) {
+@@ -1023,6 +1055,13 @@
+     }
+ };
+ 
++static std::string schema_to_gbnf(const common_chat_schema_document & schema, size_t max_grammar_bytes) {
++    common_chat_schema_converter converter(false, max_grammar_bytes);
++    converter.visit(*schema.root, "");
++    converter.check_errors();
++    return converter.format_grammar();
++}
++
+ std::string json_schema_to_grammar(const common_json & schema, bool force_gbnf) {
+ #ifdef LLAMA_USE_LLGUIDANCE
+     if (!force_gbnf) {
+@@ -1031,22 +1070,23 @@
+ #else
+     (void)force_gbnf;
+ #endif // LLAMA_USE_LLGUIDANCE
++    return json_schema_to_bounded_gbnf(schema, 0);
++}
++
++std::string json_schema_to_bounded_gbnf(const common_json & schema, size_t max_grammar_bytes) {
+     try {
+-        return json_schema_to_grammar(common_chat_schema_from_json(schema));
++        return schema_to_gbnf(common_chat_schema_from_json(schema), max_grammar_bytes);
+     } catch (const std::runtime_error & e) {
+         throw std::invalid_argument(std::string("JSON schema conversion failed:\n") + e.what());
+     }
+ }
+ 
+ std::string json_schema_to_grammar(const common_chat_schema_document & schema) {
+-    common_chat_schema_converter converter(false);
+-    converter.visit(*schema.root, "");
+-    converter.check_errors();
+-    return converter.format_grammar();
++    return schema_to_gbnf(schema, 0);
+ }
+ 
+ std::string build_grammar(const std::function<void(const common_grammar_builder &)> & cb, const common_grammar_options & options) {
+-    common_chat_schema_converter converter(options.dotall);
++    common_chat_schema_converter converter(options.dotall, options.max_grammar_bytes);
+     common_grammar_builder builder {
+         /* .add_rule = */ [&](const std::string & name, const std::string & rule) {
+             return converter._add_rule(name, rule);
