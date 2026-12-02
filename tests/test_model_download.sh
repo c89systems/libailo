@@ -9,8 +9,9 @@ if [[ ${1:-} == --valgrind ]]; then memcheck=true; shift; fi
 root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 mkdir -p "$root/build/tests"
 suite=$(mktemp -d "$root/build/tests/model-tls.XXXXXXXX")
-fixture_pid= first_pid= second_pid=
+fixture_pid= first_pid= second_pid= read_only=
 cleanup() {
+  if [[ -n "$read_only" ]]; then chmod u+w "$read_only"; fi
   for pid in "$first_pid" "$second_pid" "$fixture_pid"; do
     if [[ -n "$pid" ]]; then
       kill "$pid" 2>/dev/null || true
@@ -95,6 +96,24 @@ filename=nested/model.gguf allow=0 run ok
 filename=missing.gguf allow=0 run download_failed
 no_requests
 [[ ! -e ${cached%/*}/missing.gguf ]]
+
+case_begin read-only-hit
+filename=nested/model.gguf run ok
+cached=$path
+read_only=${cached%/nested/*}
+lock=$(find "$read_only" -maxdepth 1 -name '.ailo-*.lock' -type f -print)
+[[ -f "$lock" ]]
+# Make lock opens fail even when the test user can bypass mode bits.
+mv -- "$lock" "$work/old-lock"
+mkdir -- "$lock"
+chmod 0500 "$read_only"
+begin_count=$(request_count)
+filename=nested/model.gguf run ok
+[[ "$path" == "$cached" && -d "$lock" ]]
+filename=nested/model.gguf hashes=$zeros run download_failed
+no_requests
+chmod 0700 "$read_only"
+read_only=
 
 case_begin artifact
 printf 'native artifact\n' >"$work/expected"

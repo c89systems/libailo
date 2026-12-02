@@ -32,6 +32,17 @@ static ailo_status boundary(char **output, ailo_error *error, Function work) {
   }
 }
 
+template <typename Open>
+static fd cached_directory(Open open, bool allow_download) {
+  try {
+    return open();
+  } catch (const failure &error) {
+    if (!allow_download || error.status != AILO_DOWNLOAD_FAILED)
+      throw;
+    return fd{};
+  }
+}
+
 ailo_status acquire(const ailo_model_source *source, char **output,
                     ailo_error *error, const transport_policy &policy,
                     validation format) {
@@ -48,10 +59,11 @@ ailo_status acquire(const ailo_model_source *source, char **output,
                       static_cast<unsigned>(i + 1));
       }
     } else {
-      fd base = directory(p.directory, p.allow_download);
+      auto base = cached_directory(
+          [&] { return directory(p.directory, false); }, p.allow_download);
+      if (!base)
+        base = directory(p.directory, true);
       std::unique_ptr<publication_lock> lock;
-      if (p.allow_download)
-        lock.reset(new publication_lock(base.get(), p));
       for (size_t i = 0; i < p.files.size(); ++i) {
         const file &f = p.files[i];
         size_t slash = f.name.find_last_of('/');
@@ -59,8 +71,19 @@ ailo_status acquire(const ailo_model_source *source, char **output,
             slash == std::string::npos ? "" : f.name.substr(0, slash);
         std::string name =
             slash == std::string::npos ? f.name : f.name.substr(slash + 1);
-        fd dir = child_directory(base.get(), parent, p.allow_download);
-        fd existing = existing_file(dir.get(), name);
+        auto dir = cached_directory(
+            [&] { return child_directory(base.get(), parent, false); },
+            p.allow_download);
+        auto existing = dir ? existing_file(dir.get(), name) : fd{};
+        if (!existing && p.allow_download) {
+          // Published entries are immutable. Recheck a cache miss after
+          // acquiring the write lock in case another writer filled it.
+          if (!lock)
+            lock = std::make_unique<publication_lock>(base.get(), p);
+          if (!dir)
+            dir = child_directory(base.get(), parent, true);
+          existing = existing_file(dir.get(), name);
+        }
         if (existing) {
           validate_file(existing.get(), f, p, static_cast<unsigned>(i + 1));
           continue;
