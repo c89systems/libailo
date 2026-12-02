@@ -401,8 +401,9 @@ Vulkan diagnostics use TRACE; warnings and failures retain WARN/ERROR severity.
 Shared device diagnostics without a receiver scope can use an explicitly
 configured native global hook. Errors remain available through returned values.
 
-Build with CMake 3.24+, the installed libailo/pslog SDKs, Lua 5.5.1 SDK CMake
-config, and the public pslog_lua.h interop header from lua-pslog 0.13.0. Supply
+Build with CMake 3.24+, the installed libailo and libpslog SDKs, a Lua 5.5
+SDK at version 5.5.1 or later, and the public pslog_lua.h interop ABI1
+header from lua-pslog 0.13.0 or a compatible newer release. Supply
 these prefixes in CMAKE_PREFIX_PATH and PSLOG_LUA_INCLUDE_DIR; select your target
 toolchain explicitly. The rockspec exposes AILO_DIR, PSLOG_DIR, CPKTLUA_DIR and
 PSLOG_LUA_INCDIR for the same dependency selection. Configure the normal system
@@ -434,6 +435,7 @@ ctest --test-dir build/lua-cpu/build --output-on-failure --no-tests=error -R '^l
 
 LuaRocks uses its per-rock lib/lua staging directories, supplied explicitly to
 CMake by the rockspec. The direct CMake layout keeps the normal versioned Lua
-search paths. LuaRocks tracks Lua's major/minor virtual package; CMake enforces
-the exact 5.5.1 SDK contract. The local lua-rocks gate installs both packages
-into an owned tree and loads their deployed modules with the pinned runner.
+search paths. LuaRocks tracks Lua's major/minor virtual package. CMake also
+checks the selected SDK's patch-level baseline. The local lua-rocks gate
+installs both packages into an owned tree and loads their deployed modules
+with the pinned runner.

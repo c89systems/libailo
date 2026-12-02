@@ -9,6 +9,12 @@ SHA-256 values. Select stable releases and published version tags; exclude
 prereleases and development branches. SDKs come from release assets, including
 liblockdc; no adjacent dependency repository is built here.
 
+The acquisition manifest and the shipped dependency inventory record exact
+build inputs. CMake and pkg-config consumers request compatible SDK baselines
+from `cmake/AiloDependencyBaselines.cmake`. The liblockdc range is
+`0.31.0...<0.32.0` because [0.32.0](https://github.com/c89systems/liblockdc/releases/tag/v0.32.0)
+changes the receiver layouts from ABI 9 to ABI 10.
+
 | Component | Previous pin | Selected release / evidence |
 | --- | --- | --- |
 | cpkt | 0.7.0 | [0.8.0](https://github.com/c89systems/cpkt/releases/tag/v0.8.0) |
@@ -71,8 +77,8 @@ historical; current native build/test logs are under
 ## Integration changes
 
 All active source and release references for liblockdc, liblql, lonejson and
-libpslog use `c89systems`. Public package requirements and the LuaRocks provider
-version match the new pins. cpktmisc 0.3 removes LZO; libailo does not use it.
+libpslog use `c89systems`. The LuaRocks package requests the provider baseline.
+cpktmisc 0.3 removes LZO; libailo does not use it.
 The core update includes the libssh2 AES-GCM handshake leak fix, which requires
 static consumers to relink.
 

@@ -16,7 +16,7 @@ endif()
 # targets with the compatible SDK selected above. Knurl 0.5.0's package
 # wrappers require the exact lonejson release used to build the archive.
 find_package(LibXml2 CONFIG REQUIRED)
-find_package(ZLIB 1.3.2 EXACT CONFIG REQUIRED)
+find_package(ZLIB 1.3.2 CONFIG REQUIRED)
 include("${knurl_sdk}/lib/cmake/knurl/knurlTargets.cmake")
 if(NOT TARGET knurl::static)
   message(FATAL_ERROR "The pinned libknurl SDK must provide its static target")
