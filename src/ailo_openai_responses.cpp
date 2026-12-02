@@ -548,12 +548,10 @@ class response_writer {
     sink(type, std::strlen(type));
     sink("\ndata: ", 7);
     size_t bytes = 0;
-    wire_json out(
-        [&](const void *p, size_t n) {
-          sink(p, n);
-          bytes += n;
-        },
-        self.openai->record_limit);
+    wire_json out([&](const void *p, size_t n) {
+      sink(p, n);
+      bytes += n;
+    });
     out.object();
     out.key("type");
     out.string(type);
@@ -838,7 +836,7 @@ class response_writer {
               response(out, status);
             });
     else {
-      wire_json out(sink, self.openai->record_limit);
+      wire_json out(sink);
       response(out, status);
       out.finish();
     }

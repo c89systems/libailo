@@ -434,7 +434,7 @@ void manage(state &self, ailo_conversation_action action, const char *id,
   }
   tx->commit(self);
   info.stored = 1;
-  wire_json out(api_sink(self, sink, user, info), owner.record_limit);
+  wire_json out(api_sink(self, sink, user, info));
   if (action == AILO_CONVERSATION_DELETE) {
     out.object();
     out.key("id");
@@ -492,8 +492,7 @@ ailo_status operation_call(ailo_client *client, int mode, const char *id,
                                     json, size, sink, user, *info);
     } else if (mode == 7) {
       const auto snapshot = api_load_conversation(*call.self.openai, id);
-      wire_json out(api_sink(call.self, sink, user, *info),
-                    call.self.openai->record_limit);
+      wire_json out(api_sink(call.self, sink, user, *info));
       api_conversation_header(out, *snapshot);
       out.finish();
       info->stored = 1;

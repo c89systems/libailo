@@ -379,8 +379,8 @@ class chat_writer {
     out.end_array();
     out.finish();
   }
-  void result_json(byte_sink target) {
-    wire_json out(std::move(target), self.openai->record_limit);
+  void result_json(byte_sink target, size_t limit = wire_json::default_limit) {
+    wire_json out(std::move(target), limit);
     header(out, false);
     out.key("choices");
     out.array();
@@ -453,7 +453,8 @@ class chat_writer {
   }
   void completed() {
     if (record) {
-      result_json(record->section(AILO_RECORD_OUTPUT));
+      result_json(record->section(AILO_RECORD_OUTPUT),
+                  self.openai->record_limit);
       record->commit(self);
       info.stored = 1;
     }

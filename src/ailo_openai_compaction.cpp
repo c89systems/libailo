@@ -338,7 +338,7 @@ AILO_PUBLIC ailo_status ailo_client_response_compact(
     info->run.usage.compaction_completion_tokens =
         compact.summary_completion_tokens;
     info->run.usage.compaction_passes = compact.summary_passes;
-    wire_json out(api_sink(self, sink, user, *info), self.openai->record_limit);
+    wire_json out(api_sink(self, sink, user, *info));
     out.object();
     out.key("id");
     out.string(info->id);

@@ -23,7 +23,8 @@ class wire_json {
   void check(lonejson_status);
 
 public:
-  explicit wire_json(byte_sink, size_t limit = 64 * 1024 * 1024);
+  static constexpr size_t default_limit = 64 * 1024 * 1024;
+  explicit wire_json(byte_sink, size_t limit = default_limit);
   ~wire_json();
   wire_json(const wire_json &) = delete;
   void object();

@@ -252,12 +252,15 @@ struct projection {
 };
 } // namespace
 void api_project_items(const openai_request &options, const char *item,
-                       byte_sink sink, size_t limit,
+                       byte_sink sink, size_t read_limit,
                        const std::function<void(byte_sink)> &produce) {
-  wire_json out(std::move(sink), limit);
+  const size_t wire_limit =
+      item ? wire_json::default_limit
+           : api_page_bytes(wire_json::default_limit, options.page_limit);
+  wire_json out(std::move(sink), wire_limit);
   projection project{out, options, item, 0,  0,  {},    {},
                      {},  {},      {},   {}, {}, false, false};
-  json_stream parser(project.visitor(), &project, limit);
+  json_stream parser(project.visitor(), &project, read_limit);
   try {
     produce([&](const void *p, size_t n) {
       parser.push(static_cast<const char *>(p), n);

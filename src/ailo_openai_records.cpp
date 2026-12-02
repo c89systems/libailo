@@ -261,7 +261,7 @@ void update(state &self, const char *id, openai_request &request,
   patch.copy(*self.openai, reader);
   tx.commit(self);
   info.stored = 1;
-  wire_json result(api_sink(self, sink, user, info), self.openai->record_limit);
+  wire_json result(api_sink(self, sink, user, info));
   object_projection response{result, request, id};
   response.copy(*self.openai, reader);
 }

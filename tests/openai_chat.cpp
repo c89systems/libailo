@@ -451,9 +451,56 @@ response_frames(const std::string &sse, bool padded = false) {
   }
   return frames;
 }
+void live_output_with_small_record_quota(const char *model) {
+  repository repo;
+  auto api = ailo_openai_default_config();
+  api.namespace_id = "wire-quota-test";
+  api.repository = &repo.api;
+  api.max_record_bytes = 256;
+  auto receiver = create(model, &api);
+  ailo_api_info info{};
+  output seen;
+  const std::string chat =
+      R"({"model":"local-model","messages":[{"role":"user","content":"Hi"}],"store":false,"max_completion_tokens":2,"temperature":0})";
+  CHECK(receiver->chat_completions(receiver.get(), chat.data(), chat.size(),
+                                   output::send, &seen, &info,
+                                   &error) == AILO_OK);
+  valid_json(seen.bytes);
+  CHECK(seen.bytes.size() > api.max_record_bytes && !info.stored);
+
+  const std::string response =
+      R"({"input":"Hi","store":false,"max_output_tokens":2,"temperature":0})";
+  seen = {};
+  CHECK(receiver->responses(receiver.get(), response.data(), response.size(),
+                            output::send, &seen, &info, &error) == AILO_OK);
+  valid_json(seen.bytes);
+  CHECK(seen.bytes.size() > api.max_record_bytes && !info.stored);
+
+  const auto stream =
+      response.substr(0, response.size() - 1) +
+      R"(,"stream":true,"stream_options":{"include_obfuscation":false}})";
+  seen = {};
+  CHECK(receiver->responses(receiver.get(), stream.data(), stream.size(),
+                            output::send, &seen, &info, &error) == AILO_OK);
+  const auto frames = response_frames(seen.bytes);
+  CHECK(!frames.empty() && frames.front().first == "response.created" &&
+        frames.front().second.size() > api.max_record_bytes &&
+        frames.back().first == "response.incomplete" && !info.stored);
+  CHECK(repo.reserves == 0);
+
+  auto stored_chat = chat;
+  stored_chat.replace(stored_chat.find("false"), 5, "true");
+  seen = {};
+  CHECK(receiver->chat_completions(receiver.get(), stored_chat.data(),
+                                   stored_chat.size(), output::send, &seen,
+                                   &info, &error) == AILO_OUT_OF_RANGE);
+  CHECK(!info.started && !info.stored && repo.reserves == 1 &&
+        repo.aborts == 1 && repo.records.empty());
+}
 int main(int argc, char **argv) {
   try {
     CHECK(argc == 2);
+    live_output_with_small_record_quota(argv[1]);
     auto receiver = create(argv[1]);
     const std::string ordinary =
         R"({"model":"local-model","messages":[{"role":"user","content":"Hi"}],"store":false,"stream":true,"max_completion_tokens":8,"temperature":0,"logit_bias":{"100":100},"logprobs":true,"top_logprobs":2,"stream_options":{"include_usage":true,"include_obfuscation":false}})";

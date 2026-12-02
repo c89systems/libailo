@@ -380,7 +380,6 @@ void query_conversation(openai_state &owner,
 }
 size_t api_page_bytes(size_t record_limit, size_t rows) {
   // Allow the list framing and two escaped IDs as well as each admitted row.
-  // The reader and projection both stream within this bound.
   const size_t framing = 2 * (256 * 6) + rows + 128;
   const size_t max = std::numeric_limits<size_t>::max();
   return record_limit > (max - framing) / rows ? max

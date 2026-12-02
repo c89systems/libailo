@@ -773,7 +773,9 @@ int main(int argc, char **argv) {
     auto owner = keys(key);
     triggered_cases(path, profile, owner.get());
     large_reasoning_replay(path, profile, key);
-    auto client = create(path, profile, owner.get());
+    auto small_quota = profile;
+    small_quota.max_record_bytes = 256;
+    auto client = create(path, small_quota, owner.get());
     owner.reset();
     media_provenance_after_rebase(client.get());
     history input;
@@ -787,6 +789,7 @@ int main(int argc, char **argv) {
                                    output::send, &seen, &info,
                                    &error) == AILO_OK);
     CHECK(seen.busy && info.started && !info.stored &&
+          seen.bytes.size() > small_quota.max_record_bytes &&
           info.run.usage.compaction_passes == 1 &&
           info.run.usage.prompt_tokens.lo > 0);
     CHECK(seen.bytes.find("\"object\":\"response.compaction\"") !=
