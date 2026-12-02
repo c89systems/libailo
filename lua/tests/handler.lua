@@ -107,7 +107,17 @@ do
   assert(not table.concat(chunks):find('PRIVATE_REPOSITORY_CAUSE',1,true))
   assert(repository.committed==0 and next(repository.active)==nil)
   repository.fault=nil;chunks={}
-  ok(serving:handle(stored,normal));assert(repository.committed==1 and header.status==200)
+  local saved=ok(serving:handle(stored,normal))
+  assert(repository.committed==1 and header.status==200 and saved.id)
+  local retrieval={method='GET',target='/v1/chat/completions/'..saved.id}
+  chunks={}
+  local retrieved=ok(serving:handle(retrieval,{begin=normal.begin,
+    write=function(self,s)collectgarbage('collect');normal.write(self,s)end,
+    finish=normal.finish,abort=normal.abort}))
+  assert(retrieved.completed and header.status==200 and repository.closed==1)
+  assert(table.concat(chunks):find(saved.id,1,true) and next(repository.reading)==nil)
+  local emitted,reason=pcall(repository.last_emit,'late bytes')
+  assert(not emitted and reason:find('emitter is no longer active',1,true))
   repository.fault='abort'
   result,problem=serving:handle(stored,{begin=function()end,write=function()return false end,
     finish=function()error('unexpected finish')end,abort=function()end})

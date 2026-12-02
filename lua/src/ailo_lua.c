@@ -639,6 +639,8 @@ static int repository_emit(lua_State *L) {
     owner_index = lua_gettop(L);
     lua_getiuservalue(L, owner_index, 10);
     storage = lua_touserdata(L, -1);
+    if (!storage)
+      return luaL_error(L, "repository read has no active sink work");
     saved_owner = owner->active_index;
     saved_work = storage->index;
     owner->active_index = owner_index;
@@ -2322,6 +2324,10 @@ static int handler_handle(lua_State *L) {
   checked = handler_ready(L, value);
   if (checked)
     return checked;
+  /* Nested repository emitters need the active transport work in their frame.
+   */
+  lua_pushvalue(L, storage->index);
+  lua_setiuservalue(L, owner_index, 10);
   begin(L, value->owner, owner_index);
   value->busy = 1;
   transport.user_data = storage;
@@ -2333,6 +2339,8 @@ static int handler_handle(lua_State *L) {
       ailo_handler_handle(value->native, &request, &transport, &out, &error);
   value->busy = 0;
   end(value->owner);
+  lua_pushnil(L);
+  lua_setiuservalue(L, owner_index, 10);
   release_work(storage);
   if (status == AILO_OK && value->owner->cleanup_failed) {
     status = AILO_IO_FAILED;
