@@ -121,6 +121,16 @@ if [[ "$target" == *-linux-* ]]; then
   rg -Fq 'lib/libailo.so must resolve to lib/libailo.so.0' "$work/result"
   mv "$work/linker-link" "$sdk/lib/libailo.so"
   mv "$work/symlink-ledger" "$sdk/PACKAGE-SYMLINKS.txt"
+  mv "$sdk/lib/libailo.a" "$work/static-facade"
+  printf '!<arch>\n' >"$sdk/lib/libailo.a"
+  (cd "$sdk" && find . -type f ! -name PACKAGE-MANIFEST.sha256 -printf '%P\0' |
+    LC_ALL=C sort -z | xargs -0 sha256sum) >"$sdk/PACKAGE-MANIFEST.sha256"
+  tar -I 'gzip -1n' -cf "$work/changed/$name" -C "$work/changed" "${name%.tar.gz}"
+  if "$root/scripts/verify_sdk_archive.sh" "$work/changed/$name" >"$work/result" 2>&1; then
+    printf 'package-test: SDK with an empty static facade was accepted\n' >&2; exit 1
+  fi
+  rg -q 'mixed/wrong target archive: .*/lib/libailo\.a$' "$work/result"
+  mv "$work/static-facade" "$sdk/lib/libailo.a"
 fi
 # Real binary/ABI/privacy checks passed above. These rejection cases exercise
 # header presence and payload checksums; keep their ledger-valid fixtures small.
@@ -128,6 +138,18 @@ while IFS= read -r -d '' file; do
   case "$file" in *.a|*.so|*.so.*) : > "$file" ;; esac
 done < <(find "$sdk/lib" -type f -print0)
 (cd "$sdk" && find . -type f ! -name PACKAGE-MANIFEST.sha256 -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum) > "$work/complete-ledger"
+cp "$work/complete-ledger" "$sdk/PACKAGE-MANIFEST.sha256"
+doc="$sdk/share/doc/ailo/docs/client.md"
+cp "$doc" "$work/original-client.md"
+printf '\n[Broken header](../include/ailo/continuation.h)\n' >>"$doc"
+(cd "$sdk" && find . -type f ! -name PACKAGE-MANIFEST.sha256 -printf '%P\0' |
+  LC_ALL=C sort -z | xargs -0 sha256sum) >"$sdk/PACKAGE-MANIFEST.sha256"
+tar -I 'gzip -1n' -cf "$work/changed/$name" -C "$work/changed" "${name%.tar.gz}"
+if "$root/scripts/verify_sdk_archive.sh" "$work/changed/$name" >"$work/result" 2>&1; then
+  printf 'package-test: SDK with a broken link in a nested page was accepted\n' >&2; exit 1
+fi
+rg -Fq 'broken installed link ../include/ailo/continuation.h in share/doc/ailo/docs/client.md' "$work/result"
+mv "$work/original-client.md" "$doc"
 cp "$work/complete-ledger" "$sdk/PACKAGE-MANIFEST.sha256"
 if [[ "$target" == *-linux-* ]]; then
   package="$sdk/share/ailo/package.txt"

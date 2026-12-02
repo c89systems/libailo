@@ -67,12 +67,16 @@ fi
 rg -q "^version=$version$" "$sdk/share/ailo/package.txt"
 readme="$sdk/share/doc/ailo/README.md"
 [[ -s "$readme" ]] || { printf 'sdk-verify: missing installed README\n' >&2; exit 1; }
-while IFS= read -r link; do
-  case "$link" in *://*|\#*) continue ;; esac
-  [[ -f "$sdk/share/doc/ailo/${link%%#*}" ]] || {
-    printf 'sdk-verify: broken installed README link %s\n' "$link" >&2; exit 1
-  }
-done < <(rg -o '\]\([^ )]+' "$readme" | cut -c3-)
+while IFS= read -r -d '' page; do
+  while IFS= read -r link; do
+    case "$link" in *://*|\#*) continue ;; esac
+    if ! destination=$(realpath -e -- "${page%/*}/${link%%#*}") ||
+        [[ "$destination" != "$sdk/"* || ! -f "$destination" ]]; then
+      printf 'sdk-verify: broken installed link %s in %s\n' "$link" "${page#"$sdk/"}" >&2
+      exit 1
+    fi
+  done < <(rg --no-filename -o '\]\([^ )]+' "$page" | cut -c3-)
+done < <(find "$sdk/share/doc/ailo" -type f -name '*.md' -print0)
 rg -q "^target=$target$" "$sdk/share/ailo/package.txt"
 development=$(sed -n 's/^development=//p' "$sdk/share/ailo/package.txt")
 [[ "$development" == true || "$development" == false ]] ||
@@ -128,13 +132,39 @@ while IFS= read -r -d '' library; do
     machines=$("$readelf" -h "$library" | sed -n 's/^[[:space:]]*Machine:[[:space:]]*//p' | LC_ALL=C sort -u)
     # Header-only Mesa targets can install a canonical eight-byte empty archive.
     # readelf above validates the archive; it contains no ELF architecture.
-    if [[ "$library" == *.a && -z "$machines" && $(wc -c < "$library") -eq 8 && $(head -c 8 "$library") == '!<arch>' ]]; then
+    if [[ "$library" == "$sdk/lib/ailo/native/libintel_decoder_gen.a" &&
+        -z "$machines" && $(wc -c < "$library") -eq 8 &&
+        $(head -c 8 "$library") == '!<arch>' ]]; then
       continue
     fi
     [[ "$machines" == "$machine" ]] || { printf 'sdk-verify: mixed/wrong target archive: %s\n' "$library" >&2; exit 1; }
     ;;
   esac
 done < <(find "$sdk/lib" -type f -print0)
+dep="$root/.cache/deps/$target"
+prefixes=("$sdk")
+for dependency in cpkt cpktmisc lockdc lonejson pslog liblql; do
+  prefixes+=("$dep/$dependency/install")
+done
+prefix_path=$(IFS=';'; printf '%s' "${prefixes[*]}")
+if ! cmake -S "$root/tests/install-consumer" -B "$work/consumer" -G Ninja \
+    "-DCMAKE_TOOLCHAIN_FILE=$root/cmake/AiloToolchain.cmake" "-DAILO_TARGET_ID=$target" \
+    "-DCMAKE_PREFIX_PATH=$prefix_path" -DAILO_CONSUMER_KIND=static \
+    "-DAILO_POLICY_ROOT=$root" "-DAILO_TEST_DEPENDENCY_ROOT=$dep" \
+    "-DAILO_TEST_PREFIX=$sdk" >"$work/consumer.log" 2>&1 ||
+    ! cmake --build "$work/consumer" --parallel 1 --target routes_consumer >>"$work/consumer.log" 2>&1; then
+  tail -50 "$work/consumer.log" >&2
+  printf 'sdk-verify: cannot link a C89 consumer against the extracted static SDK\n' >&2
+  exit 1
+fi
+consumer="$work/consumer/routes_consumer"
+needed=$("$readelf" -d "$consumer" | sed -n '/(NEEDED)/s/.*\[\(.*\)\].*/\1/p')
+headers=$("$readelf" -l "$consumer")
+if rg -q '^lib(ailo|stdc\+\+)' <<<"$needed" ||
+    [[ "$target" == *-musl && ( -n "$needed" || "$headers" == *INTERP* ) ]]; then
+  printf 'sdk-verify: static consumer used a shared library or runtime loader\n' >&2
+  exit 1
+fi
 "$root/scripts/verify_install_privacy.sh" "$sdk" "$readelf"
 "$root/scripts/verify_exports.sh" --library "$sdk/lib/libailo.so.0" --nm "$nm" --cc "$cc" --sysroot "$sysroot" --work "$work/exports" --runtime-directory "$root/.cache/deps/$target/cpkt/install/lib" --runtime-directory "$root/.cache/deps/$target/lonejson/install/lib" --runtime-directory "$root/.cache/deps/$target/cpktmisc/install/lib" --runtime-directory "$root/.cache/deps/$target/pslog/install/lib" --runtime-directory "$root/.cache/deps/$target/lockdc/install/lib" --runtime-directory "$root/.cache/deps/$target/liblql/install/lib" --runtime-directory "$sdk/lib/ailo/native"
-printf 'Checksummed extracted SDK %s: layout, target ABI, privacy and exact exports passed\n' "$target"
+printf 'Checksummed extracted SDK %s: layout, target ABI, static link, privacy and exact exports passed\n' "$target"
