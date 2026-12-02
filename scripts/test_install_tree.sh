@@ -112,20 +112,25 @@ printf '%s\n' 'message(FATAL_ERROR "Wrong-target CpktMisc config was loaded")' >
 printf '%s\n' 'message(FATAL_ERROR "Wrong-target CpktFfi config was loaded")' >"$wrong_misc/lib/cmake/CpktFfi/CpktFfiConfig.cmake"
 cp "$dep/cpktmisc/install/lib/cmake/CpktFfi/CpktFfiConfigVersion.cmake" "$wrong_misc/lib/cmake/CpktFfi/"
 old_core="$work/older-cpkt"
+wrong_core="$work/wrong-cpkt"
 other_ssl="$work/foreign-openssl/lib/cmake/OpenSSL"
-mkdir -p "$old_core/lib/cmake/CpktCore" "$old_core/share/cpkt/packages" "$other_ssl"
+mkdir -p "$old_core/lib/cmake/CpktCore" "$old_core/share/cpkt/packages" \
+  "$wrong_core/lib/cmake/CpktCore" "$wrong_core/share/cpkt/packages" "$other_ssl"
 printf '{"target_id":"%s","release_version":"0.7.0"}\n' "$target" >"$old_core/share/cpkt/packages/core.json"
 printf '%s\n' 'set(PACKAGE_VERSION "0.7.0")' 'set(PACKAGE_VERSION_COMPATIBLE FALSE)' >"$old_core/lib/cmake/CpktCore/CpktCoreConfigVersion.cmake"
 printf '%s\n' 'message(FATAL_ERROR "Unsupported older cpkt config was loaded")' >"$old_core/lib/cmake/CpktCore/CpktCoreConfig.cmake"
+printf '%s\n' '{"target_id":"wrong-target","release_version":"0.8.0"}' >"$wrong_core/share/cpkt/packages/core.json"
+cp "$dep/cpkt/install/lib/cmake/CpktCore/CpktCoreConfigVersion.cmake" "$wrong_core/lib/cmake/CpktCore/"
+printf '%s\n' 'message(FATAL_ERROR "Wrong-target cpkt Core config was loaded")' >"$wrong_core/lib/cmake/CpktCore/CpktCoreConfig.cmake"
 cp "$dep/cpkt/install/lib/cmake/OpenSSL/OpenSSLConfigVersion.cmake" "$other_ssl/"
 cat >"$other_ssl/OpenSSLConfig.cmake" <<'EOF'
 add_library(OpenSSL::Crypto UNKNOWN IMPORTED)
 set_target_properties(OpenSSL::Crypto PROPERTIES
   IMPORTED_LOCATION "${CMAKE_CURRENT_LIST_DIR}/../../libcrypto${CMAKE_SHARED_LIBRARY_SUFFIX}")
 EOF
-for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-without-CpktMisc shared-without-compatible-CpktMisc shared-without-compatible-OpenSSL static-optional-core static-optional-openssl static-optional-root static-optional-dir pkg-static pkg-shared; do
+for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-without-CpktMisc shared-without-compatible-CpktMisc shared-without-compatible-OpenSSL static-required-mixed static-optional-mixed static-optional-core static-optional-openssl static-optional-root static-optional-dir pkg-static pkg-shared; do
   for language in OFF ON; do
-    if [[ "$language" == ON && ( "$mode" == shared-without-* || "$mode" == static-optional-* ) ]]; then
+    if [[ "$language" == ON && ( "$mode" == shared-without-* || "$mode" == static-optional-* || "$mode" == static-required-* ) ]]; then
       continue
     fi
     consumer="$work/$mode-$language"
@@ -140,6 +145,8 @@ for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-wit
       discovery+=("-DCpktMisc_DIR=$wrong_misc/lib/cmake/CpktMisc")
     elif [[ "$mode" == shared-without-* && "$mode" != shared-without-compatible-* ]]; then
       discovery+=("-DCMAKE_DISABLE_FIND_PACKAGE_${mode#shared-without-}=ON")
+    elif [[ "$mode" == static-*-mixed ]]; then
+      prefixes="$wrong_core;$wrong_misc;$prefixes"
     elif [[ "$mode" == static-optional-core ]]; then
       prefixes="$old_core;$prefixes"
     elif [[ "$mode" == static-optional-openssl ]]; then
