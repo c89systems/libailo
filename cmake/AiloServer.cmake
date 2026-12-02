@@ -15,8 +15,8 @@ endif()
 # The pinned Knurl archive uses lonejson ABI 29. Import its exported link
 # targets with the compatible SDK selected above. Knurl 0.5.0's package
 # wrappers require the exact lonejson release used to build the archive.
-find_package(LibXml2 CONFIG REQUIRED)
-find_package(ZLIB 1.3.2 CONFIG REQUIRED)
+find_package(LibXml2 ${AILO_LIBXML2_BASELINE} CONFIG REQUIRED)
+find_package(ZLIB ${AILO_ZLIB_BASELINE} CONFIG REQUIRED)
 include("${knurl_sdk}/lib/cmake/knurl/knurlTargets.cmake")
 if(NOT TARGET knurl::static)
   message(FATAL_ERROR "The pinned libknurl SDK must provide its static target")

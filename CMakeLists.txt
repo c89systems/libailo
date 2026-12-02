@@ -171,7 +171,7 @@ if(AILO_VULKAN)
   set(Vulkan_LIBRARY "${AILO_DEPENDENCY_ROOT}/vulkan-loader/install/lib/libvulkan.a" CACHE FILEPATH "Pinned built-in Vulkan loader" FORCE)
   include(cmake/AiloStaticVulkan.cmake)
   set(SPIRV-Headers_DIR "${AILO_DEPENDENCY_ROOT}/spirv-headers/install/share/cmake/SPIRV-Headers")
-  find_package(SPIRV-Headers CONFIG REQUIRED)
+  find_package(SPIRV-Headers ${AILO_SPIRV_HEADERS_BASELINE} CONFIG REQUIRED)
 endif()
 # The verified sources are shared. CPU and Vulkan presets own their archives.
 add_subdirectory("${AILO_DEPENDENCY_BUILD_ROOT}/llama/source" "${AILO_LLAMA_BINARY_DIR}" EXCLUDE_FROM_ALL)
