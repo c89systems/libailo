@@ -79,6 +79,16 @@ case "$base" in
           printf 'lua-verify: %s differs from the signed commit\n' "$file" >&2
           exit 1
         fi
+        case "$(git -C "$root" ls-tree --format='%(objectmode)' "$source_commit" -- "$path")" in
+          100644) executable=0 ;;
+          100755) executable=$((0100)) ;;
+          *) printf 'lua-verify: invalid signed file mode for %s\n' "$file" >&2; exit 1 ;;
+        esac
+        mode=$(stat -c %a -- "$payload/$file")
+        if (( (8#$mode & 0100) != executable )); then
+          printf 'lua-verify: executable mode differs from the signed commit for %s\n' "$file" >&2
+          exit 1
+        fi
       done < <(cat "$sources"; printf 'LICENSE\n')
     fi
     ;;

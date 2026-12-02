@@ -31,6 +31,18 @@ tar -xzf "$work/two/$name.tar.gz" -C "$work/bad"
 [[ $(stat -c %a "$work/bad/$name/README.md") == 644 &&
    $(stat -c %a "$work/bad/$name/LICENSE") == 644 &&
    $(stat -c %a "$work/bad/$name/tests/rocks.sh") == 755 ]]
+git -C "$private" init --quiet
+git -C "$private" add -- LICENSE lua
+git -C "$private" -c user.name='Archive fixture' -c user.email=fixture@example.invalid \
+  -c core.hooksPath=/dev/null -c commit.gpgsign=false \
+  commit --quiet -m 'test(lua): record archive fixtures'
+commit=$(git -C "$private" rev-parse HEAD)
+"$private/scripts/verify_lua_artifact.sh" --source-commit "$commit" "$work/two/$name.tar.gz"
+chmod 0644 "$work/bad/$name/tests/rocks.sh"
+tar -czf "$work/bad/$name.tar.gz" -C "$work/bad" "$name"
+reject "$private/scripts/verify_lua_artifact.sh" --source-commit "$commit" "$work/bad/$name.tar.gz"
+rg -Fq 'executable mode differs from the signed commit for tests/rocks.sh' "$work/rejection.log"
+chmod 0755 "$work/bad/$name/tests/rocks.sh"
 printf 'forbidden\n' > "$work/bad/$name/hidden-private.a"
 tar -czf "$work/bad/$name.tar.gz" -C "$work/bad" "$name"
 reject "$root/scripts/verify_lua_artifact.sh" "$work/bad/$name.tar.gz"
