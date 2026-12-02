@@ -17,7 +17,6 @@ if "$development"; then
   version=$("$root/scripts/release_version.sh")
 else
   version=$("$root/scripts/release_version.sh" --require-release)
-  python3 "$root/scripts/generate_native.py" --check --require-complete
   make -C "$root" clean
   output="$root/dist"
 fi

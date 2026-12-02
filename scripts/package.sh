@@ -35,7 +35,6 @@ if "$development"; then
 else
   release_head=$(git -C "$root" rev-parse HEAD)
   version=$("$root/scripts/release_version.sh" --require-release)
-  python3 "$root/scripts/generate_native.py" --check --require-complete
   output_directory=${output_directory:-"$root/dist"}
   "$no_build" && { printf 'package: --no-build is only a development verification surface\n' >&2; exit 2; }
 fi
@@ -57,9 +56,14 @@ while IFS='=' read -r key value; do
   esac
 done < "$binary/install/test-settings.txt"
 [[ "$version" == "$built_version" && -x "$strip_tool" ]] || { printf 'package: stale configured version or missing selected strip tool; rebuild the preset\n' >&2; exit 2; }
-if ! "$development" && [[ "$built_commit" != "$release_head" || $(git -C "$root" rev-parse HEAD) != "$release_head" ]]; then
-  printf 'package: configured source does not match the signed release commit\n' >&2
-  exit 2
+if ! "$development"; then
+  if [[ "$built_commit" != "$release_head" || $(git -C "$root" rev-parse HEAD) != "$release_head" ]]; then
+    printf 'package: configured source does not match the signed release commit\n' >&2
+    exit 2
+  fi
+  # The build prepares pinned llama headers for this target after the release clean.
+  python3 "$root/scripts/generate_native.py" --check --require-complete \
+    --llama-source "$root/.cache/deps-build/$target/llama/source"
 fi
 if [[ "$target" == arm64-apple-darwin && $(uname -s) != Linux ]]; then
   printf 'package: build Darwin SDK archives locally with Linux-host osxcross\n' >&2

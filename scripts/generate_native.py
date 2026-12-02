@@ -46,11 +46,14 @@ MACRO_ADAPTERS = {
 NONCAPABILITY_MACROS = {'LLAMA_H', 'MTMD_H', 'MTMD_HELPER_H'}
 BACKEND_FUNCTIONS = {}
 MANUAL_FUNCTIONS = {'ggml_abort', 'ggml_format_name'}
-for backend in ['blas', 'cann', 'cuda', 'metal', 'rpc', 'virtgpu', 'sycl', 'vulkan', 'webgpu', 'zendnn', 'openvino']:
-    header = ROOT / '.cache/deps-build/x86_64-linux-gnu/llama/source/ggml/include' / ('ggml-' + backend + '.h')
-    source = re.sub(r'/\*.*?\*/|//[^\n]*', '', header.read_text(), flags=re.S)
-    for name in re.findall(r'\b(ggml_[A-Za-z0-9_]+)\s*\(', source):
-        BACKEND_FUNCTIONS[name] = backend
+
+
+def read_backend_functions(llama_source):
+    for backend in ['blas', 'cann', 'cuda', 'metal', 'rpc', 'virtgpu', 'sycl', 'vulkan', 'webgpu', 'zendnn', 'openvino']:
+        header = llama_source / 'ggml/include' / ('ggml-' + backend + '.h')
+        source = re.sub(r'/\*.*?\*/|//[^\n]*', '', header.read_text(), flags=re.S)
+        for name in re.findall(r'\b(ggml_[A-Za-z0-9_]+)\s*\(', source):
+            BACKEND_FUNCTIONS[name] = backend
 
 
 class Gap(Exception):
@@ -728,7 +731,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--require-complete', action='store_true')
+    parser.add_argument('--llama-source', type=Path,
+                        default=ROOT / '.cache/deps-build/x86_64-linux-gnu/llama/source')
     args = parser.parse_args()
+    read_backend_functions(args.llama_source)
     result = outputs()
     work = ROOT / 'build/generator'
     work.mkdir(parents=True, exist_ok=True)

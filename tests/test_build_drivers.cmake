@@ -523,5 +523,41 @@ if(NOT matrix_calls STREQUAL expected_calls OR NOT actual_inventory STREQUAL exp
   message(FATAL_ERROR "Unexpected matrix build requests or release inventory: ${matrix_calls}; ${actual_inventory}")
 endif()
 
+# Exercise the signed driver sequence in a disposable tree without creating
+# release refs. Version/signature validation has its own contract test.
+file(COPY "${root}/scripts/package.sh" DESTINATION "${matrix}/scripts")
+file(WRITE "${matrix}/scripts/release_version.sh" "#!/usr/bin/env bash\n[[ $1 == --require-release ]] && printf '1.2.3\\n'\n")
+file(WRITE "${matrix}/bin/git" "#!/usr/bin/env bash\nprintf 'fixture-commit\\n'\n")
+file(WRITE "${matrix}/bin/make" "#!/usr/bin/env bash\n[[ $# == 3 && $1 == -C && $3 == clean ]] && exit 75\nexit 1\n")
+file(WRITE "${matrix}/scripts/build.sh" [=[#!/usr/bin/env bash
+set -euo pipefail
+[[ $# == 3 && $1 == --preset && $2 == x86_64-linux-musl-release && $3 == --server ]]
+root=$(dirname -- "$(dirname -- "$0")")
+mkdir -p "$root/.cache/deps-build/x86_64-linux-musl/llama/source" "$root/build/$2/install"
+printf 'target=x86_64-linux-musl\nversion=1.2.3\nsource_commit=fixture-commit\nstrip=/bin/true\n' \
+  >"$root/build/$2/install/test-settings.txt"
+]=])
+file(WRITE "${matrix}/bin/python3" [=[#!/usr/bin/env bash
+[[ $# == 5 && $1 == "$AILO_MATRIX_TEST/scripts/generate_native.py" &&
+   $2 == --check && $3 == --require-complete && $4 == --llama-source &&
+   $5 == "$AILO_MATRIX_TEST/.cache/deps-build/x86_64-linux-musl/llama/source" &&
+   -d $5 ]] && exit 76
+exit 1
+]=])
+foreach(stub bin/git bin/make bin/python3 scripts/release_version.sh scripts/build.sh)
+  file(CHMOD "${matrix}/${stub}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+endforeach()
+set(release_environment "${CMAKE_COMMAND}" -E env "PATH=${matrix}/bin:$ENV{PATH}" "AILO_MATRIX_TEST=${matrix}")
+execute_process(COMMAND ${release_environment} "${matrix}/scripts/run_release_matrix.sh"
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT result EQUAL 75)
+  message(FATAL_ERROR "A cold release matrix must reach clean before checking facade inputs: ${output} ${error}")
+endif()
+execute_process(COMMAND ${release_environment} "${matrix}/scripts/package.sh" --server
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT result EQUAL 76)
+  message(FATAL_ERROR "A cold server package must check the facade with its prepared llama sources: ${output} ${error}")
+endif()
+
 file(REMOVE_RECURSE "${work}")
 message(STATUS "Bash/CMake drivers, preset inheritance, and offline dependency reconstruction: passed")
