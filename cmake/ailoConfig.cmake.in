@@ -11,6 +11,38 @@ if(ailo_FIND_COMPONENTS AND NOT "static" IN_LIST ailo_FIND_COMPONENTS)
   set(_ailo_want_static FALSE)
 endif()
 
+# CpktMisc has no ConfigVersion file. Its config aborts if the selected
+# core does not satisfy the manifest, even when the lookup is optional.
+function(_ailo_optional_misc_dir output)
+  if(CpktMisc_DIR AND EXISTS "${CpktMisc_DIR}/CpktMiscConfig.cmake")
+    set(_ailo_misc_candidate "${CpktMisc_DIR}")
+  else()
+    set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE "${CMAKE_FIND_ROOT_PATH_MODE_PACKAGE}")
+    find_path(_ailo_misc_candidate NAMES CpktMiscConfig.cmake
+      HINTS "${CpktMisc_ROOT}" ENV CpktMisc_ROOT ENV CpktMisc_DIR
+      PATH_SUFFIXES lib/cmake/CpktMisc NO_CACHE)
+  endif()
+  if(NOT _ailo_misc_candidate)
+    return()
+  endif()
+  get_filename_component(_ailo_misc_prefix "${_ailo_misc_candidate}/../../.." REALPATH)
+  set(_ailo_misc_manifest "${_ailo_misc_prefix}/share/cpkt/packages/misc.json")
+  if(NOT EXISTS "${_ailo_misc_manifest}")
+    return()
+  endif()
+  file(READ "${_ailo_misc_manifest}" _ailo_misc_metadata)
+  string(JSON _ailo_misc_target ERROR_VARIABLE _err GET "${_ailo_misc_metadata}" target_id)
+  string(JSON _ailo_misc_core_target ERROR_VARIABLE _err GET "${_ailo_misc_metadata}" requires_core target_id)
+  string(JSON _ailo_misc_core_version ERROR_VARIABLE _err GET "${_ailo_misc_metadata}" requires_core release_version)
+  if(_ailo_misc_target STREQUAL CpktCore_TARGET_ID AND
+      _ailo_misc_core_target STREQUAL CpktCore_TARGET_ID AND
+      _ailo_misc_core_version MATCHES "^[0-9]+[.][0-9]+[.][0-9]+$" AND
+      _ailo_misc_core_version VERSION_LESS_EQUAL CpktCore_VERSION AND
+      _ailo_misc_core_version VERSION_GREATER_EQUAL CpktCore_COMPATIBLE_SINCE)
+    set(${output} "${_ailo_misc_candidate}" PARENT_SCOPE)
+  endif()
+endfunction()
+
 # A missing optional dependency returns from this function via find_dependency.
 # Shared consumers can continue without importing any static-only targets.
 function(_ailo_resolve_static_dependencies)
@@ -51,6 +83,14 @@ function(_ailo_resolve_static_dependencies)
   endif()
   set(_ailo_static_message "ailo::static requires compatible lonejson, cpktmisc, pslog and liblockdc SDKs in CMAKE_PREFIX_PATH." PARENT_SCOPE)
   find_dependency(lonejson @AILO_LONEJSON_BASELINE@ CONFIG)
+  if(_ailo_static_optional)
+    set(_ailo_misc_dir "")
+    _ailo_optional_misc_dir(_ailo_misc_dir)
+    if(NOT _ailo_misc_dir)
+      return()
+    endif()
+    set(CpktMisc_DIR "${_ailo_misc_dir}")
+  endif()
   # CpktFfi requires CpktMisc even when the caller requests optional static.
   find_dependency(CpktMisc CONFIG)
   if(NOT CpktMisc_VERSION VERSION_GREATER_EQUAL @AILO_CPKTMISC_BASELINE@)

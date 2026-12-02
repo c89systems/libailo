@@ -105,7 +105,11 @@ if cmake -S "$root/tests/install-consumer" -B "$work/missing-sdk" -G Ninja \
 fi
 rg -q 'cpkt >= 0.8.0' "$work/missing.log"
 [[ ! -d "$prefix/include/ggml" && ! -f "$prefix/include/llama.h" ]] || { printf 'install-tree: native headers leaked\n' >&2; exit 1; }
-for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-without-CpktMisc pkg-static pkg-shared; do
+wrong_misc="$work/wrong-cpktmisc"
+mkdir -p "$wrong_misc/lib/cmake/CpktMisc" "$wrong_misc/share/cpkt/packages"
+printf '%s\n' '{"target_id":"wrong-target"}' >"$wrong_misc/share/cpkt/packages/misc.json"
+printf '%s\n' 'message(FATAL_ERROR "Wrong-target CpktMisc config was loaded")' >"$wrong_misc/lib/cmake/CpktMisc/CpktMiscConfig.cmake"
+for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-without-CpktMisc shared-without-compatible-CpktMisc pkg-static pkg-shared; do
   for language in OFF ON; do
     [[ "$mode" != shared-without-* || "$language" == OFF ]] || continue
     consumer="$work/$mode-$language"
@@ -116,7 +120,9 @@ for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-wit
     else
       prefixes+=";$dep/cpkt/install"
     fi
-    if [[ "$mode" == shared-without-* ]]; then
+    if [[ "$mode" == shared-without-compatible-CpktMisc ]]; then
+      discovery+=("-DCpktMisc_DIR=$wrong_misc/lib/cmake/CpktMisc")
+    elif [[ "$mode" == shared-without-* ]]; then
       discovery+=("-DCMAKE_DISABLE_FIND_PACKAGE_${mode#shared-without-}=ON")
     fi
     cmake -E env "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$dep/cpkt/install/lib/pkgconfig:$dep/lonejson/install/lib/pkgconfig:$dep/cpktmisc/install/lib/pkgconfig:$dep/pslog/install/lib/pkgconfig:$dep/lockdc/install/lib/pkgconfig:$dep/liblql/install/lib/pkgconfig" \
