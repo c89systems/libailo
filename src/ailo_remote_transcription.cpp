@@ -198,8 +198,9 @@ struct receiver {
       event.turn_id = ailo::detail::from_unsigned(id);
       if (type == "Transcript") {
         const auto &text = root.at("text");
+        // Punctuation can expand the raw ASR fragment. Both peers already
+        // bound the formatted event by the WebSocket JSON byte limit.
         if (text.kind != value::string || text.text.empty() ||
-            text.text.size() > AILO_SPEECH_UTTERANCE_MAX_BYTES ||
             text.text.find('\0') != std::string::npos)
           malformed();
         event.kind = AILO_TRANSCRIPTION_TEXT;

@@ -100,6 +100,41 @@ static void check_idle(ailo_remote_transcription *client) {
   } while (now.tv_sec - start.tv_sec < 125);
 }
 
+static int observe_formatted(void *user,
+                             const ailo_transcription_event *event) {
+  unsigned *fragments = user;
+  ailo_error error = {0};
+  size_t i;
+  CHECK(event->kind == AILO_TRANSCRIPTION_TEXT &&
+        event->text_size == AILO_SPEECH_UTTERANCE_MAX_BYTES + 1 &&
+        event->text[0] == 'A' && event->text[event->text_size - 1] == '.');
+  for (i = 1; i + 1 < event->text_size; ++i)
+    CHECK(event->text[i] == 'a');
+  ++*fragments;
+  return 1;
+}
+
+static int formatted_fragment(const char *url, const char *ca_file) {
+  ailo_remote_transcription_config config = {0};
+  ailo_remote_transcription *client = NULL;
+  ailo_error error = {0};
+  unsigned fragments = 0, attempt;
+  ailo_status status = AILO_OK;
+  config.url = url;
+  config.bearer_token = "fixture";
+  config.ca_file = ca_file;
+  config.timeout_ms = 2000;
+  CHECK(ailo_remote_transcription_new(&config, observe_formatted, &fragments,
+                                      &client, &error) == AILO_OK);
+  for (attempt = 0; attempt < 8 && status == AILO_OK; ++attempt)
+    status = client->poll(client, 250, &error);
+  CHECK(fragments == 1 && status == AILO_INVALID_JSON);
+  client->destroy(client);
+  puts("Accepted formatted text above the raw ASR limit and enforced the WSS "
+       "message limit");
+  return 0;
+}
+
 int main(int argc, char **argv) {
   ailo_remote_transcription_config config = {0};
   ailo_remote_transcription *client = NULL;
@@ -110,6 +145,8 @@ int main(int argc, char **argv) {
   FILE *audio;
   if (argc >= 2 && !strcmp(argv[1], "--capture-drain"))
     return drain_capture(argc == 3 && !strcmp(argv[2], "--mix"));
+  if (argc == 4 && !strcmp(argv[1], "--formatted-fragment"))
+    return formatted_fragment(argv[2], argv[3]);
   CHECK(ailo_remote_transcription_new(&config, observe, &out, &client,
                                       &error) == AILO_INVALID_ARGUMENT);
   CHECK(!client && ailo_remote_transcription_poll(NULL, 0, &error) ==
