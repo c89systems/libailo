@@ -140,7 +140,9 @@ typedef struct ailo_client_config {
    * is retained independently of its receiver shell. No files are written. */
   struct ailo_compactor *compactor;
   /** Copied API/repository configuration; callback user resources are borrowed
-   * until destroy. NULL selects defaults and no retained-record repository. */
+   * until destroy. NULL selects the built-in encrypted Pouch repository.
+   * Responses store by default. Set ailo_openai_config.zero_data_retention to
+   * disable Chat and Responses storage or send store=false in a request. */
   const struct ailo_openai_config *openai;
   /** NULL uses default layer splitting/automatic selection. Explicit placement
    * is never silently retried on CPU. Cannot accompany backend=CPU. */
