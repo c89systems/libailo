@@ -89,33 +89,13 @@ void identify_cache(state &self, bool required) {
     add(self.source.repo);
     add(self.source.revision);
     add(self.source.filename);
-    ailo_model_source source = self.source.value;
-    // Use acquired paths, never a possibly changed cwd/XDG environment.
-    source.local_path = self.path.c_str();
-    source.repo = source.revision = source.filename = nullptr;
-    source.sha256 = nullptr;
-    source.sha256_count = 0;
-    const auto split_count = metadata(self.model.get(), "split.count");
-    if (!split_count.empty() && split_count != "1")
-      source.split_shards = 1;
-    auto paths = self.local_shards;
-    if (paths.empty())
-      for (const auto &file : model::make_plan(&source).files)
-        paths.push_back(file.path);
     auto add_semantic = [&](const std::string &value) {
       canonical += std::to_string(value.size()) + ':' + value;
       add(value);
     };
-    for (size_t i = 0; i < paths.size(); ++i) {
-      const bool verified = paths.size() == self.source.digests.size() &&
-                            !self.source.digests[i].empty();
-      auto digest =
-          verified ? self.source.digests[i] : file_digest(self, paths[i]);
-      for (char &ch : digest)
-        if (ch >= 'A' && ch <= 'F')
-          ch = static_cast<char>(ch - 'A' + 'a');
-      add_semantic(digest);
-    }
+    for (const auto &file : self.model_files)
+      add_semantic(file.sha256.empty() ? file_digest(self, file.path)
+                                       : file.sha256);
     const char *tmpl =
         self.config.chat_template
             ? self.config.chat_template

@@ -82,33 +82,54 @@ std::string resolve_local_path(const std::string &path) {
   return resolved.get();
 }
 
-std::vector<std::string> resolve_local_shards(const std::string &path) {
-  auto primary = resolve_local_path(path);
+unsigned gguf_shard_count(const std::string &path) {
   const std::unique_ptr<gguf_context, decltype(&gguf_free)> header(
-      gguf_init_from_file(primary.c_str(), {true, nullptr}), gguf_free);
+      gguf_init_from_file(path.c_str(), {true, nullptr}), gguf_free);
   if (!header)
-    throw failure(AILO_MODEL_FAILED, "Cannot read local GGUF metadata");
+    throw failure(AILO_MODEL_FAILED, "Cannot read GGUF metadata");
   const auto key = gguf_find_key(header.get(), "split.count");
-  const auto count =
-      key >= 0 && gguf_get_kv_type(header.get(), key) == GGUF_TYPE_UINT16
-          ? gguf_get_val_u16(header.get(), key)
-          : 1;
-  std::vector<std::string> paths{std::move(primary)};
-  if (count > 1) {
-    // Resolve each caller-owned alias independently. Canonical shard names
-    // do not have to share the filename pattern used to select the input.
-    ailo_model_source local{};
-    local.local_path = path.c_str();
-    local.split_shards = 1;
-    try {
-      const auto files = model::make_plan(&local).files;
-      for (size_t i = 1; i < files.size(); ++i)
-        paths.push_back(resolve_local_path(files[i].path));
-    } catch (const model::failure &error) {
-      throw failure(error.status, error.what());
+  if (key < 0)
+    return 1;
+  if (gguf_get_kv_type(header.get(), key) != GGUF_TYPE_UINT16)
+    throw failure(AILO_MODEL_FAILED, "Invalid GGUF split count type");
+  return std::max<unsigned>(1, gguf_get_val_u16(header.get(), key));
+}
+
+void acquire_model(state &self) {
+  ailo_model_source options = self.source.value;
+  options.progress = acquisition_progress;
+  options.user_data = &self;
+  const model::transport_policy transport{"https://huggingface.co", nullptr};
+  try {
+    auto plan = model::make_plan(&options);
+    auto acquire_from = [&](size_t first) {
+      // Resolve caller aliases individually. Their targets can use unrelated
+      // filenames, while the aliases define the shard naming pattern.
+      if (plan.local)
+        for (size_t i = first; i < plan.files.size(); ++i)
+          plan.files[i].path = resolve_local_path(plan.files[i].name);
+      model::acquire_files(plan, transport, first);
+    };
+    acquire_from(0);
+    const unsigned count = gguf_shard_count(plan.files.front().path);
+    if (count != plan.files.size()) {
+      if (options.split_shards)
+        throw failure(AILO_MODEL_FAILED,
+                      "GGUF split count differs from the requested files");
+      model::append_implicit_shards(plan, count);
+      // Implicit split loading has always used already available siblings.
+      // Set split_shards explicitly when the sibling files need downloading.
+      plan.allow_download = false;
+      acquire_from(1);
     }
+    self.path = plan.local ? plan.files.front().name : plan.files.front().path;
+    self.model_files = std::move(plan.files);
+  } catch (const model::failure &error) {
+    if (self.progress_failed)
+      throw failure(AILO_INTERNAL_ERROR,
+                    "Acquisition progress callback raised an exception");
+    throw failure(error.status, error.what());
   }
-  return paths;
 }
 } // namespace
 
@@ -346,7 +367,7 @@ void state::ensure_loaded() {
   selected.push_back(nullptr);
   if (shared_model && shared_model->weights) {
     path = shared_model->path;
-    local_shards = shared_model->local_shards;
+    model_files = shared_model->model_files;
     model = shared_model->weights;
     model_lock.unlock();
     initialize_context();
@@ -359,23 +380,14 @@ void state::ensure_loaded() {
     logs.trace("Inference context ready with shared weights");
     return;
   }
-  if (path.empty()) {
-    char *acquired = nullptr;
-    ailo_error error{};
-    ailo_model_source options = source.value;
-    options.progress = acquisition_progress;
-    options.user_data = this;
-    const ailo_status status = ailo_model_acquire(&options, &acquired, &error);
-    std::unique_ptr<char, decltype(&std::free)> owned(acquired, std::free);
-    if (progress_failed)
-      throw failure(AILO_INTERNAL_ERROR,
-                    "Acquisition progress callback raised an exception");
-    if (status != AILO_OK)
-      throw failure(status, error.message);
-    if (source.value.local_path && *source.value.local_path)
-      local_shards = resolve_local_shards(acquired);
-    path = acquired;
-  }
+  if (path.empty())
+    acquire_model(*this);
+  // Even a single validated path is passed explicitly so llama cannot
+  // discover siblings independently of the acquisition checks.
+  std::vector<const char *> paths;
+  paths.reserve(model_files.size());
+  for (const auto &file : model_files)
+    paths.push_back(file.path.c_str());
   for (;;) {
     llama_model_params mp = llama_model_default_params();
     mp.devices = selected.data();
@@ -389,15 +401,8 @@ void state::ensure_loaded() {
         gpu.tensor_split.empty() ? nullptr : gpu.tensor_split.data();
     mp.progress_callback = load_progress;
     mp.progress_callback_user_data = this;
-    llama_model *raw = nullptr;
-    if (local_shards.size() > 1) {
-      std::vector<const char *> paths;
-      for (const auto &shard : local_shards)
-        paths.push_back(shard.c_str());
-      raw = llama_model_load_from_splits(paths.data(), paths.size(), mp);
-    } else
-      raw = llama_model_load_from_file(
-          local_shards.empty() ? path.c_str() : local_shards[0].c_str(), mp);
+    llama_model *raw =
+        llama_model_load_from_splits(paths.data(), paths.size(), mp);
     model = std::shared_ptr<llama_model>(raw, llama_model_free);
     if (model && !is_cancelled()) {
       try {
@@ -423,7 +428,7 @@ void state::ensure_loaded() {
     if (context) {
       if (shared_model) {
         shared_model->path = path;
-        shared_model->local_shards = local_shards;
+        shared_model->model_files = model_files;
         detail::backend_acquire();
         shared_model->weights = model;
       }

@@ -6,6 +6,7 @@
 #include "ailo_error_internal.h"
 #include "ailo_gpu_internal.hpp"
 #include "ailo_integer_bridge.hpp"
+#include "ailo_model_internal.hpp"
 #include "ailo_model_metadata_internal.hpp"
 #include "gguf.h"
 #include "llama.h"
@@ -73,7 +74,7 @@ struct serving_model {
   std::timed_mutex mutex;
   std::shared_ptr<llama_model> weights;
   std::string path, cache_identity, conversation_identity;
-  std::vector<std::string> local_shards;
+  std::vector<model::file> model_files;
   ~serving_model();
 };
 
@@ -89,7 +90,7 @@ struct state {
   std::atomic<bool> destroying{false};
   source_copy source;
   std::string id, template_override, path;
-  std::vector<std::string> local_shards;
+  std::vector<model::file> model_files;
   ailo_client_config config;
   metadata_claims supplemental;
   publisher_metadata publisher;

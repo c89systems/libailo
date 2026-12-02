@@ -42,6 +42,7 @@ struct plan {
 };
 plan make_plan(const ailo_artifact_source *source,
                validation = validation::gguf);
+void append_implicit_shards(plan &p, unsigned count);
 std::string cache_root(const ailo_artifact_source &source);
 std::string digest_hex(const void *bytes, size_t size);
 std::string encode_path(const std::string &value, bool preserve_slashes);
@@ -96,6 +97,8 @@ struct transport_policy {
 void download(int destination, const file &f, const plan &p, unsigned shard,
               const transport_policy &policy);
 std::string download_metadata(const plan &p, const transport_policy &policy);
+void acquire_files(const plan &p, const transport_policy &policy,
+                   size_t first = 0);
 ailo_status acquire(const ailo_model_source *source, char **output,
                     ailo_error *error, const transport_policy &policy,
                     validation = validation::gguf);

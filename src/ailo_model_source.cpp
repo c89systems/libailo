@@ -96,6 +96,25 @@ static unsigned split_count(const std::string &name) {
   return result;
 }
 
+static std::string shard_name(std::string name, unsigned number) {
+  char index[16];
+  std::snprintf(index, sizeof(index), "%05u", number);
+  name.replace(name.size() - 19, 5, index);
+  return name;
+}
+
+void append_implicit_shards(plan &p, unsigned count) {
+  const std::string primary = p.files.front().name;
+  if (split_count(primary) != count)
+    throw failure(AILO_MODEL_FAILED,
+                  "GGUF split count differs from the primary filename");
+  p.files.reserve(count);
+  for (unsigned i = 2; i <= count; ++i) {
+    std::string name = shard_name(primary, i);
+    p.files.push_back({name, p.local ? name : p.directory + "/" + name, {}});
+  }
+}
+
 static std::string publication_identity(std::string name) {
   if (name.size() > 20) {
     const size_t start = name.size() - 20;
@@ -247,12 +266,7 @@ plan make_plan(const ailo_artifact_source *source, validation format) {
     throw failure(AILO_INVALID_ARGUMENT,
                   "Checksum array must match the requested shard count");
   for (unsigned i = 1; i <= count; ++i) {
-    std::string name = primary;
-    if (s.split_shards) {
-      char index[16];
-      std::snprintf(index, sizeof(index), "%05u", i);
-      name.replace(name.size() - 19, 5, index);
-    }
+    std::string name = s.split_shards ? shard_name(primary, i) : primary;
     std::string sha =
         s.sha256_count ? checksum(s.sha256[i - 1]) : std::string{};
     if (format == validation::artifact && !p.local && sha.empty())

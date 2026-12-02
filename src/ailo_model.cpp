@@ -43,61 +43,65 @@ static fd cached_directory(Open open, bool allow_download) {
   }
 }
 
+void acquire_files(const plan &p, const transport_policy &policy,
+                   size_t first) {
+  notify(p, static_cast<unsigned>(first + 1), 0, 0);
+  if (p.local) {
+    for (size_t i = first; i < p.files.size(); ++i) {
+      fd handle(
+          open(p.files[i].path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK));
+      if (!handle)
+        io_failure("Cannot open caller-owned local model");
+      validate_file(handle.get(), p.files[i], p, static_cast<unsigned>(i + 1));
+    }
+  } else {
+    auto base = cached_directory([&] { return directory(p.directory, false); },
+                                 p.allow_download);
+    if (!base)
+      base = directory(p.directory, true);
+    std::unique_ptr<publication_lock> lock;
+    for (size_t i = first; i < p.files.size(); ++i) {
+      const file &f = p.files[i];
+      size_t slash = f.name.find_last_of('/');
+      std::string parent =
+          slash == std::string::npos ? "" : f.name.substr(0, slash);
+      std::string name =
+          slash == std::string::npos ? f.name : f.name.substr(slash + 1);
+      auto dir = cached_directory(
+          [&] { return child_directory(base.get(), parent, false); },
+          p.allow_download);
+      auto existing = dir ? existing_file(dir.get(), name) : fd{};
+      if (!existing && p.allow_download) {
+        // Published entries are immutable. Recheck a cache miss after
+        // acquiring the write lock in case another writer filled it.
+        if (!lock)
+          lock = std::make_unique<publication_lock>(base.get(), p);
+        if (!dir)
+          dir = child_directory(base.get(), parent, true);
+        existing = existing_file(dir.get(), name);
+      }
+      if (existing) {
+        validate_file(existing.get(), f, p, static_cast<unsigned>(i + 1));
+        continue;
+      }
+      if (!p.allow_download)
+        throw failure(AILO_DOWNLOAD_FAILED,
+                      "Cached model is missing in offline mode");
+      partial_file partial(dir.get(), f.name);
+      download(partial.get(), f, p, static_cast<unsigned>(i + 1), policy);
+      validate_file(partial.get(), f, p, static_cast<unsigned>(i + 1));
+      notify(p, static_cast<unsigned>(i + 1), 0, 0);
+      partial.publish(name);
+    }
+  }
+}
+
 ailo_status acquire(const ailo_model_source *source, char **output,
                     ailo_error *error, const transport_policy &policy,
                     validation format) {
   return boundary(output, error, [&]() {
     const plan p = make_plan(source, format);
-    notify(p, 1, 0, 0);
-    if (p.local) {
-      for (size_t i = 0; i < p.files.size(); ++i) {
-        fd handle(
-            open(p.files[i].path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK));
-        if (!handle)
-          io_failure("Cannot open caller-owned local model");
-        validate_file(handle.get(), p.files[i], p,
-                      static_cast<unsigned>(i + 1));
-      }
-    } else {
-      auto base = cached_directory(
-          [&] { return directory(p.directory, false); }, p.allow_download);
-      if (!base)
-        base = directory(p.directory, true);
-      std::unique_ptr<publication_lock> lock;
-      for (size_t i = 0; i < p.files.size(); ++i) {
-        const file &f = p.files[i];
-        size_t slash = f.name.find_last_of('/');
-        std::string parent =
-            slash == std::string::npos ? "" : f.name.substr(0, slash);
-        std::string name =
-            slash == std::string::npos ? f.name : f.name.substr(slash + 1);
-        auto dir = cached_directory(
-            [&] { return child_directory(base.get(), parent, false); },
-            p.allow_download);
-        auto existing = dir ? existing_file(dir.get(), name) : fd{};
-        if (!existing && p.allow_download) {
-          // Published entries are immutable. Recheck a cache miss after
-          // acquiring the write lock in case another writer filled it.
-          if (!lock)
-            lock = std::make_unique<publication_lock>(base.get(), p);
-          if (!dir)
-            dir = child_directory(base.get(), parent, true);
-          existing = existing_file(dir.get(), name);
-        }
-        if (existing) {
-          validate_file(existing.get(), f, p, static_cast<unsigned>(i + 1));
-          continue;
-        }
-        if (!p.allow_download)
-          throw failure(AILO_DOWNLOAD_FAILED,
-                        "Cached model is missing in offline mode");
-        partial_file partial(dir.get(), f.name);
-        download(partial.get(), f, p, static_cast<unsigned>(i + 1), policy);
-        validate_file(partial.get(), f, p, static_cast<unsigned>(i + 1));
-        notify(p, static_cast<unsigned>(i + 1), 0, 0);
-        partial.publish(name);
-      }
-    }
+    acquire_files(p, policy);
     return p.files.front().path;
   });
 }

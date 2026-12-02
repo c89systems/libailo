@@ -40,6 +40,59 @@ void no_partial(const fs::path &directory) {
     CHECK(entry.path().filename().string().find(".ailo-partial-") != 0);
 }
 
+void check_split_sources(const std::string &fixture, const std::string &cache) {
+  const std::string primary = fixture + "-00001-of-00002.gguf";
+  const std::string sibling = fixture + "-00002-of-00002.gguf";
+  const auto primary_size = fs::file_size(primary);
+  CHECK(primary_size < fs::file_size(sibling));
+  const char *checksums[] = {
+      "3727b69e17e9d08f2f9ccf5d5277b8dc49b32faf111b4856cc8a3e5984f42f58"};
+  auto config = ailo_client_default_config();
+  config.backend = AILO_BACKEND_CPU;
+  config.threads = 1;
+  config.source.offline = 1;
+  config.source.sha256 = checksums;
+  config.source.sha256_count = 1;
+  const auto check = [&](const std::string &first, const std::string &second) {
+    ailo_client *raw = nullptr;
+    ailo_error error{};
+    config.source.max_bytes = ailo::detail::from_unsigned(primary_size);
+    CHECK(ailo_client_new(&config, &raw, &error) == AILO_DOWNLOAD_FAILED &&
+          !raw && std::strstr(error.message, "acquisition size limit"));
+    config.source.max_bytes = {};
+    CHECK(ailo_client_new(&config, &raw, &error) == AILO_OK);
+    std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> client(
+        raw, ailo_client_destroy);
+    const auto text = card(client.get());
+    CHECK(text.find("\"filename\":\"" + first + "\"") != std::string::npos);
+    CHECK(text.find("\"filename\":\"" + second + "\"") != std::string::npos);
+    CHECK(text.find(checksums[0]) != std::string::npos);
+    CHECK(text.find(fixture) == std::string::npos);
+  };
+  const auto alias_dir = fs::path(cache) / "split-alias";
+  fs::create_directories(alias_dir);
+  const std::string first = "alias-00001-of-00002.gguf";
+  const std::string second = "alias-00002-of-00002.gguf";
+  const std::string alias = (alias_dir / first).string();
+  fs::create_symlink(primary, alias);
+  fs::create_symlink(sibling, alias_dir / second);
+  config.source.local_path = alias.c_str();
+  check(first, second);
+
+  const std::string remote = "nested/" + first;
+  config.source.local_path = nullptr;
+  config.source.repo = "fixture/split";
+  config.source.revision = "fixture";
+  config.source.filename = remote.c_str();
+  config.source.cache_root = cache.c_str();
+  const auto plan = ailo::model::make_plan(&config.source);
+  const auto directory = fs::path(plan.files.front().path).parent_path();
+  fs::create_directories(directory);
+  fs::copy_file(primary, directory / first);
+  fs::copy_file(sibling, directory / second);
+  check(remote, "nested/" + second);
+}
+
 void check_default_sources(const std::string &cache) {
   const auto missing = cache + "/default-sources";
   ailo_error error{};
@@ -77,6 +130,7 @@ int main(int argc, char **argv) {
     CHECK(argc == 5);
     const std::string cache = argv[2], revision(40, 'a');
     check_default_sources(cache);
+    check_split_sources(argv[1], cache);
     const ailo::model::transport_policy transport{argv[3], argv[4]};
     auto config = ailo_client_default_config();
     config.source.local_path = argv[1];
