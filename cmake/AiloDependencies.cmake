@@ -54,7 +54,11 @@ function(ailo_prepare_dependency name output)
   string(APPEND canonical "}")
   set(patch_dir "${ailo_root}/vendor/${name}/patches")
   set(patches "")
-  if(NOT sdk AND EXISTS "${patch_dir}/series" AND name MATCHES "^(glint|llama|parakeet|pipewire|vox)$")
+  # Mesa's build-host compiler tools use pristine sources. The GPU patches
+  # belong to the target runtimes and share the usual extraction contract.
+  set(target_gpu_patches libdrm mesa vulkan-loader)
+  if(NOT sdk AND EXISTS "${patch_dir}/series" AND
+      NOT (AILO_TARGET_ID STREQUAL "host" AND name IN_LIST target_gpu_patches))
     file(STRINGS "${patch_dir}/series" patches REGEX "^[^#].+\\.patch$")
     foreach(patch IN LISTS patches)
       file(SHA256 "${patch_dir}/${patch}" digest)

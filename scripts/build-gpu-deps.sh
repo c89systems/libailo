@@ -14,7 +14,7 @@ done
 [[ "$component" == libdrm || "$component" == mesa || "$component" == vulkan-loader ]] || { printf 'gpu-deps: unknown component %s\n' "$component" >&2; exit 2; }
 jobs=${AILO_JOBS:-2}
 [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || { printf 'gpu-deps: AILO_JOBS must be positive\n' >&2; exit 2; }
-for tool in cmake meson ninja pkg-config patch; do
+for tool in cmake meson ninja pkg-config; do
   command -v "$tool" >/dev/null || { printf 'gpu-deps: required host tool missing: %s\n' "$tool" >&2; exit 2; }
 done
 if [[ "$component" == mesa ]]; then
@@ -51,13 +51,6 @@ if [[ "$component" == vulkan-loader ]]; then
     "${target_env[@]}" cmake --build "$binary" --parallel "$jobs"
     "${target_env[@]}" cmake --install "$binary" --prefix "$install"
   }
-  while IFS= read -r name; do
-    [[ -n "$name" && "$name" != \#* ]] || continue
-    patch_file="$root/vendor/vulkan-loader/patches/$name"
-    if ! patch --directory="$base/source" --dry-run --reverse --silent -p1 -i "$patch_file" >/dev/null 2>&1; then
-      patch --directory="$base/source" --batch --forward --fuzz=0 -p1 -i "$patch_file"
-    fi
-  done < "$root/vendor/vulkan-loader/patches/series"
   configure_dependency vulkan-headers -DVULKAN_HEADERS_ENABLE_TESTS=OFF
   configure_dependency spirv-headers -DSPIRV_HEADERS_ENABLE_TESTS=OFF
   configure_dependency vulkan-loader -DSYSCONFDIR=/etc \
@@ -70,13 +63,6 @@ if [[ "$component" == vulkan-loader ]]; then
   exit
 fi
 if [[ "$component" == mesa ]]; then
-  while IFS= read -r name; do
-    [[ -n "$name" && "$name" != \#* ]] || continue
-    patch_file="$root/vendor/mesa/patches/$name"
-    if ! patch --directory="$base/source" --dry-run --reverse --silent -p1 -i "$patch_file" >/dev/null 2>&1; then
-      patch --directory="$base/source" --batch --forward --fuzz=0 -p1 -i "$patch_file"
-    fi
-  done < "$root/vendor/mesa/patches/series"
   mkdir -p "$base/source/ailo-static"
   cmake -E copy_if_different "$root/cmake/mesa-static.build" "$base/source/ailo-static/meson.build"
   cmake -E copy_if_different "$root/tests/static_icds.c" "$base/source/ailo-static/static_icds.c"
@@ -102,13 +88,6 @@ if [[ "$component" == mesa ]]; then
   cmake -E rm -rf "$prefix/share/vulkan/icd.d"
   exit
 fi
-while IFS= read -r name; do
-  [[ -n "$name" && "$name" != \#* ]] || continue
-  patch_file="$root/vendor/libdrm/patches/$name"
-  if ! patch --directory="$base/source" --dry-run --reverse --silent -p1 -i "$patch_file" >/dev/null 2>&1; then
-    patch --directory="$base/source" --batch --forward --fuzz=0 -p1 -i "$patch_file"
-  fi
-done < "$root/vendor/libdrm/patches/series"
 cmake -E copy_if_different "$root/cmake/AiloEmbedDrmIds.cmake" "$base/source/amdgpu/ailo_embed_ids.cmake"
 # Ambient host include/library paths must not enter target dependency discovery.
 configure=(setup)

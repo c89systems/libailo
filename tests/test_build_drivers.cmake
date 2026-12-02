@@ -235,6 +235,64 @@ foreach(member lib/libknurl.a include/knurl.h)
   endif()
 endforeach()
 
+# Target GPU patches share the pristine extraction contract. A changed
+# series must refresh only its dependency and leave host tools pristine.
+set(gpu_driver "${work}/sdk-driver")
+file(WRITE "${work}/gpu-pins.json" "{
+  \"mesa\": {\"url\": \"https://invalid.invalid/mesa.tar.gz\", \"sha256\": \"${sha}\"},
+  \"libdrm\": {\"url\": \"https://invalid.invalid/libdrm.tar.gz\", \"sha256\": \"${sha}\"},
+  \"vulkan-loader\": {\"url\": \"https://invalid.invalid/loader.tar.gz\", \"sha256\": \"${sha}\"}
+}")
+function(prepare_gpu_sources target names)
+  execute_process(COMMAND "${CMAKE_COMMAND}" "-DAILO_TARGET_ID=${target}"
+    "-DAILO_DEPENDENCY_LOCK=${work}/gpu-pins.json" "-DAILO_DEPENDENCY=${names}"
+    "-DCPKT_DEPENDENCY_CACHE=${work}/shared" -P "${gpu_driver}/cmake/AiloDependencies.cmake"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+  if(NOT result EQUAL 0)
+    message(FATAL_ERROR "GPU source preparation failed: ${output} ${error}")
+  endif()
+endfunction()
+function(write_gpu_patch directory label)
+  file(WRITE "${directory}/fixture.patch"
+    "--- a/CMakeLists.txt\n+++ b/CMakeLists.txt\n@@ -1 +1 @@\n-# pinned synthetic source\n+# patched ${label}\n")
+endfunction()
+set(gpu_sources "${gpu_driver}/.cache/deps-build/x86_64-linux-gnu")
+foreach(gpu mesa libdrm vulkan-loader)
+  set(directory "${gpu_driver}/vendor/${gpu}/patches")
+  file(MAKE_DIRECTORY "${directory}")
+  file(WRITE "${directory}/series" "fixture.patch\n")
+  write_gpu_patch("${directory}" "${gpu}")
+endforeach()
+prepare_gpu_sources(x86_64-linux-gnu "mesa;libdrm;vulkan-loader")
+foreach(gpu mesa libdrm vulkan-loader)
+  file(READ "${gpu_sources}/${gpu}/source/CMakeLists.txt" contents)
+  if(NOT contents STREQUAL "# patched ${gpu}\n")
+    message(FATAL_ERROR "${gpu}: target series was not applied on extraction")
+  endif()
+  file(WRITE "${gpu_sources}/${gpu}/warm-marker" "")
+endforeach()
+prepare_gpu_sources(host mesa)
+file(READ "${gpu_driver}/.cache/deps-build/host/mesa/source/CMakeLists.txt" contents)
+if(NOT contents STREQUAL "# pinned synthetic source\n")
+  message(FATAL_ERROR "Mesa host tools received the target patch series")
+endif()
+set(mesa_patches "${gpu_driver}/vendor/mesa/patches")
+write_gpu_patch("${mesa_patches}" "edited mesa")
+prepare_gpu_sources(x86_64-linux-gnu "mesa;libdrm;vulkan-loader")
+file(READ "${gpu_sources}/mesa/source/CMakeLists.txt" contents)
+if(NOT contents STREQUAL "# patched edited mesa\n" OR
+    EXISTS "${gpu_sources}/mesa/warm-marker" OR
+    NOT EXISTS "${gpu_sources}/libdrm/warm-marker" OR
+    NOT EXISTS "${gpu_sources}/vulkan-loader/warm-marker")
+  message(FATAL_ERROR "GPU patch edit did not replace only the changed dependency")
+endif()
+file(WRITE "${mesa_patches}/series" "# patch removed\n")
+prepare_gpu_sources(x86_64-linux-gnu mesa)
+file(READ "${gpu_sources}/mesa/source/CMakeLists.txt" contents)
+if(NOT contents STREQUAL "# pinned synthetic source\n")
+  message(FATAL_ERROR "Removing the Mesa patch left stale source changes")
+endif()
+
 # The same verified archive path supports Meson without requiring CMake inputs.
 # An unsupported recipe or missing build entry point must fail before a ready
 # contract is published. All URLs deliberately fail if the cache is bypassed.
