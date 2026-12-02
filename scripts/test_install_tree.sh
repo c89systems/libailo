@@ -106,12 +106,16 @@ fi
 rg -q 'cpkt >= 0.8.0' "$work/missing.log"
 [[ ! -d "$prefix/include/ggml" && ! -f "$prefix/include/llama.h" ]] || { printf 'install-tree: native headers leaked\n' >&2; exit 1; }
 wrong_misc="$work/wrong-cpktmisc"
-mkdir -p "$wrong_misc/lib/cmake/CpktMisc" "$wrong_misc/share/cpkt/packages"
+mkdir -p "$wrong_misc/lib/cmake/CpktMisc" "$wrong_misc/lib/cmake/CpktFfi" "$wrong_misc/share/cpkt/packages"
 printf '%s\n' '{"target_id":"wrong-target"}' >"$wrong_misc/share/cpkt/packages/misc.json"
 printf '%s\n' 'message(FATAL_ERROR "Wrong-target CpktMisc config was loaded")' >"$wrong_misc/lib/cmake/CpktMisc/CpktMiscConfig.cmake"
-for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-without-CpktMisc shared-without-compatible-CpktMisc pkg-static pkg-shared; do
+printf '%s\n' 'message(FATAL_ERROR "Wrong-target CpktFfi config was loaded")' >"$wrong_misc/lib/cmake/CpktFfi/CpktFfiConfig.cmake"
+cp "$dep/cpktmisc/install/lib/cmake/CpktFfi/CpktFfiConfigVersion.cmake" "$wrong_misc/lib/cmake/CpktFfi/"
+for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-without-CpktMisc shared-without-compatible-CpktMisc static-optional-root static-optional-dir pkg-static pkg-shared; do
   for language in OFF ON; do
-    [[ "$mode" != shared-without-* || "$language" == OFF ]] || continue
+    if [[ "$language" == ON && ( "$mode" == shared-without-* || "$mode" == static-optional-* ) ]]; then
+      continue
+    fi
     consumer="$work/$mode-$language"
     prefixes="$prefix;$dep/lonejson/install;$dep/cpktmisc/install;$dep/pslog/install;$dep/lockdc/install;$dep/liblql/install"
     discovery=()
@@ -124,6 +128,12 @@ for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-wit
       discovery+=("-DCpktMisc_DIR=$wrong_misc/lib/cmake/CpktMisc")
     elif [[ "$mode" == shared-without-* ]]; then
       discovery+=("-DCMAKE_DISABLE_FIND_PACKAGE_${mode#shared-without-}=ON")
+    elif [[ "$mode" == static-optional-root ]]; then
+      discovery+=("-DCpktMisc_ROOT=$dep/cpktmisc/install")
+      prefixes="$wrong_misc;$prefixes"
+    elif [[ "$mode" == static-optional-dir ]]; then
+      discovery+=("-DCpktMisc_DIR=$dep/cpktmisc/install/lib/cmake/CpktMisc")
+      prefixes="$wrong_misc;$prefixes"
     fi
     cmake -E env "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$dep/cpkt/install/lib/pkgconfig:$dep/lonejson/install/lib/pkgconfig:$dep/cpktmisc/install/lib/pkgconfig:$dep/pslog/install/lib/pkgconfig:$dep/lockdc/install/lib/pkgconfig:$dep/liblql/install/lib/pkgconfig" \
       cmake -S "$root/tests/install-consumer" -B "$consumer" -G Ninja \
@@ -144,7 +154,7 @@ for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-wit
         XDG_CACHE_HOME="$consumer/cache" "${execution[@]}" "$consumer/routes_consumer" "$fixture"
       executables+=(routes_consumer)
     fi
-    if [[ "$mode" == static || "$mode" == pkg-static ]]; then
+    if [[ "$mode" == static* || "$mode" == pkg-static ]]; then
       if "$readelf" -d "$consumer/consumer" | rg -q 'NEEDED.*(libailo|libstdc\+\+)'; then
         printf 'install-tree: static consumer used a shared facade/C++ runtime\n' >&2
         exit 1

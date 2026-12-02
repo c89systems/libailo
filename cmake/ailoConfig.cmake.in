@@ -18,8 +18,14 @@ function(_ailo_optional_misc_dir output)
     set(_ailo_misc_candidate "${CpktMisc_DIR}")
   else()
     set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE "${CMAKE_FIND_ROOT_PATH_MODE_PACKAGE}")
+    # Config-mode package roots precede the general prefix list.
+    if(NOT DEFINED CMAKE_FIND_USE_PACKAGE_ROOT_PATH OR CMAKE_FIND_USE_PACKAGE_ROOT_PATH)
+      find_path(_ailo_misc_candidate NAMES CpktMiscConfig.cmake
+        PATHS ${CpktMisc_ROOT} ENV CpktMisc_ROOT
+        PATH_SUFFIXES lib/cmake/CpktMisc NO_DEFAULT_PATH NO_CACHE)
+    endif()
     find_path(_ailo_misc_candidate NAMES CpktMiscConfig.cmake
-      HINTS "${CpktMisc_ROOT}" ENV CpktMisc_ROOT ENV CpktMisc_DIR
+      HINTS ENV CpktMisc_DIR
       PATH_SUFFIXES lib/cmake/CpktMisc NO_CACHE)
   endif()
   if(NOT _ailo_misc_candidate)
@@ -96,7 +102,9 @@ function(_ailo_resolve_static_dependencies)
   if(NOT CpktMisc_VERSION VERSION_GREATER_EQUAL @AILO_CPKTMISC_BASELINE@)
     return()
   endif()
-  find_dependency(CpktFfi @AILO_FFI_BASELINE@ CONFIG)
+  # CpktFfi belongs to the validated cpktmisc installation.
+  set(CpktFfi_DIR "${CpktMisc_DIR}/../CpktFfi")
+  find_dependency(CpktFfi @AILO_FFI_BASELINE@ CONFIG NO_DEFAULT_PATH)
   find_dependency(pslog @AILO_PSLOG_BASELINE@ CONFIG)
   find_dependency(lockdc @AILO_LOCKDC_RANGE@ CONFIG COMPONENTS static)
   set(ailo_static_FOUND TRUE PARENT_SCOPE)
