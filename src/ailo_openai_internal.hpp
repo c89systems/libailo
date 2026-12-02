@@ -34,7 +34,7 @@ void query_records(openai_state &, const ailo_record_query &, byte_sink,
 void read_record_handle(openai_state &, void *, ailo_record_section, byte_sink,
                         size_t limit);
 void read_conversation_snapshot(openai_state &, const char *, byte_sink state,
-                                byte_sink header);
+                                byte_sink header, bool header_only);
 void api_canonical_item(wire_json &, const ailo_item &,
                         const char *status = nullptr);
 void api_prior_input(state &, openai_request &);
@@ -80,8 +80,6 @@ struct conversation_snapshot {
   std::vector<wire_item> wire_items;
   std::vector<const char *> input_ids;
 };
-std::unique_ptr<conversation_snapshot>
-api_load_conversation(openai_state &, const char *, bool deleted = false);
 std::unique_ptr<conversation_snapshot>
 api_read_conversation_input(state &, const openai_request &);
 void api_replay_conversation(state &, openai_request &,

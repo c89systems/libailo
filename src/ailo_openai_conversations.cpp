@@ -1,4 +1,5 @@
 #include "ailo_cache_internal.hpp"
+#include "ailo_conversation_internal.hpp"
 #include "ailo_media_internal.hpp"
 #include "ailo_openai_internal.hpp"
 #include <algorithm>
@@ -165,25 +166,28 @@ void write_saved_state(record_transaction &tx, openai_state &owner,
   saved.end_object();
   saved.finish();
 }
-} // namespace
+enum class conversation_read { active, allow_deleted, header };
 std::unique_ptr<conversation_snapshot>
-api_load_conversation(openai_state &owner, const char *id, bool allow_deleted) {
+load_conversation(openai_state &owner, const char *id,
+                  conversation_read mode = conversation_read::active) {
   required(owner, id);
+  const bool header_only = mode == conversation_read::header;
   auto s = std::make_unique<conversation_snapshot>();
   s->id = id;
   std::string header;
   read_conversation_snapshot(owner, id,
                              collect(s->state_json, openai_replay_limit),
-                             collect(header, 65536));
+                             collect(header, 65536), header_only);
   openai_request state(openai_protocol::responses, s->state_json.data(),
-                       s->state_json.size(), "", "__header__");
+                       s->state_json.size(), "",
+                       header_only ? "input" : "__header__");
   s->revision = state.record_revision;
   s->deleted = state.record_deleted;
   s->rebuild = state.record_rebuild;
   if (!s->revision || s->revision == std::numeric_limits<uint64_t>::max())
     throw failure(AILO_OUT_OF_RANGE,
                   "Invalid or exhausted conversation revision");
-  if (s->deleted && !allow_deleted)
+  if (s->deleted && mode != conversation_read::allow_deleted)
     throw failure(AILO_NOT_FOUND, "Conversation was deleted");
   openai_request parsed(openai_protocol::responses, header.data(),
                         header.size(), "", "__header__");
@@ -194,6 +198,7 @@ api_load_conversation(openai_state &owner, const char *id, bool allow_deleted) {
   s->metadata = std::move(parsed.metadata);
   return s;
 }
+} // namespace
 void api_conversation_header(wire_json &out, const conversation_snapshot &s) {
   out.object();
   out.key("id");
@@ -239,7 +244,7 @@ std::unique_ptr<conversation_snapshot>
 api_read_conversation_input(state &self, const openai_request &request) {
   if (request.conversation_id.empty())
     return nullptr;
-  auto s = api_load_conversation(*self.openai, request.conversation_id.c_str());
+  auto s = load_conversation(*self.openai, request.conversation_id.c_str());
   openai_request posted(openai_protocol::responses, request.raw_json,
                         request.raw_size, self.id, nullptr, true);
   // Match executable items to the resolved input. The original decode still
@@ -329,8 +334,10 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     s->id = info.id;
     s->created = api_now();
   } else
-    s = api_load_conversation(owner, id,
-                              action == AILO_CONVERSATION_DELETE_ITEM);
+    s = load_conversation(owner, id,
+                          action == AILO_CONVERSATION_DELETE_ITEM
+                              ? conversation_read::allow_deleted
+                              : conversation_read::active);
   if (action == AILO_CONVERSATION_DELETE_ITEM)
     required(owner, item_id);
   const bool additions =
@@ -348,9 +355,14 @@ void manage(state &self, ailo_conversation_action action, const char *id,
   if (additions) {
     incoming(request, *s);
     transcript assigned;
-    for (size_t i = 0; i < s->incoming.items.size(); ++i)
-      if (s->wire_items[i].replayable)
-        add(assigned, s->incoming.items[i]->view());
+    for (size_t i = 0; i < s->incoming.items.size(); ++i) {
+      if (!s->wire_items[i].replayable)
+        continue;
+      const auto item = s->incoming.items[i]->view();
+      if (item.kind == AILO_ITEM_FUNCTION_CALL)
+        validate_arguments(item.arguments ? item.arguments : "");
+      add(assigned, item);
+    }
     bind(request, std::move(assigned));
     if (compacted(request.items))
       api_require_replay_storage(self, true);
@@ -495,7 +507,8 @@ ailo_status operation_call(ailo_client *client, int mode, const char *id,
       api_conversation_query_output(call.self, id, mode == 5 ? item : nullptr,
                                     json, size, sink, user, *info);
     } else if (mode == 7) {
-      const auto snapshot = api_load_conversation(*call.self.openai, id);
+      const auto snapshot =
+          load_conversation(*call.self.openai, id, conversation_read::header);
       wire_json out(api_sink(call.self, sink, user, *info));
       api_conversation_header(out, *snapshot);
       out.finish();

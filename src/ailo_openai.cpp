@@ -1,5 +1,6 @@
 #include "ailo_openai_internal.hpp"
 #include "ailo_store_internal.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <limits>
@@ -385,22 +386,70 @@ size_t api_page_bytes(size_t record_limit, size_t rows) {
   return record_limit > (max - framing) / rows ? max
                                                : record_limit * rows + framing;
 }
+static void read_conversation_prefix(openai_state &owner, void *handle,
+                                     const byte_sink &sink) {
+  auto config = lonejson_default_config();
+  std::unique_ptr<lonejson, decltype(&lonejson_free)> runtime(
+      lonejson_new(&config, nullptr), lonejson_free);
+  if (!runtime)
+    throw std::bad_alloc();
+  auto visitor = lonejson_default_value_visitor();
+  visitor.array_begin = [](void *, lonejson_error *) {
+    return LONEJSON_STATUS_PAUSED;
+  };
+  std::unique_ptr<lonejson_value_visitor_stream,
+                  decltype(&lonejson_value_visitor_stream_close)>
+      stream(lonejson_value_visitor_stream_open(runtime.get(), &visitor,
+                                                nullptr, nullptr),
+             lonejson_value_visitor_stream_close);
+  if (!stream)
+    throw std::bad_alloc();
+  // The checkpoint writers place the revision and tombstone before the
+  // first (input) array. Complete that prefix with an empty array so the
+  // normal header parser can check it without reading the replay history.
+  constexpr size_t max_prefix = 4096;
+  std::string prefix;
+  struct finished_prefix {};
+  try {
+    read_record_handle(
+        owner, handle, AILO_RECORD_INPUT,
+        [&](const void *bytes, size_t n) {
+          if (!n)
+            return;
+          size_t consumed = 0;
+          const auto status = lonejson_value_visitor_stream_push(
+              stream.get(), bytes, std::min(n, max_prefix - prefix.size()),
+              &consumed, nullptr);
+          prefix.append(static_cast<const char *>(bytes), consumed);
+          if (status == LONEJSON_STATUS_PAUSED) {
+            prefix += "]}";
+            sink(prefix.data(), prefix.size());
+            throw finished_prefix{};
+          }
+          if (status == LONEJSON_STATUS_ALLOCATION_FAILED)
+            throw std::bad_alloc();
+          if (status != LONEJSON_STATUS_OK || prefix.size() >= max_prefix)
+            throw failure(AILO_IO_FAILED,
+                          "Invalid conversation checkpoint header");
+        },
+        std::numeric_limits<size_t>::max());
+  } catch (const finished_prefix &) {
+    return;
+  }
+  throw failure(AILO_IO_FAILED, "Missing conversation checkpoint header");
+}
 void read_conversation_snapshot(openai_state &owner, const char *id,
-                                byte_sink state, byte_sink header) {
+                                byte_sink state, byte_sink header,
+                                bool header_only) {
   live_repository(owner, id);
   record_handle handle(owner, AILO_RECORD_CONVERSATION, id);
-  for (auto part : {std::pair<ailo_record_section, byte_sink>{AILO_RECORD_INPUT,
-                                                              std::move(state)},
-                    {AILO_RECORD_OUTPUT, std::move(header)}}) {
-    read_forward output{std::move(part.second), owner.record_limit, 0, {}};
-    ailo_error error{};
-    const auto status =
-        owner.repository.read(owner.repository.user_data, handle.value,
-                              part.first, read_forward::send, &output, &error);
-    if (output.problem)
-      std::rethrow_exception(output.problem);
-    api_check(status, &error);
-  }
+  if (header_only)
+    read_conversation_prefix(owner, handle.value, state);
+  else
+    read_record_handle(owner, handle.value, AILO_RECORD_INPUT, std::move(state),
+                       owner.record_limit);
+  read_record_handle(owner, handle.value, AILO_RECORD_OUTPUT, std::move(header),
+                     owner.record_limit);
 }
 } // namespace client
 } // namespace ailo

@@ -200,6 +200,7 @@ struct repository {
   ailo_client *cancel_during_open = nullptr;
   bool ignore_rejection = false;
   bool fail_output_read = false;
+  size_t conversation_input_bytes = 0;
   ailo_record_repository api{};
   repository() {
     api.user_data = this;
@@ -257,11 +258,16 @@ struct repository {
       if (section == AILO_RECORD_OUTPUT &&
           static_cast<repository *>(owner)->fail_output_read)
         return AILO_IO_FAILED;
-      auto &bytes = static_cast<record *>(handle)->parts[section];
+      auto &self = *static_cast<repository *>(owner);
+      auto &stored = *static_cast<record *>(handle);
+      auto &bytes = stored.parts[section];
       for (size_t i = 0; i < bytes.size(); i += 7) {
-        int result =
-            sink(u, bytes.data() + i, std::min(size_t(7), bytes.size() - i));
-        if (result <= 0 && !static_cast<repository *>(owner)->ignore_rejection)
+        const auto size = std::min(size_t(7), bytes.size() - i);
+        if (stored.protocol == AILO_RECORD_CONVERSATION &&
+            section == AILO_RECORD_INPUT)
+          self.conversation_input_bytes += size;
+        const int result = sink(u, bytes.data() + i, size);
+        if (result <= 0 && !self.ignore_rejection)
           return result ? AILO_SINK_FAILED : AILO_CANCELLED;
       }
       return AILO_OK;
@@ -374,6 +380,29 @@ void retained_history_and_pages(const char *model,
         string_at(seen.bytes, {"status"}) == "incomplete");
   const std::string attached = "{\"conversation\":\"" + conversation + "\"";
   CHECK(respond(attached + next) == AILO_OK);
+  for (const char *invalid : {"[1]", "{", ""}) {
+    const auto bad =
+        R"({"items":[{"type":"function_call","status":"completed","call_id":"poison","name":"lookup","arguments":")" +
+        std::string(invalid) + R"("}]})";
+    seen = {};
+    CHECK(ailo_client_conversation_create(tool.get(), bad.data(), bad.size(),
+                                          output::send, &seen, &info,
+                                          &error) == AILO_INVALID_ARGUMENT &&
+          !info.stored && !info.started);
+    CHECK(ailo_client_conversation_items_create(
+              tool.get(), conversation.c_str(), bad.data(), bad.size(),
+              output::send, &seen, &info, &error) == AILO_INVALID_ARGUMENT &&
+          !info.stored && !info.started);
+  }
+  const std::string interrupted =
+      R"({"items":[{"type":"function_call","status":"incomplete","call_id":"partial","name":"lookup","arguments":"{"}]})";
+  seen = {};
+  CHECK(ailo_client_conversation_items_create(
+            tool.get(), conversation.c_str(), interrupted.data(),
+            interrupted.size(), output::send, &seen, &info,
+            &error) == AILO_OK &&
+        string_at(seen.bytes, {"data", "0", "status"}) == "incomplete");
+  CHECK(respond(attached + next) == AILO_OK);
   const std::string additions =
       R"({"items":[{"role":"user","content":"Note"}]})";
   seen = {};
@@ -429,6 +458,43 @@ void retained_history_and_pages(const char *model,
         string_at(seen.bytes, {"data", "3", "content", "0", "text"}) ==
             std::string(550, 'd') &&
         seen.bytes.find("\"has_more\":false") != std::string::npos);
+}
+void read_conversation_header(const char *model) {
+  repository repo;
+  repo.api.amend = [](void *, const ailo_conversation_change *, void **,
+                      ailo_error *) { return AILO_UNSUPPORTED; };
+  repo.api.query = [](void *, const ailo_conversation_query *, void **,
+                      ailo_error *) { return AILO_UNSUPPORTED; };
+  auto api = ailo_openai_default_config();
+  api.namespace_id = "header-test";
+  api.repository = &repo.api;
+  auto client = create(model, &api);
+  auto &record = repo.records[repository::key(
+      api.namespace_id, AILO_RECORD_CONVERSATION, "conv_fixture")];
+  record.protocol = AILO_RECORD_CONVERSATION;
+  record.parts[AILO_RECORD_INPUT] =
+      R"({"ailo_revision":7,"ailo_model_identity":"fixture","input":[{"role":"user","content":")" +
+      std::string(1024 * 1024, 'x') + R"("}],"output":[]})";
+  record.parts[AILO_RECORD_OUTPUT] =
+      R"({"id":"conv_fixture","object":"conversation","created_at":42,"metadata":{"ticket":"M-1"}})";
+  ailo_api_info info{};
+  ailo_error error{};
+  output seen;
+  CHECK(ailo_client_conversation_retrieve(client.get(), "conv_fixture",
+                                          output::send, &seen, &info,
+                                          &error) == AILO_OK &&
+        info.stored && string_at(seen.bytes, {"metadata", "ticket"}) == "M-1" &&
+        repo.conversation_input_bytes > 0 &&
+        repo.conversation_input_bytes < 128 && repo.opens == 1 &&
+        repo.closes == 1);
+  record.parts[AILO_RECORD_INPUT] =
+      R"({"ailo_revision":8,"ailo_deleted":true,"ailo_rebuild":false,"input":[],"output":[]})";
+  seen = {};
+  CHECK(ailo_client_conversation_retrieve(client.get(), "conv_fixture",
+                                          output::send, &seen, &info,
+                                          &error) == AILO_NOT_FOUND &&
+        !info.started && seen.bytes.empty() && repo.opens == 2 &&
+        repo.closes == 2);
 }
 std::vector<std::pair<std::string, std::string>>
 response_frames(const std::string &sse, bool padded = false) {
@@ -590,6 +656,7 @@ int main(int argc, char **argv) {
   try {
     CHECK(argc == 2);
     live_output_with_small_record_quota(argv[1]);
+    read_conversation_header(argv[1]);
     oversized_wire_output_aborts_storage(argv[1]);
     auto receiver = create(argv[1]);
     const std::string ordinary =

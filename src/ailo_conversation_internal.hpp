@@ -1,6 +1,7 @@
 #ifndef AILO_CONVERSATION_INTERNAL_HPP
 #define AILO_CONVERSATION_INTERNAL_HPP
 #include "ailo_client_internal.hpp"
+#include <string_view>
 
 namespace ailo {
 namespace client {
@@ -24,6 +25,7 @@ struct conversation {
   std::string compaction_text;
   std::vector<std::shared_ptr<const media_part>> media;
 };
+void validate_arguments(std::string_view arguments);
 conversation prepare_conversation(const ailo_request &request,
                                   bool allow_pending = false,
                                   bool allow_unanswered_reasoning = false,

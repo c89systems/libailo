@@ -107,9 +107,10 @@ std::string content(const ailo_item &item, size_t &total, conversation &output,
   }
   return result;
 }
-void validate_arguments(const std::string &value) {
+} // namespace
+void validate_arguments(std::string_view value) {
   const auto first = value.find_first_not_of(" \t\r\n");
-  if (first == std::string::npos || value[first] != '{')
+  if (first == std::string_view::npos || value[first] != '{')
     throw failure(AILO_INVALID_ARGUMENT,
                   "Function arguments must be a JSON object");
   auto config = lonejson_default_config();
@@ -127,8 +128,6 @@ void validate_arguments(const std::string &value) {
                       : AILO_INVALID_ARGUMENT,
                   "Function arguments are malformed or exceed JSON limits");
 }
-} // namespace
-
 conversation prepare_conversation(const ailo_request &request,
                                   bool allow_pending,
                                   bool allow_unanswered_reasoning,
