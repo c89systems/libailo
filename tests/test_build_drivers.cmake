@@ -535,9 +535,38 @@ file(COPY "${root}/scripts/run_release_matrix.sh" "${root}/scripts/release_versi
   "${root}/scripts/version_parser.sh" DESTINATION "${matrix}/scripts")
 set(matrix_stub [=[#!/usr/bin/env bash
 set -euo pipefail
-case "${0##*/}" in
-  package_checksums.sh) cp -- "$3" "$AILO_MATRIX_TEST/inventory" ;;
-  *) printf '%s %s\n' "${0##*/}" "$*" >>"$AILO_MATRIX_TEST/calls" ;;
+tool=${0##*/}
+printf '%s %s\n' "$tool" "$*" >>"$AILO_MATRIX_TEST/calls"
+case "$tool" in
+  package.sh)
+    [[ $1 == --preset && $3 == --matrix-stage && $4 == --output-directory &&
+       $6 == --development ]]
+    target=${2%-release}
+    printf '%s\n' "$target" >"$5/libailo-0.0.0-$target.tar.gz"
+    if [[ ${7:-} == --with-server ]]; then
+      printf 'server\n' >"$5/ailo-0.0.0-x86_64-linux-musl.tar.gz"
+    fi
+    ;;
+  package_source.sh)
+    [[ $1 == --development && $2 == --output ]]
+    printf 'source\n' >"$3"
+    ;;
+  package_lua.sh)
+    [[ $1 == --development && $2 == --output-directory ]]
+    for file in lua-ailo-0.0.0.tar.gz lua-ailo-0.0.0-1.rockspec lua-ailo-0.0.0-1.src.rock; do
+      printf '%s\n' "$file" >"$3/$file"
+    done
+    ;;
+  package_checksums.sh)
+    cp -- "$3" "$AILO_MATRIX_TEST/inventory"
+    (cd -- "$1"; while IFS= read -r file; do sha256sum -- "$file"; done <"$3") \
+      >"$1/libailo-$2-CHECKSUMS"
+    ;;
+  verify_release_artifacts.sh)
+    printf '%s\n' "$1" >"$AILO_MATRIX_TEST/verified-manifest"
+    if [[ ${AILO_MATRIX_REJECT:-0} == 1 ]]; then exit 67; fi
+    (cd -- "${1%/*}"; sha256sum --strict -c "${1##*/}")
+    ;;
 esac
 ]=])
 foreach(stub package.sh lua.sh test_install_tree.sh test_scalar_matrix.sh
@@ -559,9 +588,17 @@ execute_process(COMMAND "${CMAKE_COMMAND}" -E env "PATH=${matrix}/bin:$ENV{PATH}
 if(NOT result EQUAL 0)
   message(FATAL_ERROR "Release matrix driver failed: ${output} ${error}")
 endif()
+file(STRINGS "${matrix}/verified-manifest" matrix_manifest)
+get_filename_component(matrix_stage "${matrix_manifest}" DIRECTORY)
+get_filename_component(matrix_stage_parent "${matrix_stage}" DIRECTORY)
+get_filename_component(matrix_stage_name "${matrix_stage}" NAME)
+if(NOT matrix_stage_parent STREQUAL "${matrix}/build/packaging" OR
+    NOT matrix_stage_name MATCHES "^release-matrix[.]" OR EXISTS "${matrix_stage}")
+  message(FATAL_ERROR "Release matrix did not verify and clean a private staging directory")
+endif()
 file(STRINGS "${matrix}/calls" matrix_calls)
-list(FIND matrix_calls "test_release_from_source.sh ${matrix_output}/libailo-0.0.0.tar.gz" rebuilt)
-list(FIND matrix_calls "verify_release_artifacts.sh ${matrix_output}/libailo-0.0.0-CHECKSUMS" verified)
+list(FIND matrix_calls "test_release_from_source.sh ${matrix_stage}/libailo-0.0.0.tar.gz" rebuilt)
+list(FIND matrix_calls "verify_release_artifacts.sh ${matrix_manifest}" verified)
 if(rebuilt LESS 0 OR verified LESS rebuilt)
   message(FATAL_ERROR "Release matrix did not reconstruct its shipped sources before final verification")
 endif()
@@ -573,7 +610,8 @@ foreach(target x86_64-linux-gnu x86_64-linux-musl aarch64-linux-gnu aarch64-linu
   if(target STREQUAL "x86_64-linux-musl")
     set(flags " --with-server")
   endif()
-  list(APPEND expected_calls "package.sh --preset ${target}-release --output-directory ${matrix_output} --development${flags}")
+  list(APPEND expected_calls
+    "package.sh --preset ${target}-release --matrix-stage --output-directory ${matrix_stage} --development${flags}")
   list(APPEND expected_inventory "libailo-0.0.0-${target}.tar.gz")
   if(target STREQUAL "x86_64-linux-musl")
     list(APPEND expected_inventory "ailo-0.0.0-x86_64-linux-musl.tar.gz")
@@ -584,6 +622,21 @@ list(APPEND expected_inventory libailo-0.0.0.tar.gz lua-ailo-0.0.0.tar.gz
 file(STRINGS "${matrix}/inventory" actual_inventory)
 if(NOT matrix_calls STREQUAL expected_calls OR NOT actual_inventory STREQUAL expected_inventory)
   message(FATAL_ERROR "Unexpected matrix build requests or release inventory: ${matrix_calls}; ${actual_inventory}")
+endif()
+execute_process(COMMAND sha256sum --strict -c libailo-0.0.0-CHECKSUMS
+  WORKING_DIRECTORY "${matrix_output}" RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+if(NOT result EQUAL 0)
+  message(FATAL_ERROR "Release matrix changed artifacts after verification: ${output} ${error}")
+endif()
+set(matrix_rejected "${matrix}/build/rejected")
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env "PATH=${matrix}/bin:$ENV{PATH}" "AILO_MATRIX_TEST=${matrix}"
+  AILO_MATRIX_REJECT=1 "${matrix}/scripts/run_release_matrix.sh" --development --output-directory "${matrix_rejected}"
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+file(GLOB leaked_artifacts "${matrix_rejected}/*")
+file(STRINGS "${matrix}/verified-manifest" rejected_manifest)
+get_filename_component(rejected_stage "${rejected_manifest}" DIRECTORY)
+if(NOT result EQUAL 67 OR leaked_artifacts OR EXISTS "${rejected_stage}")
+  message(FATAL_ERROR "A failed verification published artifacts or leaked the stage: ${output} ${error}")
 endif()
 
 # Exercise the signed driver sequence in a disposable tree without creating
