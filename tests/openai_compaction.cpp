@@ -654,6 +654,15 @@ void import_checkpoint_conversation(const std::string &path,
         !info.started);
   CHECK(import("call_pending") == AILO_OK && info.stored && info.started);
   const std::string id = info.id;
+  for (const char *json :
+       {R"({"items":[{"role":"assistant","content":"The tool returned."}]})",
+        R"({"items":[{"role":"user","content":"What happened next?"}]})"}) {
+    seen = {};
+    CHECK(ailo_client_conversation_items_create(
+              receiver.get(), id.c_str(), json, std::strlen(json), output::send,
+              &seen, &info, &error) == AILO_OK &&
+          info.stored);
+  }
   receiver = create(path, profile, owner, tool_template);
   seen = {};
   CHECK(generate(

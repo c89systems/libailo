@@ -223,6 +223,30 @@ load_conversation(openai_state &owner, const char *id,
   s->metadata = std::move(parsed.metadata);
   return s;
 }
+std::string read_replay_archive(openai_state &owner,
+                                const conversation_snapshot &snapshot,
+                                size_t available) {
+  std::string bytes = "{\"input\":";
+  const ailo_conversation_query query{owner.policy.namespace_id.c_str(),
+                                      snapshot.id.c_str(),
+                                      nullptr,
+                                      nullptr,
+                                      std::max(size_t(1), available),
+                                      0,
+                                      1};
+  query_conversation(
+      owner, query,
+      [&](const void *p, size_t n) {
+        if (n > openai_replay_limit - bytes.size() - 1)
+          throw failure(AILO_OUT_OF_RANGE,
+                        "Conversation history exceeds its context "
+                        "reconstruction budget");
+        bytes.append(static_cast<const char *>(p), n);
+      },
+      openai_replay_limit);
+  bytes += '}';
+  return bytes;
+}
 } // namespace
 void api_conversation_header(wire_json &out, const conversation_snapshot &s) {
   out.object();
@@ -299,25 +323,7 @@ void api_replay_conversation(state &self, openai_request &request,
       throw failure(AILO_OUT_OF_RANGE,
                     "Conversation context exceeds 4096 items");
     const size_t available = openai_item_limit - reserved;
-    std::string bytes = "{\"input\":";
-    ailo_conversation_query query{self.openai->policy.namespace_id.c_str(),
-                                  snapshot.id.c_str(),
-                                  nullptr,
-                                  nullptr,
-                                  std::max(size_t(1), available),
-                                  0,
-                                  1};
-    query_conversation(
-        *self.openai, query,
-        [&](const void *p, size_t n) {
-          if (n > openai_replay_limit - bytes.size() - 1)
-            throw failure(AILO_OUT_OF_RANGE,
-                          "Conversation history exceeds its context "
-                          "reconstruction budget");
-          bytes.append(static_cast<const char *>(p), n);
-        },
-        openai_replay_limit);
-    bytes += '}';
+    const auto bytes = read_replay_archive(*self.openai, snapshot, available);
     openai_request rebuilt(openai_protocol::responses, bytes.data(),
                            bytes.size(), self.id, "input");
     if (rebuilt.items.size() > available)
@@ -434,10 +440,25 @@ void query_history(openai_state &owner, const conversation_snapshot &snapshot,
   });
 }
 
-void validate_tool_history(openai_state &owner,
-                           const conversation_snapshot &snapshot,
+void validate_tool_items(tool_history &history,
+                         const std::vector<ailo_item> &items) {
+  for (const auto &item : items) {
+    if (item.kind == AILO_ITEM_MESSAGE || item.kind == AILO_ITEM_COMPACTION)
+      history.message(item.role == AILO_ROLE_ASSISTANT ||
+                      item.kind == AILO_ITEM_COMPACTION);
+    else if (item.kind == AILO_ITEM_REASONING)
+      history.reasoning();
+    else if (item.kind == AILO_ITEM_FUNCTION_CALL)
+      history.call(item.call_id, item.name);
+    else if (item.kind == AILO_ITEM_FUNCTION_RESULT)
+      history.result(item.call_id, item.name ? item.name : "");
+  }
+}
+
+void validate_tool_history(state &self, const conversation_snapshot &snapshot,
                            const std::vector<ailo_item> &items,
                            bool appending) {
+  auto &owner = *self.openai;
   tool_history history;
   const std::function<void(const history_item &)> validate =
       [&](const auto &item) { item.validate(history); };
@@ -467,35 +488,39 @@ void validate_tool_history(openai_state &owner,
       if (scan) {
         constexpr size_t page = 64;
         std::string after;
+        bool archived_checkpoint = false;
         for (;;) {
           std::string last;
           query_history(owner, snapshot,
                         after.empty() ? nullptr : after.c_str(), page, false,
                         [&](const auto &item) {
-                          validate(item);
+                          archived_checkpoint |= item.type == "compaction";
+                          if (!archived_checkpoint)
+                            validate(item);
                           last = item.id;
                         });
-          if (last.empty())
+          if (archived_checkpoint || last.empty())
             break;
           if (last == after)
             throw failure(AILO_IO_FAILED,
                           "Conversation cursor did not advance");
           after = std::move(last);
         }
+        if (archived_checkpoint) {
+          // An opaque imported window can contain calls unseen by the row
+          // projection. Reuse bounded inference replay for this archive.
+          const auto bytes =
+              read_replay_archive(owner, snapshot, openai_item_limit);
+          openai_request replay(openai_protocol::responses, bytes.data(),
+                                bytes.size(), self.id, "input");
+          api_expand_compaction(self, replay);
+          history = {};
+          validate_tool_items(history, replay.items);
+        }
       }
     }
   }
-  for (const auto &item : items) {
-    if (item.kind == AILO_ITEM_MESSAGE || item.kind == AILO_ITEM_COMPACTION)
-      history.message(item.role == AILO_ROLE_ASSISTANT ||
-                      item.kind == AILO_ITEM_COMPACTION);
-    else if (item.kind == AILO_ITEM_REASONING)
-      history.reasoning();
-    else if (item.kind == AILO_ITEM_FUNCTION_CALL)
-      history.call(item.call_id, item.name);
-    else if (item.kind == AILO_ITEM_FUNCTION_RESULT)
-      history.result(item.call_id, item.name ? item.name : "");
-  }
+  validate_tool_items(history, items);
 }
 
 void manage(state &self, ailo_conversation_action action, const char *id,
@@ -548,7 +573,7 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     api_expand_compaction(self, request);
     api_expand_reasoning(self, request);
     // A result can follow a call carried by the authenticated checkpoint.
-    validate_tool_history(owner, *s, request.items,
+    validate_tool_history(self, *s, request.items,
                           action == AILO_CONVERSATION_APPEND);
   }
   if (action == AILO_CONVERSATION_DELETE) {
