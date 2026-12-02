@@ -97,6 +97,9 @@ for file in lib/libailo.so.0 lib/libailo-parakeet.so.0 \
     share/ailo/licenses/pipewire.txt share/ailo/licenses/pipewire-chromiumos.txt share/ailo/licenses/pipewire-webkit.txt; do
   [[ -f "$sdk/$file" ]] || { printf 'sdk-verify: missing Linux payload %s\n' "$file" >&2; exit 1; }
 done
+[[ -L "$sdk/lib/libailo.so" &&
+   "$sdk/lib/libailo.so" -ef "$sdk/lib/libailo.so.0" ]] ||
+  { printf 'sdk-verify: lib/libailo.so must resolve to lib/libailo.so.0\n' >&2; exit 1; }
 for library in libailo-parakeet.so.0 libailo-pipewire.so.0; do
   dynamic=$("$readelf" -d "$sdk/lib/$library")
   while IFS= read -r needed; do

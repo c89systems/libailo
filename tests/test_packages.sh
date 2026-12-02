@@ -96,6 +96,20 @@ rg -q 'duplicate artifact' "$work/result"
 mkdir "$work/changed"
 tar -xzf "$work/original.tar.gz" -C "$work/changed"
 sdk="$work/changed/${name%.tar.gz}"
+if [[ "$target" == *-linux-* ]]; then
+  mv "$sdk/lib/libailo.so" "$work/linker-link"
+  cp "$sdk/PACKAGE-SYMLINKS.txt" "$work/symlink-ledger"
+  (cd "$sdk" && find . -type l -printf '%P\t%l\n' | LC_ALL=C sort) >"$sdk/PACKAGE-SYMLINKS.txt"
+  (cd "$sdk" && find . -type f ! -name PACKAGE-MANIFEST.sha256 -printf '%P\0' |
+    LC_ALL=C sort -z | xargs -0 sha256sum) >"$sdk/PACKAGE-MANIFEST.sha256"
+  tar -I 'gzip -1n' -cf "$work/changed/$name" -C "$work/changed" "${name%.tar.gz}"
+  if "$root/scripts/verify_sdk_archive.sh" "$work/changed/$name" >"$work/result" 2>&1; then
+    printf 'package-test: SDK missing the shared linker symlink was accepted\n' >&2; exit 1
+  fi
+  rg -Fq 'lib/libailo.so must resolve to lib/libailo.so.0' "$work/result"
+  mv "$work/linker-link" "$sdk/lib/libailo.so"
+  mv "$work/symlink-ledger" "$sdk/PACKAGE-SYMLINKS.txt"
+fi
 # Real binary/ABI/privacy checks passed above. These rejection cases exercise
 # header presence and payload checksums; keep their ledger-valid fixtures small.
 while IFS= read -r -d '' file; do
