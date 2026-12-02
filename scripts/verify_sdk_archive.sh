@@ -107,6 +107,23 @@ cc= sysroot= nm= readelf=
 tools=$("$root/scripts/discover_target_tools.sh" "$target")
 while IFS='=' read -r key value; do case "$key" in cc) cc=$value ;; sysroot) sysroot=$value ;; nm) nm=$value ;; readelf) readelf=$value ;; esac; done <<<"$tools"
 [[ -x "$readelf" && -x "$nm" && -x "$cc" && -d "$sysroot" ]] || { printf 'sdk-verify: selected target tools are incomplete\n' >&2; exit 2; }
+ggml_symbols=$("$nm" --undefined-only "$sdk/lib/ailo/native/libggml.a")
+vulkan_registered=false
+if rg -q '[[:space:]]U ggml_backend_vk_reg$' <<<"$ggml_symbols"; then
+  vulkan_registered=true
+fi
+vulkan_payload=false
+if [[ -f "$sdk/lib/ailo/native/libggml-vulkan.a" ]]; then
+  vulkan_payload=true
+fi
+vulkan_declared=false
+if rg -q '"name"\s*:\s*"Vulkan loader"' "$sdk/share/ailo/dependencies.json"; then
+  vulkan_declared=true
+fi
+if [[ "$vulkan_payload" != "$vulkan_declared" || "$vulkan_registered" != "$vulkan_declared" ]]; then
+  printf 'sdk-verify: static GGML registration or Vulkan payload disagrees with dependency metadata\n' >&2
+  exit 1
+fi
 for file in lib/libailo.so.0 lib/libailo-parakeet.so.0 \
     lib/ailo/native/libailo-pipewire.a lib/libailo-pipewire.so.0 \
     share/ailo/licenses/pipewire.txt share/ailo/licenses/pipewire-chromiumos.txt share/ailo/licenses/pipewire-webkit.txt; do

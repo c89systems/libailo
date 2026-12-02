@@ -57,12 +57,6 @@ fi
 if [[ "$target" != arm64-apple-darwin ]]; then
   bash "$root/scripts/build-pipewire.sh" "$target" "$jobs"
 fi
-helper="$root/.cache/deps-build/$target/llama/build/ggml/src/ggml-vulkan/vulkan-shaders-gen-prefix"
-cache="$helper/src/vulkan-shaders-gen-build/CMakeCache.txt"
-if [[ -f "$cache" ]] && rg -q '^CMAKE_C(X{2})?_COMPILER:(FILEPATH|STRING)=/usr/' "$cache"; then
-  cmake -E rm -rf "$helper"
-fi
-
 if [[ "$vulkan" == ON ]]; then
   "$root/scripts/build-gpu-deps.sh" --target "$target" --component vulkan-loader
 fi
