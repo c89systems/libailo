@@ -55,6 +55,19 @@ void grammar_contract(const llama_vocab *vocab) {
   for (const char *bad :
        {"{}", "{\"x\":4}", "{\"x\":-3}", "{\"x\":2.5}", "{\"x\":1,\"y\":2}"})
     CHECK(!accepts(vocab, object, bad));
+  const auto lower = compile(R"({"type":"integer","minimum":100})");
+  const auto upper = compile(R"({"type":"integer","maximum":-100})");
+  for (const char *magnitude : {"1", "10", "99", "100", "101", "200", "999",
+                                "1000", "9999999999999999"}) {
+    const bool allowed = std::string_view(magnitude).size() >= 3;
+    CHECK(accepts(vocab, lower, magnitude) == allowed);
+    CHECK(accepts(vocab, upper, std::string("-") + magnitude) == allowed);
+  }
+  CHECK(!accepts(vocab, lower, "10000000000000000"));
+  CHECK(!accepts(vocab, upper, "-10000000000000000"));
+  const auto offset = compile(R"({"type":"integer","minimum":1001})");
+  CHECK(!accepts(vocab, offset, "1000"));
+  CHECK(accepts(vocab, offset, "1001"));
   const auto array = compile(
       R"({"type":"array","items":{"enum":[true,null]},"minItems":1,"maxItems":2})");
   CHECK(accepts(vocab, array, "[true,null]"));

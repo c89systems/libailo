@@ -299,6 +299,14 @@ public:
       if (out.contains("minimum") && out.contains("maximum") &&
           out["minimum"].get<int64_t>() > out["maximum"].get<int64_t>())
         invalid("JSON schema minimum exceeds maximum");
+      // Use the converter's fixed-width interval path. Its one-sided path
+      // loses leading zeroes in decimal suffixes. The missing endpoint uses
+      // the native grammar's documented 16-digit integer domain.
+      constexpr int64_t domain_end = 9999999999999999LL;
+      if (!out.contains("minimum"))
+        out["minimum"] = -domain_end;
+      if (!out.contains("maximum"))
+        out["maximum"] = domain_end;
     }
     return out;
   }
