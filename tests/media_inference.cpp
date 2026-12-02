@@ -161,6 +161,14 @@ int main(int argc, char **argv) {
     api.encryption_key_file = key_file.c_str();
     api.namespace_id = "media-e2e";
     config.openai = &api;
+    auto compact_config = ailo_compactor_default_config();
+    compact_config.namespace_id = api.namespace_id;
+    compact_config.current_key = {"fixture-compact-key", key, sizeof(key)};
+    ailo_compactor *compact_raw = nullptr;
+    ok(ailo_compactor_new(&compact_config, &compact_raw, &error), error);
+    std::unique_ptr<ailo_compactor, decltype(&ailo_compactor_destroy)>
+        compactor(compact_raw, ailo_compactor_destroy);
+    config.compactor = compactor.get();
     ailo_client *raw = nullptr;
     std::filesystem::create_directories(argv[6]);
     const std::string log_path = std::string(argv[6]) + "/native.log";
@@ -297,7 +305,9 @@ int main(int argc, char **argv) {
                  "\"input_image\",\"file_id\":\"fixture-red\","
                  "\"image_url\":null},{\"type\":"
                  "\"input_text\",\"text\":\"What is the main "
-                 "color?\"}]}],\"stream\":true,\"max_output_tokens\":16,"
+                 "color?\"}]}],\"stream\":true,\"store\":true,"
+                 "\"context_management\":[{\"type\":\"compaction\","
+                 "\"compact_threshold\":3500}],\"max_output_tokens\":16,"
                  "\"temperature\":0}"
                : "{\"model\":\"local-model\",\"messages\":[{\"role\":\"user\","
                  "\"content\":[{\"type\":\"input_audio\",\"input_audio\":{"
@@ -320,7 +330,8 @@ int main(int argc, char **argv) {
     std::puts("Wire streaming completed");
     std::fflush(stdout);
     std::string previous = api_info.id;
-    CHECK(!vision || reference.calls == 1);
+    CHECK(!vision || (reference.calls == 1 && api_info.stored &&
+                      api_info.run.usage.compaction_passes == 0));
     if (vision) {
       // Fill the text-only prompt close to the context limit. The actual
       // image tokens make the original input too large even before reduction.
@@ -384,13 +395,20 @@ int main(int argc, char **argv) {
       std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> limited(
           limited_raw, ailo_client_destroy);
       const std::string too_large =
-          R"({"input":[{"role":"user","content":[{"type":"input_image","file_id":"fixture-red"}]}],"store":true,"stream":true})";
-      rejected = {};
-      CHECK(limited->responses(limited.get(), too_large.data(),
-                               too_large.size(), observations::wire, &rejected,
-                               &api_info, &error) == AILO_OUT_OF_RANGE &&
-            api_info.http_status == 413 && !api_info.started &&
-            !api_info.run.usage.prompt_tokens.lo && rejected.text.empty());
+          R"({"input":[{"role":"user","content":[{"type":"input_image","file_id":"fixture-red"}]}],"store":true,"stream":true)";
+      for (
+          const char *suffix :
+          {"}",
+           R"(,"context_management":[{"type":"compaction","compact_threshold":3500}]})"}) {
+        const auto retained = too_large + suffix;
+        rejected = {};
+        CHECK(limited->responses(limited.get(), retained.data(),
+                                 retained.size(), observations::wire, &rejected,
+                                 &api_info, &error) == AILO_OUT_OF_RANGE &&
+              api_info.http_status == 413 && !api_info.started &&
+              !api_info.run.usage.completion_tokens.lo &&
+              rejected.text.empty());
+      }
     }
     client.reset();
     cache.reset();

@@ -895,7 +895,7 @@ class response_writer {
   }
   void receive(const ailo_event &e) {
     if (e.kind == AILO_EVENT_RUN_BEGIN) {
-      start();
+      start(true);
     } else if (e.kind == AILO_EVENT_ITEM_BEGIN) {
       charge(sizeof(response_item) + std::strlen(e.item_id) +
              (e.call_id ? std::strlen(e.call_id) : 0));
@@ -1011,7 +1011,7 @@ public:
     if (store)
       api_response_input_page(self, request, *record, conversation);
   }
-  void preflight_retained_media() {
+  void preflight_retained_media(bool checkpoint_fixed) {
     if (!record)
       return;
     const auto contains_media = [](const ailo_item &item) {
@@ -1027,8 +1027,6 @@ public:
                     conversation->incoming.items.end(), [&](const auto &item) {
                       return contains_media(item->view());
                     });
-    const bool checkpoint_fixed =
-        !request.automatic_compaction && !request.compaction_trigger;
     if (!archive_media &&
         !(checkpoint_fixed && std::any_of(request.items.begin(),
                                           request.items.end(), contains_media)))
@@ -1074,9 +1072,13 @@ public:
     const auto encrypted = api_seal_reasoning(self, i.id, i.text);
     append(i.encrypted, encrypted.data(), encrypted.size());
   }
-  void start() {
+  void start(bool checkpoint_fixed) {
     if (begun)
       return;
+    // Either automatic compaction starts a summary first, or generation
+    // reaches RUN_BEGIN with the original media checkpoint still intact.
+    if (request.automatic_compaction && !request.compaction_trigger)
+      preflight_retained_media(checkpoint_fixed);
     begun = true;
     for (auto type : {"response.created", "response.in_progress"})
       frame(type, [&](wire_json &out) {
@@ -1085,7 +1087,7 @@ public:
       });
   }
   void compact_begin() {
-    start();
+    start(false);
     ailo_api_info identity{};
     api_identity(identity, "cmp_");
     charge(sizeof(response_item) + std::strlen(identity.id));
@@ -1245,7 +1247,8 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
         call.self.ensure_replay_compactor();
       api_expand_compaction(call.self, request);
       api_expand_reasoning(call.self, request);
-      output.preflight_retained_media();
+      if (!request.automatic_compaction || request.compaction_trigger)
+        output.preflight_retained_media(!request.compaction_trigger);
       if (request.compaction_trigger) {
         output.triggered_compaction();
         return;
