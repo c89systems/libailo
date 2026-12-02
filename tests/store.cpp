@@ -6,6 +6,7 @@
 #include <iostream>
 #include <lc/lc.h>
 #include <mutex>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <thread>
 
@@ -21,11 +22,29 @@ namespace {
 std::atomic<bool> fail_marker{false};
 std::atomic<ailo_client *> cancel_marker{nullptr};
 thread_local unsigned payload_leases = 0;
+thread_local bool measure_maintenance_gets = false;
+thread_local size_t maintenance_index_gets = 0;
 using acquire_fn = decltype(lc_client::acquire);
-std::map<lc_client *, acquire_fn> acquires;
+using get_fn = decltype(lc_client::get_in_namespace);
+struct client_methods {
+  acquire_fn acquire;
+  get_fn get;
+};
+std::mutex method_mutex;
+std::map<lc_client *, client_methods> client_functions;
+client_methods client_originals(lc_client *client) {
+  std::lock_guard<std::mutex> lock(method_mutex);
+  return client_functions.at(client);
+}
+int get(lc_client *c, const char *ns, const char *key, const lc_get_opts *opts,
+        lc_sink *dst, lc_get_res *out, lc_error *error) {
+  if (measure_maintenance_gets && std::string_view(ns) == "ailo-index")
+    ++maintenance_index_gets;
+  return client_originals(c).get(c, ns, key, opts, dst, out, error);
+}
 int acquire(lc_client *c, const lc_acquire_req *r, lc_lease **out,
             lc_error *e) {
-  const auto rc = acquires.at(c)(c, r, out, e);
+  const auto rc = client_originals(c).acquire(c, r, out, e);
   if (rc != LC_OK)
     return rc;
   const std::string_view key(r->key);
@@ -141,6 +160,61 @@ std::string file(const fs::path &path) {
 void mode(const fs::path &p, unsigned bits) {
   struct stat s{};
   CHECK(!stat(p.c_str(), &s) && (s.st_mode & 0777) == bits);
+}
+void nested_read(const fs::path &work) {
+  const auto root = (work / "nested-read").string();
+  const auto key = (work / "nested-read-key/pouch.key").string();
+  auto policy = ailo_openai_default_config();
+  policy.state_directory = root.c_str();
+  policy.encryption_key_file = key.c_str();
+  repository r(policy);
+  struct layer {
+    repository &repo;
+    std::string expected;
+    void *record = nullptr;
+    layer *next = nullptr;
+    bool read() {
+      return repo.api.read(
+                 repo.api.user_data, record, AILO_RECORD_OUTPUT,
+                 [](void *user, const void *bytes, size_t count) {
+                   const auto &self = *static_cast<const layer *>(user);
+                   if (self.next && !self.next->read())
+                     return -1;
+                   return std::string_view(static_cast<const char *>(bytes),
+                                           count) == self.expected
+                              ? 1
+                              : -1;
+                 },
+                 this, nullptr) == AILO_OK;
+    }
+  };
+  std::vector<layer> layers;
+  constexpr size_t depth = 6;
+  layers.reserve(depth);
+  for (size_t i = 0; i < depth; ++i) {
+    const auto id = "nested-" + std::to_string(i);
+    auto t = r.reserve(id.c_str());
+    const auto body = "{\"text\":\"" + std::string(13000, 'a' + i) + "\"}";
+    r.write(t, AILO_RECORD_OUTPUT, body);
+    r.commit(t);
+    layer *next = i ? &layers.back() : nullptr;
+    layers.push_back({r, body, r.open(id.c_str()), next});
+  }
+  pthread_attr_t attr;
+  CHECK(!pthread_attr_init(&attr));
+  CHECK(!pthread_attr_setstacksize(&attr, 128 * 1024));
+  pthread_t worker;
+  const auto started = pthread_create(
+      &worker, &attr,
+      [](void *u) -> void * {
+        return static_cast<layer *>(u)->read() ? u : nullptr;
+      },
+      &layers.back());
+  pthread_attr_destroy(&attr);
+  void *result = nullptr;
+  CHECK(!started && !pthread_join(worker, &result) && result == &layers.back());
+  for (const auto &test : layers)
+    r.close(test.record);
 }
 void checkpoint_limit(const fs::path &work, const char *model) {
   const auto root = (work / "checkpoint").string();
@@ -708,8 +782,10 @@ extern "C" int __wrap_lc_client_open(const lc_client_config *c, lc_client **out,
   }
   const auto rc = __real_lc_client_open(c, out, e);
   if (rc == LC_OK) {
-    acquires[*out] = (*out)->acquire;
+    std::lock_guard<std::mutex> lock(method_mutex);
+    client_functions[*out] = {(*out)->acquire, (*out)->get_in_namespace};
     (*out)->acquire = acquire;
+    (*out)->get_in_namespace = get;
   }
   return rc;
 }
@@ -721,6 +797,7 @@ int main(int argc, char **argv) {
           work.parent_path().parent_path().filename() == "build");
     fs::remove_all(work);
     fs::create_directories(work);
+    nested_read(work);
     inactivity(work);
     checkpoint_limit(work, argv[2]);
     chat_pages(work);
@@ -928,6 +1005,13 @@ int main(int argc, char **argv) {
                 &deletion, nullptr) == AILO_CANCELLED &&
             !deletion.started && !cancel_marker.load() &&
             !first.missing("response-one"));
+      // Maintenance must preserve the prior descriptors and avoid opening
+      // persistent index documents for live aliases, even after a failed
+      // publication replaced their alias documents.
+      measure_maintenance_gets = true;
+      collect_repository(first.owner);
+      measure_maintenance_gets = false;
+      CHECK(maintenance_index_gets == 0);
       current = first.open("conversation", AILO_RECORD_CONVERSATION);
       CHECK(
           first.read(current, AILO_RECORD_INPUT).find("\"ailo_revision\":1") !=

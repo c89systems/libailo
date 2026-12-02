@@ -500,19 +500,21 @@ std::vector<std::string> store::keys(const char *ns, const char *selector) {
 }
 void store::read(const blob &b, byte_sink sink) {
   size_t total = 0;
+  std::unique_ptr<unsigned char[]> bytes;
+  if (!b.chunks.empty())
+    bytes.reset(new unsigned char[chunk_size]);
   for (const auto &key : b.chunks) {
     const auto text = get(key);
     if (text.empty())
       fail("Pouch payload chunk is missing");
     const auto encoded = parse(text, 65536).at("data").str();
-    unsigned char bytes[chunk_size];
     size_t n = 0;
     if (lonejson_base64_decode(encoded.data(), encoded.size(),
-                               LONEJSON_BASE64_STANDARD, bytes, sizeof(bytes),
-                               &n, nullptr) != LONEJSON_STATUS_OK ||
+                               LONEJSON_BASE64_STANDARD, bytes.get(),
+                               chunk_size, &n, nullptr) != LONEJSON_STATUS_OK ||
         n > b.size - total)
       fail("Invalid Pouch payload chunk");
-    sink(bytes, n);
+    sink(bytes.get(), n);
     total += n;
   }
   if (total != b.size)
@@ -759,20 +761,15 @@ void store::collect() {
     } else
       it = versions.erase(it);
   }
-  // Remove unused aliases first. No crash may make a deletion marker disappear
-  // while its alias can still fall back to the previous descriptor.
+  // Every remaining alias has a resident record. Recovery and publication
+  // pin its descriptor and committed marker above. An interrupted alias
+  // update can only fall back to that same resident descriptor.
+  // Remove unused aliases before collecting tombstones and payloads so a
+  // crash cannot make a removed alias fall back to its previous descriptor.
   auto all = objects;
   for (const auto &key : all)
     if (key.compare(0, 2, "a-") == 0 && !live.count(key))
       remove(key);
-  for (const auto &key : objects)
-    if (key.compare(0, 2, "a-") == 0) {
-      const auto a = parse(get(key));
-      live.insert(a.at("commit").str());
-      // An interrupted publication still resolves through its previous value.
-      if (get(a.at("commit").str()).empty())
-        live.insert(a.at("previous").str());
-    }
   all = objects;
   for (const auto &key : all)
     if (!live.count(key) && !reservations.count(key))
