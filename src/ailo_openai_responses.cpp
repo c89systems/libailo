@@ -1,5 +1,6 @@
 #include "ailo_cache_internal.hpp"
 #include "ailo_compaction_internal.hpp"
+#include "ailo_conversation_internal.hpp"
 #include "ailo_http_exchange_internal.h"
 #include "ailo_logging_internal.hpp"
 #include "ailo_media_internal.hpp"
@@ -919,6 +920,11 @@ class response_writer {
              e.kind == AILO_EVENT_REASONING_DELTA ||
              e.kind == AILO_EVENT_FUNCTION_ARGUMENTS_DELTA) {
       auto &i = items.at(current);
+      if (e.size && ((record && e.kind == AILO_EVENT_TEXT_DELTA) ||
+                     e.kind == AILO_EVENT_REASONING_DELTA)) {
+        // Retained text and sealed reasoning must be renderable on replay.
+        validate_conversation_text({static_cast<const char *>(e.data), e.size});
+      }
       if (e.kind == AILO_EVENT_FUNCTION_ARGUMENTS_DELTA)
         added(current);
       append(i.text, e.data, e.size);

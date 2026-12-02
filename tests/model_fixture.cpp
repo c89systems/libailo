@@ -6,6 +6,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 /* A complete, untrained one-layer Llama model. No source data, model downloads
@@ -34,7 +35,7 @@ static void tensor(ggml_context *ctx, gguf_context *file, const char *name,
 
 static void build(const char *path, bool reasoning = false,
                   bool compaction = false, bool automatic = false,
-                  unsigned context_length = 128) {
+                  unsigned context_length = 128, bool nul_output = false) {
   std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
       ggml_init({1024 * 1024, nullptr, false}), ggml_free);
   std::unique_ptr<gguf_context, decltype(&gguf_free)> file(gguf_init_empty(),
@@ -66,6 +67,8 @@ static void build(const char *path, bool reasoning = false,
     std::snprintf(byte, sizeof(byte), "<0x%02X>", i);
     strings.emplace_back(byte);
   }
+  if (nul_output)
+    std::swap(strings[3], strings[100]);
   strings.emplace_back("\xe2\x96\x81");
   if (reasoning)
     strings.emplace_back("r</think>");
@@ -185,6 +188,8 @@ int main(int argc, char **argv) {
     // regular summary budget. Preserve the 128-token SDK fixture separately.
     build((std::string(argv[1]) + "-serving").c_str(), false, false, false,
           1024);
+    build((std::string(argv[1]) + "-nul-output").c_str(), false, false, false,
+          1024, true);
     build((std::string(argv[1]) + "-reasoning").c_str(), true);
     build((std::string(argv[1]) + "-compaction").c_str(), false, true);
     build((std::string(argv[1]) + "-auto-compaction").c_str(), false, true,

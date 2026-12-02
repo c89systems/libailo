@@ -508,6 +508,36 @@ void read_conversation_header(const char *model) {
         !info.started && seen.bytes.empty() && repo.opens == 2 &&
         repo.closes == 2);
 }
+void reject_unreplayable_output(const char *model) {
+  repository repo;
+  auto api = ailo_openai_default_config();
+  api.namespace_id = "replay-validation";
+  api.repository = &repo.api;
+  const auto fixture = std::string(model) + "-nul-output";
+  auto client = create(fixture.c_str(), &api);
+  const std::string prefix =
+      R"({"input":"Hi","temperature":0,"max_output_tokens":2)";
+  ailo_api_info info{};
+  output seen;
+  const auto respond = [&](const std::string &body) {
+    seen = {};
+    return client->responses(client.get(), body.data(), body.size(),
+                             output::send, &seen, &info, &error);
+  };
+  CHECK(respond(prefix + R"(,"store":false})") == AILO_OK &&
+        seen.bytes.find("\\u0000") != std::string::npos && !info.stored &&
+        repo.reserves == 0);
+  CHECK(respond(prefix + R"(,"store":true})") == AILO_UNSUPPORTED &&
+        std::strstr(error.message, "embedded NUL") && !info.started &&
+        !info.stored && info.http_status == 400 && seen.bytes.empty() &&
+        repo.aborts == 1 && repo.records.empty());
+  CHECK(respond(prefix + R"(,"store":true,"stream":true})") ==
+            AILO_UNSUPPORTED &&
+        info.started && !info.stored && info.http_status == 200 &&
+        seen.bytes.find("event: response.failed") != std::string::npos &&
+        seen.bytes.find("\\u0000") == std::string::npos && repo.aborts == 2 &&
+        repo.records.empty());
+}
 std::vector<std::pair<std::string, std::string>>
 response_frames(const std::string &sse, bool padded = false) {
   std::vector<std::pair<std::string, std::string>> frames;
@@ -669,6 +699,7 @@ int main(int argc, char **argv) {
     CHECK(argc == 2);
     live_output_with_small_record_quota(argv[1]);
     read_conversation_header(argv[1]);
+    reject_unreplayable_output(argv[1]);
     oversized_wire_output_aborts_storage(argv[1]);
     auto receiver = create(argv[1]);
     const std::string ordinary =
