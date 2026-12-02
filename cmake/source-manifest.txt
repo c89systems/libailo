@@ -64,6 +64,7 @@ src/ailo_remote_transcription.cpp
 include/ailo/remote_transcription.h
 examples/transcribe_remote.c
 tests/remote_transcription.c
+tests/remote_transcript_fixture.py
 src/ailo_tts_stream_internal.h
 src/ailo_http_exchange_internal.h
 src/ailo_tts_pcm_internal.h
