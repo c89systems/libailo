@@ -366,6 +366,56 @@ void chat_update_wire_limit(const fs::path &work, const char *model) {
         r.read(after, AILO_RECORD_METADATA) == R"({"tag":"new"})");
   r.close(after);
 }
+void large_input_page(const fs::path &work) {
+  const auto root = (work / "large-input-page").string();
+  const auto key = (work / "large-input-page-key/pouch.key").string();
+  auto policy = ailo_openai_default_config();
+  policy.state_directory = root.c_str();
+  policy.encryption_key_file = key.c_str();
+  const char id[] = "resp_input_page";
+  std::string escaped;
+  for (size_t i = 0; i < 252; ++i)
+    escaped += "\\\"";
+  const auto item = [&](size_t i) {
+    return "{\"id\":\"" + escaped + std::to_string(1000 + i) +
+           R"(","role":"user","content":"Hi"})";
+  };
+  {
+    repository r(policy);
+    const ailo_record_metadata metadata{
+        "tenant",       id, AILO_RECORD_RESPONSE, ailo_u64_from_ulong(1), {},
+        8 * 1024 * 1024};
+    void *tx = nullptr;
+    CHECK(r.api.reserve(r.api.user_data, &metadata, &tx, nullptr) == AILO_OK);
+    r.write(tx, AILO_RECORD_OUTPUT,
+            R"({"id":"resp_input_page","model":"tiny"})");
+    const auto section = AILO_RECORD_RESPONSE_INPUT_ITEMS;
+    r.write(tx, section, "[");
+    for (size_t i = 0; i < 4096; ++i)
+      r.write(tx, section, (i ? "," : "") + item(i));
+    r.write(tx, section, "]");
+    r.commit(tx);
+  }
+  repository reopened(policy);
+  const auto before_last = std::string(252, '"') + "5094";
+  const ailo_record_query query{"tenant",
+                                AILO_RECORD_RESPONSE,
+                                AILO_RECORD_RESPONSE_INPUT_ITEMS,
+                                id,
+                                before_last.c_str(),
+                                nullptr,
+                                nullptr,
+                                0,
+                                1,
+                                0,
+                                ailo_u64_from_ulong(20)};
+  void *page = nullptr;
+  ailo_u64 expiry{};
+  CHECK(reopened.api.scan(reopened.api.user_data, &query, &page, &expiry,
+                          nullptr) == AILO_OK);
+  CHECK(reopened.read(page) == "[" + item(4095) + "]");
+  reopened.close(page);
+}
 void history_budget(const fs::path &work, const char *model) {
   const auto root = (work / "history-budget").string();
   const auto key = (work / "history-budget-key/pouch.key").string();
@@ -675,6 +725,7 @@ int main(int argc, char **argv) {
     checkpoint_limit(work, argv[2]);
     chat_pages(work);
     chat_update_wire_limit(work, argv[2]);
+    large_input_page(work);
     history_budget(work, argv[2]);
     const auto state = (work / "state").string(),
                config = (work / "config").string(),

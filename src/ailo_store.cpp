@@ -21,6 +21,10 @@ namespace client {
 namespace storage {
 namespace {
 constexpr size_t chunk_size = 32768;
+constexpr size_t index_limit = 2 * 1024 * 1024;
+// Descriptors can index 4096 rows with 256-byte IDs. Reserve space for
+// escaped IDs, each row's chunk references and the record metadata.
+constexpr size_t descriptor_limit = 16 * 1024 * 1024;
 constexpr int item_protocol = 3;
 constexpr uint64_t conversation_retention = 90 * 24 * 60 * 60;
 namespace fs = std::filesystem;
@@ -126,7 +130,7 @@ struct store {
   ~store();
   void initialize();
   bool get(const std::string &, byte_sink, const char *ns = nullptr);
-  std::string get(const std::string &);
+  std::string get(const std::string &, size_t maximum = index_limit);
   void put(const std::string &, std::string_view, const char *ns = nullptr,
            const state *request = nullptr);
   void remove(const std::string &);
@@ -393,11 +397,11 @@ bool store::get(const std::string &key, byte_sink output, const char *ns) {
   checked(rc, error);
   return found;
 }
-std::string store::get(const std::string &key) {
+std::string store::get(const std::string &key, size_t maximum) {
   std::string text;
   if (!get(key, [&](const void *p, size_t n) {
-        if (n > 2 * 1024 * 1024 - text.size())
-          fail("Pouch index record exceeds 2 MiB");
+        if (n > maximum - text.size())
+          fail("Pouch index record exceeds its byte limit");
         text.append(static_cast<const char *>(p), n);
       }))
     return {};
@@ -516,7 +520,7 @@ void store::publish(const std::vector<std::shared_ptr<record>> &changed,
     r->descriptor = unique("d-");
     r->marker = marker;
     r->alias = alias(r->ns, r->protocol, r->id);
-    put(r->descriptor, encode(describe(*r)));
+    put(r->descriptor, encode(describe(*r), descriptor_limit));
     value a;
     a.fields["kind"] = value(std::string("alias"));
     a.fields["current"] = value(r->descriptor);
@@ -666,10 +670,10 @@ void store::initialize() {
       const auto desc = a.at(committed ? "current" : "previous").str();
       if (desc.empty())
         continue;
-      const auto descriptor = get(desc);
+      const auto descriptor = get(desc, descriptor_limit);
       if (descriptor.empty())
         fail("Pouch record descriptor is missing");
-      auto r = describe(parse(descriptor));
+      auto r = describe(parse(descriptor, descriptor_limit));
       r->alias = key;
       r->descriptor = desc;
       r->marker = committed ? mark : "";
