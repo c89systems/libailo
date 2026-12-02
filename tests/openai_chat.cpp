@@ -442,6 +442,14 @@ void retained_history_and_pages(const char *model,
   CHECK(!string_at(seen.bytes, {"data", "0", "id"}).empty() &&
         string_at(seen.bytes, {"data", "1", "id"}).empty() &&
         seen.bytes.find("\"has_more\":true") != std::string::npos);
+  const auto cancel = [](void *, const void *, size_t) { return 0; };
+  CHECK(ailo_client_chat_list(chat.get(), page.data(), page.size(), cancel,
+                              nullptr, &info, &error) == AILO_CANCELLED &&
+        info.started && info.http_status == 200);
+  CHECK(ailo_client_handle(chat.get(), "GET", "/v1/chat/completions?limit=1",
+                           nullptr, 0, cancel, nullptr, &info,
+                           &error) == AILO_CANCELLED &&
+        info.started && info.http_status == 200);
   chat.reset();
 
   api.max_record_bytes = 2048;

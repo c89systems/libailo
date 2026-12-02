@@ -326,7 +326,8 @@ ailo_status retained(ailo_client *client, const char *id, const void *json,
                       });
     info->stored = 1;
   });
-  info->http_status = api_http_status(status);
+  if (!info->started)
+    info->http_status = api_http_status(status);
   return status;
 }
 } // namespace
