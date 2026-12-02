@@ -33,6 +33,11 @@ if "$development"; then
   [[ -n "$output_directory" ]] || { printf 'package: development output directory must be explicit\n' >&2; exit 2; }
   version=$("$root/scripts/release_version.sh")
 else
+  if [[ ! "$preset" =~ ^((x86_64|aarch64)-linux-(gnu|musl)|arm64-apple-darwin)-release$ ||
+        ( "$server_mode" != none && "$preset" != x86_64-linux-musl-release ) ]]; then
+    printf 'package: release artifacts require the canonical target release preset\n' >&2
+    exit 2
+  fi
   release_head=$(git -C "$root" rev-parse HEAD)
   version=$("$root/scripts/release_version.sh" --require-release)
   output_directory=${output_directory:-"$root/dist"}
@@ -57,6 +62,8 @@ while IFS='=' read -r key value; do
 done < "$binary/install/test-settings.txt"
 [[ "$version" == "$built_version" && -x "$strip_tool" ]] || { printf 'package: stale configured version or missing selected strip tool; rebuild the preset\n' >&2; exit 2; }
 if ! "$development"; then
+  [[ "$preset" == "$target-release" ]] ||
+    { printf 'package: configured target disagrees with the release preset\n' >&2; exit 2; }
   if [[ "$built_commit" != "$release_head" || $(git -C "$root" rev-parse HEAD) != "$release_head" ]]; then
     printf 'package: configured source does not match the signed release commit\n' >&2
     exit 2
@@ -108,7 +115,11 @@ pack() {
     find . -type f ! -name PACKAGE-MANIFEST.sha256 -printf '%P\n' | LC_ALL=C sort | while IFS= read -r file; do sha256sum -- "$file"; done
   ) > "$prefix/PACKAGE-MANIFEST.sha256"
   tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner -C "$work" -cf - "$name" | gzip -n > "$work/$name.tar.gz"
-  if [[ "$component" == ailo-server ]]; then "$root/scripts/verify_server_archive.sh" "$work/$name.tar.gz" >&2; fi
+  if [[ "$component" == ailo-server ]]; then
+    "$root/scripts/verify_server_archive.sh" "$work/$name.tar.gz" >&2
+  elif ! "$development"; then
+    "$root/scripts/verify_sdk_archive.sh" "$work/$name.tar.gz" >&2
+  fi
   archives+=("$name.tar.gz")
 }
 case "$server_mode" in

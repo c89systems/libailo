@@ -74,6 +74,17 @@ while IFS= read -r link; do
   }
 done < <(rg -o '\]\([^ )]+' "$readme" | cut -c3-)
 rg -q "^target=$target$" "$sdk/share/ailo/package.txt"
+development=$(sed -n 's/^development=//p' "$sdk/share/ailo/package.txt")
+[[ "$development" == true || "$development" == false ]] ||
+  { printf 'sdk-verify: missing or invalid development metadata\n' >&2; exit 1; }
+if [[ "$development" == false && "$target" == *-linux-* ]]; then
+  for library in ggml-vulkan vulkan drm drm_amdgpu vulkan_lite_runtime \
+      vulkan_runtime vulkan_instance vulkan_wsi vulkan_radeon vulkan_intel; do
+    file="lib/ailo/native/lib$library.a"
+    [[ -s "$sdk/$file" && $(wc -c <"$sdk/$file") -gt 8 ]] ||
+      { printf 'sdk-verify: release SDK is missing Vulkan payload %s\n' "$file" >&2; exit 1; }
+  done
+fi
 rg -q "#define AILO_VERSION \"$version\"" "$sdk/include/ailo/version.h"
 for file in share/doc/ailo/examples/transcribe_remote.c lib/ailo/native/libopus.a share/ailo/licenses/opus.txt \
     lib/ailo/native/libailo-glint.a share/ailo/licenses/glint.txt \

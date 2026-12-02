@@ -9,6 +9,11 @@ mode=("$@")
 mkdir -p "$root/build/tests"
 work=$(mktemp -d "$root/build/tests/packages.XXXXXXXX")
 trap 'cmake -E rm -rf "$work"' EXIT
+if "$root/scripts/package.sh" --preset cpu --output-directory "$work/cpu-release" >"$work/result" 2>&1; then
+  printf 'package-test: noncanonical CPU preset was accepted for release\n' >&2; exit 1
+fi
+rg -Fq 'require the canonical target release preset' "$work/result"
+[[ ! -e "$work/cpu-release" ]]
 mkdir "$work/first" "$work/second"
 (umask 022; "$root/scripts/package.sh" --development --no-build --preset "$preset" --output-directory "$work/first" "${mode[@]}")
 (umask 077; "$root/scripts/package.sh" --development --no-build --preset "$preset" --output-directory "$work/second" "${mode[@]}")
@@ -117,6 +122,19 @@ while IFS= read -r -d '' file; do
 done < <(find "$sdk/lib" -type f -print0)
 (cd "$sdk" && find . -type f ! -name PACKAGE-MANIFEST.sha256 -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum) > "$work/complete-ledger"
 cp "$work/complete-ledger" "$sdk/PACKAGE-MANIFEST.sha256"
+if [[ "$target" == *-linux-* ]]; then
+  package="$sdk/share/ailo/package.txt"
+  mv "$package" "$work/development-metadata"
+  sed 's/^development=true$/development=false/' "$work/development-metadata" >"$package"
+  (cd "$sdk" && find . -type f ! -name PACKAGE-MANIFEST.sha256 -printf '%P\0' |
+    LC_ALL=C sort -z | xargs -0 sha256sum) >"$sdk/PACKAGE-MANIFEST.sha256"
+  tar -I 'gzip -1n' -cf "$work/changed/$name" -C "$work/changed" "${name%.tar.gz}"
+  if "$root/scripts/verify_sdk_archive.sh" "$work/changed/$name" >"$work/result" 2>&1; then
+    printf 'package-test: Linux release SDK lacking Vulkan payload was accepted\n' >&2; exit 1
+  fi
+  rg -Fq 'release SDK is missing Vulkan payload' "$work/result"
+  mv "$work/development-metadata" "$package"
+fi
 for header in cache continuation compaction media mnn vision_yolo26 openai; do
   mv "$sdk/include/ailo/$header.h" "$work/$header-header"
   rg -v -F "  include/ailo/$header.h" "$work/complete-ledger" > "$sdk/PACKAGE-MANIFEST.sha256"
