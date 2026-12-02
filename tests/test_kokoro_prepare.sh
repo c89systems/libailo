@@ -26,7 +26,12 @@ model=$("$example" --prepare)
 cmp "$model" "$reference"
 [[ -n $(find "$TTS_CACHE_DIR/models" -name kokoro-v1_0.pth -type f -print -quit) ]]
 mv "$TTS_CACHE_DIR/models" "$work/raw"
-[[ $("$example" --prepare) == "$model" ]]
+derived=${model%/*}
+rm -- "$derived/.ailo-kokoro.lock"
+chmod 0500 "$derived"
+result=$("$example" --prepare) || :
+chmod 0700 "$derived"
+[[ "$result" == "$model" && ! -e "$derived/.ailo-kokoro.lock" ]]
 printf 'Hello world. This is native Kokoro.\n' |
   "$example" --default af_heart "$work/default.wav"
 printf 'Hello world. This is native Kokoro.\n' |

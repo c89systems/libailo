@@ -273,6 +273,19 @@ void verify_output(int handle, const plan &policy) {
   }
 }
 
+bool verified_output(const fd &handle, const plan &policy) {
+  if (!handle)
+    return false;
+  try {
+    verify_output(handle.get(), policy);
+    return true;
+  } catch (const failure &error) {
+    if (error.status != AILO_MODEL_FAILED)
+      throw;
+    return false;
+  }
+}
+
 std::string prepare(const ailo_artifact_source &options) {
   const char *const weights_digest[]{weights_sha};
   const char *const voice_digest[]{voice_sha};
@@ -284,18 +297,24 @@ std::string prepare(const ailo_artifact_source &options) {
   if (model_size > policy.max_bytes)
     throw failure(AILO_OUT_OF_RANGE, "Prepared Kokoro model exceeds max_bytes");
   const auto location = cache_root(options) + "/derived/" + variant;
-  auto cache = directory(location, true);
-  const publication_lock guard(cache.get(), policy);
+  fd cache;
+  try {
+    cache = directory(location, false);
+  } catch (const failure &error) {
+    if (error.status != AILO_DOWNLOAD_FAILED)
+      throw;
+    cache = directory(location, true);
+  }
   notify(policy, 1, 0, model_size);
+  // Writers publish atomically. Reuse an existing model even on a read-only
+  // cache, and check again under the lock before preparing a replacement.
+  if (verified_output(existing_file(cache.get(), model_file), policy))
+    return location + "/" + model_file;
+  const publication_lock guard(cache.get(), policy);
   const auto ready = existing_file(cache.get(), model_file);
+  if (verified_output(ready, policy))
+    return location + "/" + model_file;
   if (ready) {
-    try {
-      verify_output(ready.get(), policy);
-      return location + "/" + model_file;
-    } catch (const failure &error) {
-      if (error.status != AILO_MODEL_FAILED)
-        throw;
-    }
     struct stat damaged{};
     if (fstat(ready.get(), &damaged))
       io_failure("Cannot inspect invalid prepared Kokoro model");
