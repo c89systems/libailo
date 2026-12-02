@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Artifact permissions are independent of the invoking account's umask.
+# Generated files and directories use canonical permissions.
 umask 022
 root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 for tool in zip unzip luarocks; do
@@ -30,9 +30,11 @@ mkdir "$work/$name"
 while IFS= read -r file; do
   [[ "$file" != /* && ! "$file" =~ (^|/)\.\.?(/|$) && -f "$root/lua/$file" && ! -L "$root/lua/$file" ]] || exit 1
   mkdir -p "$work/$name/$(dirname "$file")"
-  cp "$root/lua/$file" "$work/$name/$file"
+  mode=0644
+  if [[ -x "$root/lua/$file" ]]; then mode=0755; fi
+  install -m "$mode" "$root/lua/$file" "$work/$name/$file"
 done < "$root/lua/source-manifest.txt"
-cp "$root/LICENSE" "$work/$name/LICENSE"
+install -m 0644 "$root/LICENSE" "$work/$name/LICENSE"
 printf '%s\n' "$version" > "$work/$name/VERSION"
 (cd "$work/$name" && { cat source-manifest.txt; printf 'LICENSE\nVERSION\n'; } | LC_ALL=C sort | while IFS= read -r file; do sha256sum "$file"; done > SOURCE-MANIFEST.sha256)
 tar --sort=name --mtime="@${SOURCE_DATE_EPOCH:-0}" --owner=0 --group=0 --numeric-owner -C "$work" -cf - "$name" | gzip -n > "$work/$name.tar.gz"

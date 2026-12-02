@@ -10,7 +10,16 @@ reject() {
   if "$@" > "$work/rejection.log" 2>&1; then printf 'lua-package-test: accepted invalid artifact\n' >&2; exit 1; fi
 }
 (umask 022; "$root/scripts/package_lua.sh" --development --output-directory "$work/one")
-(umask 077; "$root/scripts/package_lua.sh" --development --output-directory "$work/two")
+private="$work/private"
+mkdir -p "$private/scripts"
+cp -R "$root/lua" "$private/"
+cp "$root/LICENSE" "$private/"
+cp "$root/scripts/"{package_lua,release_version,verify_lua_artifact,version_parser}.sh "$private/scripts/"
+printf '%s\n' "$version" >"$private/VERSION"
+chmod 0600 "$private/LICENSE" "$private/lua/README.md"
+chmod 0700 "$private/lua/tests/rocks.sh"
+(umask 077; "$private/scripts/package_lua.sh" --development --output-directory "$private/build/products")
+mv "$private/build/products" "$work/two"
 for suffix in .tar.gz -1.rockspec -1.src.rock; do cmp "$work/one/$name$suffix" "$work/two/$name$suffix"; done
 printf '%s\n' "$name.tar.gz" "$name-1.rockspec" "$name-1.src.rock" > "$work/list"
 "$root/scripts/package_checksums.sh" "$work/one" "$version" "$work/list"
@@ -19,6 +28,9 @@ cp "$work/one/$name-1.rockspec" "$work/one/lua-ailo-99.99.99-1.rockspec"
 reject "$root/scripts/package_checksums.sh" "$work/one" "$version" "$work/list"
 mkdir "$work/bad"
 tar -xzf "$work/two/$name.tar.gz" -C "$work/bad"
+[[ $(stat -c %a "$work/bad/$name/README.md") == 644 &&
+   $(stat -c %a "$work/bad/$name/LICENSE") == 644 &&
+   $(stat -c %a "$work/bad/$name/tests/rocks.sh") == 755 ]]
 printf 'forbidden\n' > "$work/bad/$name/hidden-private.a"
 tar -czf "$work/bad/$name.tar.gz" -C "$work/bad" "$name"
 reject "$root/scripts/verify_lua_artifact.sh" "$work/bad/$name.tar.gz"
