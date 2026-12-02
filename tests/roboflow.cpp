@@ -5,14 +5,58 @@
 #include "worker_stack.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
+#include <new>
 #include <openssl/evp.h>
 #include <set>
 namespace rf = ailo::roboflow;
+namespace {
+struct alignas(std::max_align_t) allocation_header {
+  size_t workspace_bytes;
+};
+thread_local bool measure_workspace = false;
+thread_local size_t live_workspace = 0;
+thread_local size_t peak_workspace = 0;
+void *allocate(size_t bytes) {
+  if (bytes > SIZE_MAX - sizeof(allocation_header))
+    throw std::bad_alloc();
+  auto *header = static_cast<allocation_header *>(
+      std::malloc(sizeof(allocation_header) + bytes));
+  if (!header)
+    throw std::bad_alloc();
+  new (header) allocation_header{measure_workspace ? bytes : 0};
+  live_workspace += header->workspace_bytes;
+  peak_workspace = std::max(peak_workspace, live_workspace);
+  return header + 1;
+}
+void deallocate(void *ptr) noexcept {
+  if (ptr) {
+    auto *header = static_cast<allocation_header *>(ptr) - 1;
+    live_workspace -= header->workspace_bytes;
+    std::free(header);
+  }
+}
+struct workspace_probe {
+  workspace_probe() {
+    live_workspace = peak_workspace = 0;
+    measure_workspace = true;
+  }
+  ~workspace_probe() { measure_workspace = false; }
+};
+} // namespace
+void *operator new(size_t bytes) { return allocate(bytes); }
+void *operator new[](size_t bytes) { return allocate(bytes); }
+void operator delete(void *ptr) noexcept { deallocate(ptr); }
+void operator delete[](void *ptr) noexcept { deallocate(ptr); }
+void operator delete(void *ptr, size_t) noexcept { deallocate(ptr); }
+void operator delete[](void *ptr, size_t) noexcept { deallocate(ptr); }
+
 namespace {
 void require(bool b, const char *m) {
   if (!b)
@@ -298,11 +342,23 @@ void masks_contract() {
     });
   };
   constexpr auto point_bytes = 2 * sizeof(int);
-  const auto tight = render(mask.size() + 16 * point_bytes);
+  const size_t tight_limit = mask.size() + 16 * point_bytes;
+  const auto tight = render(tight_limit);
   require(tight == render(4096) && rf::parse(tight.data(), tight.size(), 4096)
                                            .at("points")
                                            .elements.size() == 16,
           "Polygon growth uses all available point capacity");
+  rf::wire_json count([](const void *, size_t) {}, tight_limit);
+  count.object();
+  {
+    workspace_probe probe;
+    rf::mask_polygon(count, d, tight_limit, checkpoint);
+  }
+  count.end_object();
+  count.finish();
+  require(live_workspace == 0 && peak_workspace >= mask.size() &&
+              peak_workspace <= tight_limit,
+          "Peak polygon workspace fits its configured limit");
   try {
     render(mask.size() + 8 * point_bytes);
     throw std::runtime_error("Polygon exceeded its point workspace");
