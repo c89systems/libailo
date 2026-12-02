@@ -44,6 +44,7 @@ program_headers=$("$readelf" --program-headers "$binary")
 dynamic=$("$readelf" --dynamic "$binary")
 [[ "$program_headers" != *INTERP* && "$dynamic" != *NEEDED* ]]
 "$binary" --help | rg -q 'ailo serve'
+"$binary" --help | rg -q 'key set STORE ID +Create or replace'
 
 source "$(dirname "$0")/tls_fixture.sh"
 ailo_test_tls "$work"
@@ -52,8 +53,8 @@ configured_model="$work/configured.gguf"
 cp -- "$model" "$work/weights.gguf"
 ln -s weights.gguf "$configured_model"
 "$binary" key init "$store"
-alice=$("$binary" key issue "$store" alice)
-bob=$("$binary" key issue "$store" bob)
+alice=$("$binary" key set "$store" alice)
+bob=$("$binary" key set "$store" bob)
 [[ "$alice" && "$bob" && "$alice" != "$bob" ]]
 opts=()
 vision_models=()
@@ -231,7 +232,13 @@ jq -n --slurpfile checkpoint "$work/checkpoint.json" \
   '{model:"ailo",input:($checkpoint + [{role:"user",content:"Continue."}]),store:false,max_output_tokens:16,temperature:0}' \
   >"$work/replay.json"
 request 400 "$bob" /v1/responses --json "@$work/replay.json"
-next_alice=$("$binary" key rotate "$store" alice)
+if "$binary" key issue "$store" alice >"$work/key-output" 2>"$work/usage"; then
+  echo 'The key CLI accepted the ambiguous issue command' >&2
+  exit 1
+fi
+[[ ! -s "$work/key-output" ]]
+request 200 "$alice" /v1/models
+next_alice=$("$binary" key set "$store" alice)
 [[ "$alice" != "$next_alice" ]]
 request 401 "$alice" /v1/models
 request 200 "$next_alice" "/v1/conversations/$conversation"
@@ -261,7 +268,7 @@ if [[ -n "$tts_model" ]]; then
 fi
 
 if [[ -n "$tts_model" && -n "$asr_pcm" ]]; then
-  carol=$("$binary" key issue "$store" carol)
+  carol=$("$binary" key set "$store" carol)
   printf '%s\n' "$bob" "$next_alice" "$carol" | "$audio_fixture" concurrent \
     "https://localhost:$port" "$work/ca.pem" "$asr_pcm"
 else
@@ -327,7 +334,7 @@ server=
 
 store="$work/independent-auth"
 "$binary" key init "$store"
-other_alice=$("$binary" key issue "$store" alice)
+other_alice=$("$binary" key set "$store" alice)
 if [[ -n "$audio_fixture" ]] && command -v flock >/dev/null; then
   cache="$work/cold-cache"
   derived="$cache/ailo/derived/kokoro-v1.0-vox-v0.19.5-misaki-0.9.4-native"

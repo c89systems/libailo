@@ -22,7 +22,8 @@ void usage(FILE *output) {
       "Usage:\n"
       "  ailo serve --tls-cert FILE --tls-key FILE [options]\n"
       "  ailo key init STORE\n"
-      "  ailo key {issue|rotate|revoke} STORE ID\n"
+      "  ailo key set STORE ID    Create or replace this client's key\n"
+      "  ailo key revoke STORE ID\n"
       "  ailo --version\n\n"
       "Serve options:\n"
       "  --bind ADDRESS --port PORT --tls-name DOMAIN\n"
@@ -350,7 +351,7 @@ int main(int argc, char **argv) {
   } else if (command == "key" && (argc == 4 || argc == 5)) {
     const std::string_view op(argv[2]);
     if ((argc == 4 && op != "init") ||
-        (argc == 5 && op != "issue" && op != "rotate" && op != "revoke")) {
+        (argc == 5 && op != "set" && op != "revoke")) {
       usage(stderr);
       return 2;
     }
