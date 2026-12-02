@@ -149,14 +149,19 @@ void decode(
   }
   if (static_cast<size_t>(width) > max_pixels / static_cast<size_t>(height))
     throw pixel_limit();
+  // stb's public memory loader discards the input cursor. Use the same
+  // loader with its context so JPEG framing ends at the decoded image.
+  stbi__context input;
+  stbi__start_mem(&input, bytes, static_cast<int>(size));
   std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> image(
-      stbi_load_from_memory(bytes, static_cast<int>(size), &width, &height,
-                            &channels, 3),
+      stbi__load_and_postprocess_8bit(&input, &width, &height, &channels, 3),
       stbi_image_free);
   if (!image) {
     memory.check();
     throw client::failure(AILO_INVALID_ARGUMENT, "Image decoding failed");
   }
+  if (format == "jpeg" && input.img_buffer != input.img_buffer_end)
+    throw client::failure(AILO_INVALID_ARGUMENT, "JPEG has trailing data");
   if (cancelled())
     throw client::failure(AILO_CANCELLED, "Image decoding cancelled");
   consume(image.get(), width, height);

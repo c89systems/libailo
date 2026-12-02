@@ -183,6 +183,14 @@ int main(int argc, char **argv) {
     CHECK(rgb && mtmd_bitmap_get_nx(rgb.get()) == 32);
     const auto *pixel = mtmd_bitmap_get_data(rgb.get());
     CHECK(pixel[0] > 240 && pixel[1] < 16 && pixel[2] < 16);
+    auto concatenated = jpeg;
+    concatenated.bytes += jpeg.bytes;
+    reject(AILO_INVALID_ARGUMENT,
+           [&] { decode_media(owner, concatenated, [](size_t) {}); });
+    concatenated.bytes = jpeg.bytes;
+    concatenated.bytes += "\xff\xd9";
+    reject(AILO_INVALID_ARGUMENT,
+           [&] { decode_media(owner, concatenated, [](size_t) {}); });
     jpeg.bytes.resize(jpeg.bytes.size() - 2);
     reject(AILO_INVALID_ARGUMENT,
            [&] { decode_media(owner, jpeg, [](size_t) {}); });
