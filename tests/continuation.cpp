@@ -228,6 +228,23 @@ int main(int argc, char **argv) {
     auto tiny = history(first.get(), &limits);
     CHECK(tiny->append(tiny.get(), &user, 1, &error) == AILO_OUT_OF_RANGE &&
           info(tiny.get()).revision.lo == 0);
+    limits.max_bytes = 1024;
+    auto bounded = history(first.get(), &limits);
+    ailo_item attachment = user;
+    attachment.content = nullptr;
+    CHECK(bounded->append(bounded.get(), &attachment, 1, &error) ==
+          AILO_INVALID_ARGUMENT);
+    // The attachment is too large for this window. Its encoding would also
+    // fail replay validation, so the error identifies which check ran first.
+    const std::string oversized(4096, 'x');
+    ailo_content encoded{AILO_CONTENT_IMAGE, oversized.data(), oversized.size(),
+                         nullptr};
+    attachment.content = &encoded;
+    CHECK(bounded->append(bounded.get(), &attachment, 1, &error) ==
+              AILO_OUT_OF_RANGE &&
+          std::strstr(error.message, "storage budget exceeded"));
+    CHECK(info(bounded.get()).revision.lo == 0 &&
+          info(bounded.get()).item_count == 0);
     limits.max_items = 0;
     copy = reinterpret_cast<ailo_continuation *>(1);
     CHECK(ailo_continuation_new(first.get(), &limits, &copy, &error) ==

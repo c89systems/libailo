@@ -59,6 +59,8 @@ ailo_continuation *shell(std::unique_ptr<continuation_state> value) {
 } // namespace
 void owned_item::account(const ailo_item &input, size_t &bytes, size_t limit,
                          size_t &parts) {
+  if (!input.content && input.content_count)
+    throw failure(AILO_INVALID_ARGUMENT, "Invalid message content array");
   charge(bytes, sizeof(owned_item) + sizeof(std::shared_ptr<const owned_item>),
          limit);
   account_string(input.id, 256, bytes, limit);
@@ -170,12 +172,16 @@ stage_append(continuation_state &owner, const ailo_item *items, size_t count) {
     return owner.current;
   if (owner.current->revision == std::numeric_limits<uint64_t>::max())
     throw failure(AILO_OUT_OF_RANGE, "Continuation revision exhausted");
+  // Replay validation can copy encoded media. Budget the incoming items
+  // against the retained transcript before calling it.
+  size_t bytes = owner.current->bytes, parts = owner.current->parts;
+  for (size_t i = 0; i < count; ++i)
+    owned_item::account(items[i], bytes, owner.config.max_bytes, parts);
   auto views = owner.current->views();
   views.insert(views.end(), items, items + count);
   auto request = ailo_request_default();
   request.items = views.data();
   request.item_count = views.size();
-  // Validate before copying payload, including null pointers/unsupported kinds.
   const auto validated =
       prepare_replay(request, owner.compactor, owner.identity, true, nullptr,
                      owner.allow_unanswered_reasoning);
