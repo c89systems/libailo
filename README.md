@@ -357,8 +357,9 @@ install-tree verification does not constitute a release or completed SDK.
 For CMake, use `find_package(ailo CONFIG REQUIRED COMPONENTS static)` or
 `COMPONENTS shared`, then link `ailo::static` or `ailo::shared`. Static consumers
 supply a compatible cpkt core SDK (baseline v0.8.0) through `CMAKE_PREFIX_PATH` or
-`ailo_EXTERNAL_ROOT`. CMake checks the selected dependency archives for the
-SDK's architecture during static discovery. A shared consumer can request `OPTIONAL_COMPONENTS static`
+`ailo_EXTERNAL_ROOT`. CMake checks the architecture and Linux libc ABI of the
+selected dependencies during static discovery. A shared consumer can request
+`OPTIONAL_COMPONENTS static`
 and still configure if static dependencies are unavailable. The metadata owns
 native and GNU runtime archive ordering,
 so C-only consumers do not need to enable C++ or write private library lists.

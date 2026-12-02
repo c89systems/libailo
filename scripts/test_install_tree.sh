@@ -136,7 +136,22 @@ add_library(OpenSSL::Crypto UNKNOWN IMPORTED)
 set_target_properties(OpenSSL::Crypto PROPERTIES
   IMPORTED_LOCATION "${CMAKE_CURRENT_LIST_DIR}/../../libcrypto${CMAKE_SHARED_LIBRARY_SUFFIX}")
 EOF
-for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-without-CpktMisc shared-without-compatible-CpktMisc shared-without-compatible-OpenSSL shared-without-compatible-archives static-required-incompatible-archives static-required-mixed static-optional-mixed static-optional-core static-optional-openssl static-optional-root static-optional-dir static-optional-symlink pkg-static pkg-shared; do
+modes=(static shared shared-without-CpktCore shared-without-ZLIB shared-without-CpktMisc
+  shared-without-compatible-CpktMisc shared-without-compatible-OpenSSL
+  shared-without-compatible-archives static-required-incompatible-archives
+  static-required-mixed static-optional-mixed static-optional-core static-optional-openssl
+  static-optional-root static-optional-dir static-optional-symlink pkg-static pkg-shared)
+case "$target" in
+  *-musl) other_target="${target%-musl}-gnu" ;;
+  *-gnu) other_target="${target%-gnu}-musl" ;;
+esac
+other_lockdc="$root/.cache/deps/$other_target/lockdc/install"
+# When both release SDKs are prepared, put the wrong libc before the right
+# one. Both have the same ELF machine and a compatible package version.
+if [[ -f "$other_lockdc/lib/liblockdc.a" ]]; then
+  modes+=(static-required-incompatible-libc shared-without-compatible-libc)
+fi
+for mode in "${modes[@]}"; do
   for language in OFF ON; do
     if [[ "$language" == ON && ( "$mode" == shared-without-* || "$mode" == static-optional-* || "$mode" == static-required-* ) ]]; then
       continue
@@ -153,6 +168,8 @@ for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-wit
       discovery+=("-DCpktMisc_DIR=$wrong_misc/lib/cmake/CpktMisc")
     elif [[ "$mode" == *compatible-archives ]]; then
       discovery+=("-Dpslog_DIR=$bad_pslog/lib/cmake/pslog")
+    elif [[ "$mode" == *compatible-libc ]]; then
+      prefixes="$other_lockdc;$prefixes"
     elif [[ "$mode" == shared-without-* && "$mode" != shared-without-compatible-* ]]; then
       discovery+=("-DCMAKE_DISABLE_FIND_PACKAGE_${mode#shared-without-}=ON")
     elif [[ "$mode" == static-*-mixed ]]; then
@@ -175,13 +192,18 @@ for mode in static shared shared-without-CpktCore shared-without-ZLIB shared-wit
       -DCMAKE_BUILD_TYPE=Debug "-DCMAKE_PREFIX_PATH=$prefixes" "${discovery[@]}" \
       "-DAILO_CONSUMER_KIND=$mode" "-DAILO_CONSUMER_CXX=$language" \
       "-DAILO_POLICY_ROOT=$root" "-DAILO_TEST_DEPENDENCY_ROOT=$dep" "-DAILO_TEST_PREFIX=$prefix")
-    if [[ "$mode" == static-required-incompatible-archives ]]; then
+    if [[ "$mode" == static-required-incompatible-* ]]; then
       if "${configure[@]}" >"$work/incompatible.log" 2>&1; then
         printf 'install-tree: unusable static archive was silently accepted\n' >&2
         exit 1
       fi
       rg -Fq "ailo::static requires dependency archives for $target" "$work/incompatible.log"
-      rg -Fq "pslog::pslog_static has an incompatible archive" "$work/incompatible.log"
+      if [[ "$mode" == static-required-incompatible-libc ]]; then
+        rg -Fq "lockdc::static has an incompatible libc ABI" "$work/incompatible.log"
+        printf 'Mixed %s and %s lockdc SDKs rejected for required static discovery\n' "$other_target" "$target"
+      else
+        rg -Fq "pslog::pslog_static has an incompatible archive" "$work/incompatible.log"
+      fi
       continue
     fi
     cmake -E env "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$dep/cpkt/install/lib/pkgconfig:$dep/lonejson/install/lib/pkgconfig:$dep/cpktmisc/install/lib/pkgconfig:$dep/pslog/install/lib/pkgconfig:$dep/lockdc/install/lib/pkgconfig:$dep/liblql/install/lib/pkgconfig" "${configure[@]}"
