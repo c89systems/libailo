@@ -196,8 +196,25 @@ void truncated_automatic_call(const std::string &path,
   ailo_api_info info{};
   output seen;
   CHECK(generate(receiver.get(), body, seen, info) == AILO_OK);
-  const auto preflight = automatic(body, info.run.usage.prompt_tokens.lo);
-  const auto inflight = automatic(body, info.run.usage.prompt_tokens.lo + 2);
+  const auto prompt_tokens = info.run.usage.prompt_tokens.lo;
+  auto bracketed_source = std::string(tool_template);
+  bracketed_source.replace(bracketed_source.find("<call>"), 6, "[0]");
+  auto bracketed = create(path, profile, owner, bracketed_source.c_str());
+  auto invalid_grammar = body;
+  const std::string named_tool =
+      R"("tool_choice":{"type":"function","name":"lookup"})";
+  invalid_grammar.replace(invalid_grammar.find(named_tool), named_tool.size(),
+                          R"("tool_choice":"auto")");
+  invalid_grammar.insert(invalid_grammar.size() - 1,
+                         R"(,"text":{"format":{"type":"json_object"}})");
+  seen = {};
+  CHECK(generate(bracketed.get(), automatic(invalid_grammar, prompt_tokens),
+                 seen, info) == AILO_UNSUPPORTED);
+  CHECK(!info.started && seen.bytes.empty() &&
+        !info.run.usage.compaction_passes &&
+        std::strstr(error.message, "ambiguous with a JSON answer"));
+  const auto preflight = automatic(body, prompt_tokens);
+  const auto inflight = automatic(body, prompt_tokens + 2);
   seen = {};
   seen.info = &info;
   CHECK(generate(receiver.get(), inflight, seen, info) == AILO_OK &&

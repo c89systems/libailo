@@ -243,6 +243,14 @@ void generate(state &self, const ailo_request &request, ailo_event_sink sink,
     stops.emplace_back(request.stop[i], size);
   }
   const auto answer_grammar = output_grammar(request);
+  const auto compose_grammar = [&](const tool_plan &tools,
+                                   const reasoning_plan &reasoning,
+                                   const ailo_request &input) {
+    auto active =
+        tools.definitions.empty() ? answer_grammar : tool_grammar(tools, input);
+    return reasoning.active ? reasoning_grammar(reasoning.format, active)
+                            : active;
+  };
   const auto partition = self.generation_partition(request.prompt_cache_key);
   if (request.auto_compaction && !history)
     throw failure(AILO_INVALID_ARGUMENT,
@@ -256,28 +264,27 @@ void generate(state &self, const ailo_request &request, ailo_event_sink sink,
   auto tools = prepare_tools(request);
   auto input = prepare_replay(self, request, false, allow_unanswered_reasoning);
   auto reasoning = render_prompt(self, input, tools, request);
+  auto grammar = compose_grammar(tools, reasoning, request);
+  const auto *vocab = llama_model_get_vocab(self.model.get());
   auto prepared =
       std::make_unique<prompt_evaluation>(self, input, reasoning.prompt);
   std::unique_ptr<compaction_change> preflight;
   if (automatic && prepared->capacity() >= automatic->policy.trigger_tokens) {
-    // Reject model-specific sampling errors before doing any summary work.
-    sampling validate(llama_model_get_vocab(self.model.get()), request, 0,
-                      llama_n_ctx(self.context.get()));
+    // Validate the final-answer grammar and sampler before summary work can
+    // start the streaming response.
+    sampling validate(vocab, request, 0, llama_n_ctx(self.context.get()),
+                      grammar, reasoning.active ? "reasoning-root" : "root");
     prepared.reset();
     preflight = std::make_unique<compaction_change>(automatic->propose(0));
     automatic->adopt(*preflight);
     tools = prepare_tools(request);
     input = prepare_replay(self, request, false, allow_unanswered_reasoning);
     reasoning = render_prompt(self, input, tools, request);
+    grammar = compose_grammar(tools, reasoning, request);
     prepared =
         std::make_unique<prompt_evaluation>(self, input, reasoning.prompt);
   }
-  std::string grammar =
-      tools.definitions.empty() ? answer_grammar : tool_grammar(tools, request);
-  if (reasoning.active)
-    grammar = reasoning_grammar(reasoning.format, grammar);
   const char *grammar_root = reasoning.active ? "reasoning-root" : "root";
-  const auto *vocab = llama_model_get_vocab(self.model.get());
   const auto count = prepared->count;
   if (prepared->capacity(
           automatic ? automatic->policy.compaction.output_reserve_tokens
@@ -425,6 +432,9 @@ void generate(state &self, const ailo_request &request, ailo_event_sink sink,
     if (automatic)
       unfinished.reserve(llama_n_ctx(self.context.get()));
     auto rebuild = [&]() {
+      // Prefill already consumed this preparation. Release decoded media
+      // before compaction tokenizes the same input again.
+      prepared.reset();
       auto change = automatic->propose(unfinished.size());
       auto refreshed = request;
       refreshed.items = change.items.data();
@@ -434,12 +444,8 @@ void generate(state &self, const ailo_request &request, ailo_event_sink sink,
           prepare_replay(self, refreshed, false, allow_unanswered_reasoning);
       const auto refreshed_reasoning =
           render_prompt(self, refreshed_input, refreshed_tools, refreshed);
-      auto refreshed_grammar = refreshed_tools.definitions.empty()
-                                   ? answer_grammar
-                                   : tool_grammar(refreshed_tools, refreshed);
-      if (refreshed_reasoning.active)
-        refreshed_grammar =
-            reasoning_grammar(refreshed_reasoning.format, refreshed_grammar);
+      auto refreshed_grammar =
+          compose_grammar(refreshed_tools, refreshed_reasoning, refreshed);
       if (refreshed_grammar != grammar ||
           refreshed_reasoning.active != reasoning.active ||
           refreshed_reasoning.format.open != reasoning.format.open ||
