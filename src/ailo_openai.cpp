@@ -405,7 +405,7 @@ static void read_conversation_prefix(openai_state &owner, void *handle,
   if (!stream)
     throw std::bad_alloc();
   // The checkpoint writers place the revision and tombstone before the
-  // first (input) array. Complete that prefix with an empty array so the
+  // first array. Complete that prefix with an empty array so the
   // normal header parser can check it without reading the replay history.
   constexpr size_t max_prefix = 4096;
   std::string prefix;

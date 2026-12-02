@@ -767,7 +767,6 @@ class response_writer {
     if (conversation_state) {
       input.key("ailo_revision");
       input.number(conversation->revision + 1);
-      api_write_removed_conversation_ids(input, *conversation);
       if (conversation->replacement_checkpoint) {
         input.key("ailo_automatic");
         input.boolean(true);
@@ -799,6 +798,8 @@ class response_writer {
       }
     }
     input.end_array();
+    if (conversation_state)
+      api_write_removed_conversation_items(input, *conversation);
     input.key("output");
     input.array();
     // Keep unfinished calls in the public output only. Their arguments may
@@ -1258,7 +1259,7 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
         // Give its suffix the assigned archive IDs without reading old rows.
         api_replay_conversation(call.self, request, *conversation, true);
         replaced_window = api_expand_compaction(call.self, request, true,
-                                                &conversation->removed_ids);
+                                                &conversation->removed_items);
       }
       if (conversation && !replaced_window)
         api_replay_conversation(call.self, request, *conversation);
@@ -1273,10 +1274,12 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
       if (!replaced_window) {
         const auto *removed =
             conversation && (posted_checkpoint || conversation->rebuild)
-                ? &conversation->removed_ids
+                ? &conversation->removed_items
                 : nullptr;
-        replaced_window =
-            api_expand_compaction(call.self, request, false, removed);
+        const size_t archived_end =
+            conversation && !posted_checkpoint ? conversation->archived_end : 0;
+        replaced_window = api_expand_compaction(call.self, request, false,
+                                                removed, archived_end);
       }
       if (conversation && replaced_window)
         conversation->replacement_checkpoint = true;

@@ -396,6 +396,9 @@ items. Earlier archive rows remain available through the conversation listing.
 The encrypted conversation state remembers deleted item IDs. Replay of an
 imported window skips those items and restores the remaining inputs and outputs.
 It drops older semantic summaries that may contain text from the deleted items.
+Standalone archive replay verifies the surviving bound items in their original
+order. Automatic replacements count only their effective window and suffix
+against the replay budget.
 
 The bounded inference checkpoint is distinct from the full durable item archive.
 Context decoding uses the same 64 MiB and 4096 item and part limits as retained

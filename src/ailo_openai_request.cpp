@@ -320,12 +320,16 @@ class decoder {
       // the smaller bound for arbitrary caller-supplied request JSON.
       const size_t limit =
           self.selected_items ? 16 * openai_item_limit + 32 : 32768;
+      const bool removal_ledger =
+          self.selected_items && p->segment_count == 1 &&
+          std::string_view(p->segments[0].data, p->segments[0].len) ==
+              "ailo_removed_items";
       // The response's diagnostics have a separate bound. Their types and
       // per-token alternatives are still checked by the message decoder.
       if (self.logprob_object(*p)) {
         if (++self.logprob_keys > 1048576)
           invalid("API request exceeds its logprob object member limit");
-      } else if (++self.key_count > limit) {
+      } else if (!removal_ledger && ++self.key_count > limit) {
         if (self.selected_items)
           throw failure(AILO_OUT_OF_RANGE,
                         "Retained response exceeds its object member limit");
@@ -946,15 +950,19 @@ class decoder {
         expect(k, kind::boolean);
         (field == "ailo_deleted" ? out.record_deleted : out.record_rebuild) =
             v == "1";
-      } else if (field == "ailo_removed_item_ids" &&
+      } else if (field == "ailo_removed_items" &&
                  !std::strcmp(selected_items, "__header__")) {
         if (p.size() == 1)
-          expect(k, kind::array);
+          expect(k, kind::object);
         else {
           expect(k, kind::string);
-          text_limit(v, 256, true);
-          if (p.size() != 2 || !out.record_removed_ids.insert(v).second)
-            invalid("Invalid removed conversation item IDs");
+          text_limit(p[1], 256, true);
+          if (p.size() != 2 ||
+              (!v.empty() &&
+               (v.size() != 64 ||
+                v.find_first_not_of("0123456789abcdef") != std::string::npos)))
+            invalid("Invalid removed conversation item fingerprint");
+          out.record_removed_items.emplace(p[1], v);
         }
       } else if (p.size() == 1 && field == "id") {
         expect(k, kind::string);

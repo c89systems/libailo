@@ -43,7 +43,9 @@ void api_prior_input(state &, openai_request &);
 // bound.
 bool api_expand_compaction(state &, openai_request &,
                            bool automatic_only = false,
-                           const removed_conversation_ids * = nullptr);
+                           const removed_conversation_items * = nullptr,
+                           size_t archived_end = 0);
+bool api_compaction_replaces_history(state &, const ailo_item &);
 void api_expand_reasoning(state &, openai_request &);
 void api_prepare_reasoning(state &, const openai_request &, bool store,
                            bool forever = false);
@@ -79,7 +81,8 @@ struct conversation_snapshot {
   std::string id;
   uint64_t created = 0, revision = 0;
   bool deleted = false, rebuild = false, replacement_checkpoint = false;
-  removed_conversation_ids removed_ids;
+  size_t archived_end = 0;
+  removed_conversation_items removed_items;
   std::map<std::string, std::string> metadata;
   std::string state_json;
   transcript incoming;
@@ -91,8 +94,8 @@ api_read_conversation_input(state &, const openai_request &);
 void api_replay_conversation(state &, openai_request &, conversation_snapshot &,
                              bool posted_only = false);
 void api_conversation_header(wire_json &, const conversation_snapshot &);
-void api_write_removed_conversation_ids(wire_json &,
-                                        const conversation_snapshot &);
+void api_write_removed_conversation_items(wire_json &,
+                                          const conversation_snapshot &);
 void api_conversation_items(wire_json &, const conversation_snapshot &,
                             const std::vector<ailo_item> &canonical);
 void api_project_items(const openai_request &, const char *, byte_sink, size_t,

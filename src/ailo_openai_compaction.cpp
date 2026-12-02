@@ -9,6 +9,7 @@
 #include "ailo_tools_internal.hpp"
 #include <algorithm>
 #include <openssl/crypto.h>
+#include <set>
 
 #define AILO_PUBLIC extern "C" __attribute__((visibility("default")))
 namespace ailo {
@@ -177,20 +178,34 @@ sealed_summary api_automatic_window(state &self,
   const auto window = canonical_window(self, items, instructions);
   return seal(self, window.views(), &output, id);
 }
+static void open_checkpoint(state &self, const ailo_item &item,
+                            api_plaintext &plain) {
+  self.ensure_loaded();
+  identify_cache(self, true);
+  api_open_item(self, api_item_purpose::compaction, item.id,
+                item.encrypted_content, plain);
+}
+
+bool api_compaction_replaces_history(state &self, const ailo_item &item) {
+  api_plaintext plain;
+  open_checkpoint(self, item, plain);
+  openai_request header(openai_protocol::responses, plain.bytes.data(),
+                        plain.bytes.size(), self.id, "__header__");
+  return header.record_automatic;
+}
+
 bool api_expand_compaction(state &self, openai_request &request,
                            bool automatic_only,
-                           const removed_conversation_ids *removed) {
+                           const removed_conversation_items *removed,
+                           size_t archived_end) {
   size_t position = request.items.size();
   for (size_t i = 0; i < request.items.size(); ++i)
     if (request.items[i].kind == AILO_ITEM_COMPACTION)
       position = i;
   if (position == request.items.size())
     return false;
-  self.ensure_loaded();
-  identify_cache(self, true);
   api_plaintext plain;
-  api_open_item(self, api_item_purpose::compaction, request.items[position].id,
-                request.items[position].encrypted_content, plain);
+  open_checkpoint(self, request.items[position], plain);
   openai_request decoded(openai_protocol::responses, plain.bytes.data(),
                          plain.bytes.size(), self.id, "input");
   if (automatic_only && !decoded.record_automatic)
@@ -200,22 +215,58 @@ bool api_expand_compaction(state &self, openai_request &request,
   // An automatic checkpoint of a small window may carry only original items.
   if (cut == count && !decoded.record_automatic)
     invalid();
+  size_t suffix = position + 1;
+  std::vector<bool> omitted(count);
   if (!decoded.record_automatic) {
     (void)token_position(request.items, false);
-    if (position != prefix + cut || count > request.items.size() - prefix)
-      invalid();
-    for (size_t i = 0; i < count; ++i) {
-      if (i == cut)
-        continue;
-      auto supplied = request.items[prefix + i];
-      // Storage can name a previously anonymous item. Authenticate all original
-      // fields, including every explicit ID, then restore the bound native
-      // view.
-      if (!decoded.items[i].id)
-        supplied.id = nullptr;
-      if (fingerprint(decoded.items[i]) != fingerprint(supplied))
-        invalid();
+    const bool archive =
+        archived_end > position && removed && !removed->empty();
+    const size_t end = archive ? archived_end : request.items.size();
+    std::map<std::string_view, size_t> anonymous_deletions;
+    if (archive) {
+      std::set<std::string_view> named;
+      for (const auto &item : decoded.items)
+        if (item.id)
+          named.insert(item.id);
+      for (const auto &item : *removed)
+        if (!item.second.empty() && !named.count(item.first))
+          ++anonymous_deletions[item.second];
     }
+    // Match surviving archive rows in order. Only a recorded deletion may
+    // account for an absent row, and freshly posted windows match in full.
+    size_t offset = prefix;
+    for (size_t i = 0; i < count; ++i) {
+      const auto &expected = decoded.items[i];
+      if (i == cut) {
+        if (offset++ != position)
+          invalid();
+        continue;
+      }
+      if (archive && expected.id && removed->count(expected.id)) {
+        omitted[i] = true;
+        continue;
+      }
+      if (offset < end && offset != position) {
+        auto supplied = request.items[offset];
+        if (!expected.id)
+          supplied.id = nullptr; // The archive assigns IDs to anonymous items.
+        if (fingerprint(expected) == fingerprint(supplied)) {
+          ++offset;
+          continue;
+        }
+      }
+      if (archive && !expected.id) {
+        const auto deletion =
+            anonymous_deletions.find(conversation_item_fingerprint(expected));
+        if (deletion != anonymous_deletions.end() && deletion->second) {
+          --deletion->second;
+          omitted[i] = true;
+          continue;
+        }
+      }
+      invalid();
+    }
+    suffix = offset;
   }
   const bool keep_summary = !removed || removed->empty();
   sealed_summary native;
@@ -245,9 +296,9 @@ bool api_expand_compaction(state &self, openai_request &request,
     }
   }
   transcript expanded;
-  removed_conversation_ids removed_calls;
-  const auto restore = [&](const ailo_item &item) {
-    if (removed && item.id && removed->count(item.id)) {
+  std::set<std::string_view> removed_calls;
+  const auto restore = [&](const ailo_item &item, bool deleted = false) {
+    if (deleted || (removed && item.id && removed->count(item.id))) {
       if (item.kind == AILO_ITEM_FUNCTION_CALL && item.call_id)
         removed_calls.insert(item.call_id);
       return;
@@ -267,7 +318,7 @@ bool api_expand_compaction(state &self, openai_request &request,
       item.id = native.id.c_str();
       item.encrypted_content = native.encrypted_content.c_str();
     }
-    restore(item);
+    restore(item, omitted[i]);
   }
   if (decoded.record_automatic) {
     openai_request output(openai_protocol::responses, plain.bytes.data(),
@@ -275,8 +326,6 @@ bool api_expand_compaction(state &self, openai_request &request,
     for (const auto &i : output.items)
       restore(i);
   }
-  const size_t suffix =
-      decoded.record_automatic ? position + 1 : prefix + count;
   for (size_t i = suffix; i < request.items.size(); ++i)
     add(expanded, request.items[i]);
   bind_request(request, std::move(expanded));

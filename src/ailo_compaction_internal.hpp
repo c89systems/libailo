@@ -49,6 +49,7 @@ struct compaction_state {
 };
 std::shared_ptr<compaction_state> retain_compactor(ailo_compactor *);
 compaction_digest fingerprint(const ailo_item &);
+std::string conversation_item_fingerprint(ailo_item);
 void verify_compaction_binding(const compaction_payload &, const ailo_item *,
                                size_t count, size_t position);
 struct summary_fact {

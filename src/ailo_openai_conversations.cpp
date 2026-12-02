@@ -1,4 +1,5 @@
 #include "ailo_cache_internal.hpp"
+#include "ailo_compaction_internal.hpp"
 #include "ailo_conversation_internal.hpp"
 #include "ailo_json_stream_internal.hpp"
 #include "ailo_media_internal.hpp"
@@ -124,7 +125,6 @@ void state_header(wire_json &out, const conversation_snapshot &snapshot) {
   out.boolean(snapshot.deleted);
   out.key("ailo_rebuild");
   out.boolean(snapshot.rebuild);
-  api_write_removed_conversation_ids(out, snapshot);
 }
 ailo_conversation_change change(openai_state &owner,
                                 const conversation_snapshot &s,
@@ -164,6 +164,7 @@ void write_state(state &self, record_transaction &tx, openai_state &owner,
   for (const auto &i : has_compaction ? portable.views() : items)
     api_canonical_item(out, i);
   out.end_array();
+  api_write_removed_conversation_items(out, s);
   out.key("output");
   out.array();
   out.end_array();
@@ -192,6 +193,7 @@ void write_saved_state(record_transaction &tx, openai_state &owner,
   for (const auto &i : input.items)
     api_canonical_item(saved, i);
   saved.end_array();
+  api_write_removed_conversation_items(saved, s);
   saved.key("output");
   saved.array();
   for (const auto &i : output.items)
@@ -215,12 +217,11 @@ load_conversation(openai_state &owner, const char *id,
                              collect(s->state_json, openai_replay_limit),
                              collect(header, 65536), header_only);
   openai_request state(openai_protocol::responses, s->state_json.data(),
-                       s->state_json.size(), "",
-                       header_only ? "input" : "__header__");
+                       s->state_json.size(), "", "__header__");
   s->revision = state.record_revision;
   s->deleted = state.record_deleted;
   s->rebuild = state.record_rebuild;
-  s->removed_ids = std::move(state.record_removed_ids);
+  s->removed_items = std::move(state.record_removed_items);
   if (!s->revision || s->revision == std::numeric_limits<uint64_t>::max())
     throw failure(AILO_OUT_OF_RANGE,
                   "Invalid or exhausted conversation revision");
@@ -235,14 +236,15 @@ load_conversation(openai_state &owner, const char *id,
   s->metadata = std::move(parsed.metadata);
   return s;
 }
-std::string read_replay_archive(openai_state &owner,
-                                const conversation_snapshot &snapshot,
-                                size_t available) {
+std::string read_replay_page(openai_state &owner,
+                             const conversation_snapshot &snapshot,
+                             size_t available, const char *after = nullptr,
+                             const char *item_id = nullptr) {
   std::string bytes = "{\"input\":";
   const ailo_conversation_query query{owner.policy.namespace_id.c_str(),
                                       snapshot.id.c_str(),
-                                      nullptr,
-                                      nullptr,
+                                      item_id,
+                                      after,
                                       std::max(size_t(1), available),
                                       0,
                                       1};
@@ -259,16 +261,42 @@ std::string read_replay_archive(openai_state &owner,
   bytes += '}';
   return bytes;
 }
+transcript read_replay_archive(state &, const conversation_snapshot &, size_t);
+
+std::string removed_fingerprint(state &self, const conversation_snapshot &s,
+                                const char *id) {
+  std::string bytes;
+  try {
+    bytes = read_replay_page(*self.openai, s, 1, nullptr, id);
+  } catch (const failure &problem) {
+    if (problem.status != AILO_NOT_FOUND)
+      throw;
+    return {}; // Non-replayable items have no canonical record.
+  }
+  openai_request item(openai_protocol::responses, bytes.data(), bytes.size(),
+                      self.id, "input");
+  if (item.items.empty())
+    return {};
+  if (item.items.size() != 1 || !item.items.front().id ||
+      std::strcmp(item.items.front().id, id))
+    throw failure(AILO_IO_FAILED, "Invalid archived conversation item");
+  const auto &view = item.items.front();
+  if (view.kind == AILO_ITEM_COMPACTION || view.encrypted_content)
+    return {};
+  return conversation_item_fingerprint(view);
+}
 } // namespace
-void api_write_removed_conversation_ids(wire_json &out,
-                                        const conversation_snapshot &s) {
-  if (s.removed_ids.empty())
+void api_write_removed_conversation_items(wire_json &out,
+                                          const conversation_snapshot &s) {
+  if (s.removed_items.empty())
     return;
-  out.key("ailo_removed_item_ids");
-  out.array();
-  for (const auto &id : s.removed_ids)
-    out.string(id);
-  out.end_array();
+  out.key("ailo_removed_items");
+  out.object();
+  for (const auto &item : s.removed_items) {
+    out.key(item.first);
+    out.string(item.second);
+  }
+  out.end_object();
 }
 
 void api_conversation_header(wire_json &out, const conversation_snapshot &s) {
@@ -346,14 +374,10 @@ void api_replay_conversation(state &self, openai_request &request,
         throw failure(AILO_OUT_OF_RANGE,
                       "Conversation context exceeds 4096 items");
       const size_t available = openai_item_limit - request.items.size();
-      const auto bytes = read_replay_archive(*self.openai, snapshot, available);
-      openai_request rebuilt(openai_protocol::responses, bytes.data(),
-                             bytes.size(), self.id, "input");
-      if (rebuilt.items.size() > available)
-        throw failure(AILO_OUT_OF_RANGE,
-                      "Conversation context exceeds 4096 items");
-      for (const auto &item : rebuilt.items)
+      const auto rebuilt = read_replay_archive(self, snapshot, available);
+      for (const auto &item : rebuilt.views())
         add(merged, item);
+      snapshot.archived_end = merged.items.size();
     } else {
       openai_request output(openai_protocol::responses,
                             snapshot.state_json.data(),
@@ -467,6 +491,63 @@ void query_history(openai_state &owner, const conversation_snapshot &snapshot,
   });
 }
 
+transcript read_replay_archive(state &self, const conversation_snapshot &s,
+                               size_t available) {
+  auto &owner = *self.openai;
+  std::string cursor, checkpoint;
+  size_t inspected = 0;
+  struct reached_checkpoint {};
+  // Only a checkpoint within the replayable suffix can replace older rows.
+  // Start at the tail and inspect IDs/types before materializing any context.
+  while (inspected < available && checkpoint.empty()) {
+    std::string last;
+    const size_t page = std::min(size_t(64), available - inspected);
+    try {
+      query_history(owner, s, cursor.empty() ? nullptr : cursor.c_str(), page,
+                    true, [&](const auto &item) {
+                      if (inspected++ < available &&
+                          item.type == "compaction") {
+                        checkpoint = item.id;
+                        throw reached_checkpoint{};
+                      }
+                      last = item.id;
+                    });
+    } catch (const reached_checkpoint &) {
+      break;
+    }
+    if (last.empty())
+      break;
+    if (last == cursor)
+      throw failure(AILO_IO_FAILED, "Conversation cursor did not advance");
+    cursor = std::move(last);
+  }
+  transcript rebuilt;
+  const char *after = nullptr;
+  if (!checkpoint.empty()) {
+    const auto bytes =
+        read_replay_page(owner, s, 1, nullptr, checkpoint.c_str());
+    openai_request token(openai_protocol::responses, bytes.data(), bytes.size(),
+                         self.id, "input");
+    if (token.items.size() != 1 ||
+        token.items.front().kind != AILO_ITEM_COMPACTION ||
+        !token.items.front().id || checkpoint != token.items.front().id)
+      throw failure(AILO_IO_FAILED, "Invalid archived compaction item");
+    if (api_compaction_replaces_history(self, token.items.front())) {
+      add(rebuilt, token.items.front());
+      after = checkpoint.c_str();
+      --available;
+    }
+  }
+  const auto bytes = read_replay_page(owner, s, available, after);
+  openai_request rows(openai_protocol::responses, bytes.data(), bytes.size(),
+                      self.id, "input");
+  if (rows.items.size() > available)
+    throw failure(AILO_OUT_OF_RANGE, "Conversation context exceeds 4096 items");
+  for (const auto &item : rows.items)
+    add(rebuilt, item);
+  return rebuilt;
+}
+
 void validate_tool_items(tool_history &history,
                          const std::vector<ailo_item> &items) {
   for (const auto &item : items) {
@@ -559,11 +640,13 @@ void validate_history(state &self, const conversation_snapshot &snapshot,
         if (archived_checkpoint) {
           // An opaque imported window can contain calls unseen by the row
           // projection. Reuse bounded inference replay for this archive.
-          const auto bytes =
-              read_replay_archive(owner, snapshot, openai_item_limit);
-          openai_request replay(openai_protocol::responses, bytes.data(),
-                                bytes.size(), self.id, "input");
-          api_expand_compaction(self, replay, false, &snapshot.removed_ids);
+          auto archive = read_replay_archive(self, snapshot, openai_item_limit);
+          const std::string empty = R"({"input":[]})";
+          openai_request replay(openai_protocol::responses, empty.data(),
+                                empty.size(), self.id, "input");
+          bind(replay, std::move(archive));
+          api_expand_compaction(self, replay, false, &snapshot.removed_items,
+                                replay.items.size());
           history = {};
           for (const auto &item : replay.items)
             if (item.id && ids.count(item.id))
@@ -631,7 +714,7 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     if (imported_checkpoint)
       api_require_replay_storage(self, true);
     replaced_window =
-        api_expand_compaction(self, request, false, &s->removed_ids);
+        api_expand_compaction(self, request, false, &s->removed_items);
     if (appending && imported_checkpoint && !replaced_window) {
       // This complete standalone window was authenticated at its supplied
       // offsets. Any archived canonical prefix would shift its bound positions.
@@ -649,10 +732,11 @@ void manage(state &self, ailo_conversation_action action, const char *id,
   if (action == AILO_CONVERSATION_DELETE) {
     s->deleted = true;
     s->metadata.clear();
-    s->removed_ids.clear();
+    s->removed_items.clear();
   }
   if (action == AILO_CONVERSATION_DELETE_ITEM && !s->deleted)
-    s->removed_ids.insert(item_id);
+    s->removed_items.insert_or_assign(item_id,
+                                      removed_fingerprint(self, *s, item_id));
   std::unique_ptr<openai_request> saved_input;
   std::unique_ptr<openai_request> saved_output;
   if (action == AILO_CONVERSATION_UPDATE ||

@@ -404,6 +404,11 @@ compaction_digest fingerprint(const ailo_item &item) {
   crypto(EVP_DigestFinal_ex(ctx.get(), out.data(), &n) == 1 && n == out.size());
   return out;
 }
+std::string conversation_item_fingerprint(ailo_item item) {
+  item.id = nullptr;
+  const auto digest = fingerprint(item);
+  return hex(digest.data(), digest.size());
+}
 void verify_compaction_binding(const compaction_payload &payload,
                                const ailo_item *items, size_t count,
                                size_t position) {

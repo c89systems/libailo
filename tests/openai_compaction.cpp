@@ -1,6 +1,7 @@
 #include "ailo_cache_internal.hpp"
 #include "ailo_compaction_internal.hpp"
 #include "ailo_openai_internal.hpp"
+#include "ailo_store_internal.hpp"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -306,7 +307,7 @@ void media_provenance_after_rebase(ailo_client *client) {
                                            self.conversation_identity);
   verify_compaction_binding(*opened, rebased.items.data(), rebased.items.size(),
                             1);
-  const removed_conversation_ids removed{"photo"};
+  const removed_conversation_items removed{{"photo", {}}};
   openai_request filtered(openai_protocol::responses, replay.data(),
                           replay.size(), self.id);
   CHECK(!api_expand_compaction(self, filtered, false, &removed));
@@ -742,6 +743,26 @@ void import_checkpoint_conversation(const std::string &path,
           "{\"conversation\":\"" + empty_id +
               R"(","input":"Continue.","store":false,"max_output_tokens":2})") ==
       AILO_OK);
+  const auto standalone_path = "/v1/conversations/" + empty_id;
+  const auto standalone_items_path = standalone_path + "/items";
+  CHECK(handle("GET", standalone_items_path + "?order=asc", {}) == AILO_OK);
+  const auto stored = storage::parse(seen.bytes, 128 * 1024);
+  const auto delete_id = stored.at("data").elements.at(1).at("id").str();
+  CHECK(handle("DELETE", standalone_items_path + "/" + delete_id, {}) ==
+        AILO_OK);
+  CHECK(handle("GET", standalone_path, {}) == AILO_OK &&
+        seen.bytes.find(empty_id) != std::string::npos);
+  CHECK(
+      handle(
+          "POST", "/v1/responses",
+          "{\"conversation\":\"" + empty_id +
+              R"(","input":"After deletion.","store":false,"max_output_tokens":2})") ==
+      AILO_OK);
+  auto short_window = standalone.items;
+  short_window.erase(short_window.begin() + 1);
+  CHECK(handle("POST", "/v1/responses", request(short_window, nullptr)) ==
+            AILO_INVALID_ARGUMENT &&
+        !info.started);
   CHECK(handle("POST", path_items, "{\"items\":[" + encoded + "]}") == AILO_OK);
   CHECK(handle("GET", path_items + "/old_result", {}) == AILO_OK &&
         seen.bytes.find("old result") != std::string::npos);
@@ -820,6 +841,13 @@ void import_checkpoint_conversation(const std::string &path,
         seen.bytes.find("old_anchor") == std::string::npos);
   CHECK(handle("GET", large_items + "/old_anchor", {}) == AILO_OK &&
         seen.bytes.find("Archived note") != std::string::npos);
+  CHECK(handle("DELETE", large_items + "/old_anchor", {}) == AILO_OK);
+  CHECK(
+      handle(
+          "POST", "/v1/responses",
+          respond +
+              R"("input":"Continue after deletion.","store":false,"max_output_tokens":2})") ==
+      AILO_OK);
   CHECK(handle("DELETE", large_items + "/replacement_result", {}) == AILO_OK);
   CHECK(
       handle(
