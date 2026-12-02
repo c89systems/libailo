@@ -342,16 +342,19 @@ void api_input_wire(wire_json &out, const openai_request &request,
 }
 void api_response_input_page(state &self, openai_request &request,
                              record_transaction &tx,
-                             const conversation_snapshot *conversation) {
+                             const conversation_snapshot *conversation,
+                             bool posted_only) {
   openai_request original(openai_protocol::responses, request.raw_json,
                           request.raw_size, self.id, nullptr, true);
   size_t count = 0;
-  for (size_t i = original.instruction_items; i < original.items.size(); ++i)
-    count += api_input_replayable(original, i);
+  if (!posted_only)
+    for (size_t i = original.instruction_items; i < original.items.size(); ++i)
+      count += api_input_replayable(original, i);
   if (count > request.items.size() - request.instruction_items)
     throw failure(AILO_INTERNAL_ERROR,
                   "Response input index has inconsistent history");
-  const size_t first = request.items.size() - count;
+  const size_t first =
+      posted_only ? request.instruction_items : request.items.size() - count;
   std::set<std::string> ids;
   wire_json out(tx.section(AILO_RECORD_RESPONSE_INPUT_ITEMS),
                 self.openai->record_limit);
@@ -384,7 +387,7 @@ void api_response_input_page(state &self, openai_request &request,
   size_t native = first;
   for (size_t i = original.instruction_items; i < original.items.size(); ++i) {
     const size_t raw = i - original.instruction_items;
-    if (api_input_replayable(original, i))
+    if (!posted_only && api_input_replayable(original, i))
       emit(request.items[native++], raw);
     else
       emit(conversation ? conversation->incoming.items.at(raw)->view()

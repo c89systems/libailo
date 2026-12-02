@@ -1017,9 +1017,10 @@ public:
     info.run.usage.compaction_passes = compact.summary_passes;
     completed();
   }
-  void input_page() {
+  void input_page(bool posted_only) {
     if (store)
-      api_response_input_page(self, request, *record, conversation);
+      api_response_input_page(self, request, *record, conversation,
+                              posted_only);
   }
   void preflight_retained_media(bool checkpoint_fixed) {
     if (!record)
@@ -1242,20 +1243,33 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
     try {
       // The writer reserves the revision and quota before model identity or
       // compaction replay can load the receiver's weights.
-      if (conversation)
+      const auto has_checkpoint = [](const std::vector<ailo_item> &items) {
+        return std::any_of(items.begin(), items.end(), [](const ailo_item &i) {
+          return i.kind == AILO_ITEM_COMPACTION;
+        });
+      };
+      bool replaced_window = false;
+      const bool posted_checkpoint =
+          conversation && has_checkpoint(request.items);
+      if (posted_checkpoint) {
+        api_require_replay_storage(call.self, true);
+        // An authenticated automatic checkpoint supplies its entire context.
+        // Give its suffix the assigned archive IDs without reading old rows.
+        api_replay_conversation(call.self, request, *conversation, true);
+        replaced_window = api_expand_compaction(call.self, request, true);
+      }
+      if (conversation && !replaced_window)
         api_replay_conversation(call.self, request, *conversation);
       prior_input(call.self, request);
-      output.input_page();
-      bool compacted = false;
-      for (const auto &i : request.items)
-        compacted |= i.kind == AILO_ITEM_COMPACTION;
-      if ((compacted || request.automatic_compaction ||
-           request.compaction_trigger) &&
-          (plan.store_response || conversation))
+      output.input_page(replaced_window);
+      if (!posted_checkpoint && (plan.store_response || conversation) &&
+          (has_checkpoint(request.items) || request.automatic_compaction ||
+           request.compaction_trigger))
         api_require_replay_storage(call.self, conversation != nullptr);
       if (request.automatic_compaction || request.compaction_trigger)
         call.self.ensure_replay_compactor();
-      const bool replaced_window = api_expand_compaction(call.self, request);
+      if (!replaced_window)
+        replaced_window = api_expand_compaction(call.self, request);
       if (conversation && replaced_window)
         conversation->replacement_checkpoint = true;
       api_expand_reasoning(call.self, request);

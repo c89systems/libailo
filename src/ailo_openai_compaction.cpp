@@ -177,7 +177,8 @@ sealed_summary api_automatic_window(state &self,
   const auto window = canonical_window(self, items, instructions);
   return seal(self, window.views(), &output, id);
 }
-bool api_expand_compaction(state &self, openai_request &request) {
+bool api_expand_compaction(state &self, openai_request &request,
+                           bool automatic_only) {
   size_t position = request.items.size();
   for (size_t i = 0; i < request.items.size(); ++i)
     if (request.items[i].kind == AILO_ITEM_COMPACTION)
@@ -191,6 +192,8 @@ bool api_expand_compaction(state &self, openai_request &request) {
                 request.items[position].encrypted_content, plain);
   openai_request decoded(openai_protocol::responses, plain.bytes.data(),
                          plain.bytes.size(), self.id, "input");
+  if (automatic_only && !decoded.record_automatic)
+    return false;
   const size_t cut = token_position(decoded.items, false),
                count = decoded.items.size(), prefix = request.instruction_items;
   // A triggered compact of an already-small window still returns an opaque,

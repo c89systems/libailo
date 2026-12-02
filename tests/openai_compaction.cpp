@@ -661,6 +661,13 @@ void import_checkpoint_conversation(const std::string &path,
         !info.started);
   CHECK(import("call_pending") == AILO_OK && info.stored && info.started);
   const std::string id = info.id;
+  const char duplicate[] =
+      R"({"items":[{"id":"embedded_user","role":"assistant","content":"Duplicate ID."}]})";
+  seen = {};
+  CHECK(ailo_client_conversation_items_create(
+            receiver.get(), id.c_str(), duplicate, sizeof(duplicate) - 1,
+            output::send, &seen, &info, &error) == AILO_INVALID_ARGUMENT &&
+        !info.stored && !info.started);
   for (const char *json :
        {R"({"items":[{"role":"assistant","content":"The tool returned."}]})",
         R"({"items":[{"role":"user","content":"What happened next?"}]})"}) {
@@ -749,17 +756,39 @@ void import_checkpoint_conversation(const std::string &path,
   rows += "]}";
   for (size_t i = 0; i < 4100; i += 20)
     CHECK(handle("POST", large_items, rows) == AILO_OK);
-  CHECK(handle("POST", large_items, "{\"items\":[" + encoded + "]}") ==
-        AILO_OK);
-  CHECK(handle("GET", large_items + "/old_anchor", {}) == AILO_OK &&
-        seen.bytes.find("Archived note") != std::string::npos);
   const auto respond = "{\"conversation\":\"" + large_id + "\",";
   CHECK(
       handle(
           "POST", "/v1/responses",
-          respond +
-              R"("input":[{"type":"function_call_output","call_id":"call_pending","output":"ok"}],"store":false,"max_output_tokens":2})") ==
+          respond + "\"input\":[" + encoded +
+              R"(,{"id":"replacement_result","type":"function_call_output","call_id":"call_pending","output":"ok"}],"store":true,"max_output_tokens":2})") ==
       AILO_OK);
+  const std::string response_id = info.id;
+  CHECK(handle("GET", "/v1/responses/" + response_id + "/input_items", {}) ==
+            AILO_OK &&
+        seen.bytes.find(checkpoint.id) != std::string::npos &&
+        seen.bytes.find("replacement_result") != std::string::npos &&
+        seen.bytes.find("old_anchor") == std::string::npos);
+  CHECK(handle("GET", large_items + "/old_anchor", {}) == AILO_OK &&
+        seen.bytes.find("Archived note") != std::string::npos);
+  CHECK(handle("DELETE", large_items + "/replacement_result", {}) == AILO_OK);
+  CHECK(
+      handle(
+          "POST", "/v1/responses",
+          R"({"input":[{"role":"user","content":"New context."},{"type":"compaction_trigger"}],"store":false})") ==
+      AILO_OK);
+  openai_request replacement(openai_protocol::responses, seen.bytes.data(),
+                             seen.bytes.size(), "local-model", "output");
+  CHECK(replacement.items.size() == 1 &&
+        replacement.items[0].kind == AILO_ITEM_COMPACTION);
+  std::string appended = "{\"items\":[";
+  wire_json json([&](const void *bytes, size_t size) {
+    appended.append(static_cast<const char *>(bytes), size);
+  });
+  api_canonical_item(json, replacement.items[0]);
+  json.finish();
+  appended += "]}";
+  CHECK(handle("POST", large_items, appended) == AILO_OK);
   CHECK(handle("POST", large_items,
                R"({"items":[{"role":"user","content":"Next turn"}]})") ==
         AILO_OK);
@@ -784,7 +813,7 @@ void triggered_cases(const std::string &path, ailo_openai_config profile,
   output seen;
   ailo_api_info info{};
   auto pending = std::string(
-      R"({"model":"local-model","input":[{"role":"user","content":"Use the tool."},{"type":"function_call","call_id":"call_pending","name":"lookup","arguments":"{}"}]})");
+      R"({"model":"local-model","input":[{"id":"embedded_user","role":"user","content":"Use the tool."},{"type":"function_call","call_id":"call_pending","name":"lookup","arguments":"{}"}]})");
   auto pending_client = create(path, profile, owner, tool_template);
   CHECK(pending_client->response_compact(pending_client.get(), pending.data(),
                                          pending.size(), output::send, &seen,

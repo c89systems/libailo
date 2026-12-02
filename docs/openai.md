@@ -390,7 +390,9 @@ from reconstruction so deleted history cannot reappear through an old checkpoint
 An imported opaque window still obeys its authentication and binding constraints.
 Append a complete standalone window only when the conversation has no archived
 replayable input. An imported automatic window becomes the active checkpoint
-while earlier rows remain readable in the archive.
+while earlier rows remain readable in the archive. A Responses request that
+posts an automatic replacement lists its new input in the response's input
+items. Earlier archive rows remain available through the conversation listing.
 
 The bounded inference checkpoint is distinct from the full durable item archive.
 Context decoding uses the same 64 MiB and 4096 item and part limits as retained

@@ -39,7 +39,10 @@ void api_canonical_item(wire_json &, const ailo_item &,
                         const char *status = nullptr);
 void api_prior_input(state &, openai_request &);
 // True when the authenticated window supersedes earlier conversation items.
-bool api_expand_compaction(state &, openai_request &);
+// With automatic_only, leave standalone windows untouched until history is
+// bound.
+bool api_expand_compaction(state &, openai_request &,
+                           bool automatic_only = false);
 void api_expand_reasoning(state &, openai_request &);
 void api_prepare_reasoning(state &, const openai_request &, bool store,
                            bool forever = false);
@@ -83,8 +86,8 @@ struct conversation_snapshot {
 };
 std::unique_ptr<conversation_snapshot>
 api_read_conversation_input(state &, const openai_request &);
-void api_replay_conversation(state &, openai_request &,
-                             conversation_snapshot &);
+void api_replay_conversation(state &, openai_request &, conversation_snapshot &,
+                             bool posted_only = false);
 void api_conversation_header(wire_json &, const conversation_snapshot &);
 void api_conversation_items(wire_json &, const conversation_snapshot &,
                             const std::vector<ailo_item> &canonical);
@@ -97,7 +100,7 @@ inline bool api_input_replayable(const openai_request &request, size_t index) {
          request.wire_status[raw] != "incomplete";
 }
 void api_response_input_page(state &, openai_request &, record_transaction &,
-                             const conversation_snapshot *);
+                             const conversation_snapshot *, bool posted_only);
 void api_input_wire(wire_json &, const openai_request &, const ailo_item &,
                     const std::string &, bool has_status);
 } // namespace client

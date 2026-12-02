@@ -313,40 +313,43 @@ api_read_conversation_input(state &self, const openai_request &request) {
 }
 
 void api_replay_conversation(state &self, openai_request &request,
-                             conversation_snapshot &snapshot) {
-  openai_request prior(openai_protocol::responses, snapshot.state_json.data(),
-                       snapshot.state_json.size(), self.id, "input");
-  openai_request output(openai_protocol::responses, snapshot.state_json.data(),
-                        snapshot.state_json.size(), self.id, "output");
-  if (prior.record_automatic || compacted(prior.items)) {
-    self.ensure_loaded();
-    identify_cache(self, true);
-    snapshot.rebuild |= prior.record_identity != self.conversation_identity;
-  }
-  snapshot.replacement_checkpoint = !snapshot.rebuild && prior.record_automatic;
+                             conversation_snapshot &snapshot,
+                             bool posted_only) {
   transcript merged;
   for (size_t i = 0; i < request.instruction_items; ++i)
     add(merged, request.items[i]);
-  if (snapshot.rebuild) {
-    const size_t reserved =
-        merged.items.size() + request.items.size() - request.instruction_items;
-    if (reserved > openai_item_limit)
-      throw failure(AILO_OUT_OF_RANGE,
-                    "Conversation context exceeds 4096 items");
-    const size_t available = openai_item_limit - reserved;
-    const auto bytes = read_replay_archive(*self.openai, snapshot, available);
-    openai_request rebuilt(openai_protocol::responses, bytes.data(),
-                           bytes.size(), self.id, "input");
-    if (rebuilt.items.size() > available)
-      throw failure(AILO_OUT_OF_RANGE,
-                    "Conversation context exceeds 4096 items");
-    for (const auto &item : rebuilt.items)
-      add(merged, item);
-  } else {
-    for (const auto &i : prior.items)
-      add(merged, i);
-    for (const auto &i : output.items)
-      add(merged, i);
+  if (!posted_only) {
+    openai_request prior(openai_protocol::responses, snapshot.state_json.data(),
+                         snapshot.state_json.size(), self.id, "input");
+    if (prior.record_automatic || compacted(prior.items)) {
+      self.ensure_loaded();
+      identify_cache(self, true);
+      snapshot.rebuild |= prior.record_identity != self.conversation_identity;
+    }
+    snapshot.replacement_checkpoint =
+        !snapshot.rebuild && prior.record_automatic;
+    if (snapshot.rebuild) {
+      if (request.items.size() > openai_item_limit)
+        throw failure(AILO_OUT_OF_RANGE,
+                      "Conversation context exceeds 4096 items");
+      const size_t available = openai_item_limit - request.items.size();
+      const auto bytes = read_replay_archive(*self.openai, snapshot, available);
+      openai_request rebuilt(openai_protocol::responses, bytes.data(),
+                             bytes.size(), self.id, "input");
+      if (rebuilt.items.size() > available)
+        throw failure(AILO_OUT_OF_RANGE,
+                      "Conversation context exceeds 4096 items");
+      for (const auto &item : rebuilt.items)
+        add(merged, item);
+    } else {
+      openai_request output(openai_protocol::responses,
+                            snapshot.state_json.data(),
+                            snapshot.state_json.size(), self.id, "output");
+      for (const auto &i : prior.items)
+        add(merged, i);
+      for (const auto &i : output.items)
+        add(merged, i);
+    }
   }
   for (size_t i = 0; i < snapshot.incoming.items.size(); ++i)
     if (snapshot.wire_items[i].replayable)
@@ -466,16 +469,30 @@ void validate_tool_items(tool_history &history,
   }
 }
 
-void validate_tool_history(state &self, const conversation_snapshot &snapshot,
-                           const std::vector<ailo_item> &items,
-                           bool appending) {
+void validate_history(state &self, const conversation_snapshot &snapshot,
+                      const std::vector<ailo_item> &items, bool appending,
+                      bool explicit_ids) {
   auto &owner = *self.openai;
   tool_history history;
+  std::set<std::string_view> ids;
+  const auto duplicate_id = [] {
+    throw failure(AILO_INVALID_ARGUMENT,
+                  "Conversation item IDs must be unique");
+  };
+  for (const auto &item : items)
+    if (item.id && *item.id && !ids.insert(item.id).second)
+      duplicate_id();
   const std::function<void(const history_item &)> validate =
       [&](const auto &item) { item.validate(history); };
   if (appending && !items.empty()) {
     if (!snapshot.rebuild) {
-      history_projection projection{true, validate, {}};
+      const std::function<void(const history_item &)> validate_state =
+          [&](const auto &item) {
+            if (ids.count(item.id))
+              duplicate_id();
+            validate(item);
+          };
+      history_projection projection{true, validate_state, {}};
       projection.read(snapshot.state_json.size(), [&](byte_sink sink) {
         sink(snapshot.state_json.data(), snapshot.state_json.size());
       });
@@ -485,7 +502,7 @@ void validate_tool_history(state &self, const conversation_snapshot &snapshot,
             return item.kind == AILO_ITEM_FUNCTION_CALL;
           });
       bool scan = true;
-      if (!adds_call) {
+      if (!adds_call && !explicit_ids) {
         // A non-assistant message cannot follow an unresolved call. Most
         // ordinary appends can check the latest row and skip older history.
         bool first = true;
@@ -535,6 +552,9 @@ void validate_tool_history(state &self, const conversation_snapshot &snapshot,
                                 bytes.size(), self.id, "input");
           api_expand_compaction(self, replay);
           history = {};
+          for (const auto &item : replay.items)
+            if (item.id && ids.count(item.id))
+              duplicate_id();
           validate_tool_items(history, replay.items);
         } else if (invalid_history)
           std::rethrow_exception(invalid_history);
@@ -582,6 +602,9 @@ void manage(state &self, ailo_conversation_action action, const char *id,
   if (action == AILO_CONVERSATION_UPDATE || action == AILO_CONVERSATION_CREATE)
     s->metadata = request.metadata;
   if (additions) {
+    const bool explicit_ids =
+        std::any_of(request.items.begin(), request.items.end(),
+                    [](const auto &item) { return item.id && *item.id; });
     incoming(request, *s);
     transcript assigned;
     for (size_t i = 0; i < s->incoming.items.size(); ++i) {
@@ -606,8 +629,8 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     api_expand_reasoning(self, request);
     // Validate the restored calls. An automatic window supersedes the saved
     // prefix.
-    validate_tool_history(self, *s, request.items,
-                          appending && !replaced_window);
+    validate_history(self, *s, request.items, appending && !replaced_window,
+                     explicit_ids);
   }
   if (action == AILO_CONVERSATION_DELETE) {
     s->deleted = true;
