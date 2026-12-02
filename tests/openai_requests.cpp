@@ -388,13 +388,21 @@ int main(int argc, char **argv) {
     reject(responses, std::string(8 * 1024 * 1024 + 1, ' '),
            AILO_INVALID_ARGUMENT);
     const std::string media_json =
-        R"({"input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.invalid/image"}]}]})";
+        R"({"input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.invalid/image","file_id":null},{"type":"input_image","image_url":null,"file_id":"fixture-red"}]}]})";
     openai_request media_request(responses, media_json.data(),
                                  media_json.size(), "local-model");
     CHECK(media_request.items[0].content[0].kind == AILO_CONTENT_IMAGE &&
           media_request.items[0].content[0].media->reference ==
               AILO_MEDIA_URL &&
           media_request.items[0].content[0].size == 0);
+    CHECK(media_request.items[0].content[1].kind == AILO_CONTENT_IMAGE &&
+          media_request.items[0].content[1].media->reference ==
+              AILO_MEDIA_FILE_ID);
+    for (
+        const char *bad :
+        {R"({"input":[{"role":"user","content":[{"type":"input_image","image_url":null,"file_id":null}]}]})",
+         R"({"input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.invalid/image","file_id":"fixture-red"}]}]})"})
+      reject(responses, bad, AILO_INVALID_ARGUMENT);
     reject(
         chat,
         prefix +

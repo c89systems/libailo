@@ -294,7 +294,8 @@ int main(int argc, char **argv) {
     const std::string b64 = media_base64(bytes.data(), bytes.size());
     std::string wire =
         vision ? "{\"input\":[{\"role\":\"user\",\"content\":[{\"type\":"
-                 "\"input_image\",\"file_id\":\"fixture-red\"},{\"type\":"
+                 "\"input_image\",\"file_id\":\"fixture-red\","
+                 "\"image_url\":null},{\"type\":"
                  "\"input_text\",\"text\":\"What is the main "
                  "color?\"}]}],\"stream\":true,\"max_output_tokens\":16,"
                  "\"temperature\":0}"

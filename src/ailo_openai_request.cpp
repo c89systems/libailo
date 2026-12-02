@@ -603,7 +603,7 @@ class decoder {
         auto &part = m.parts.at(j);
         if (chat)
           expect(k, kind::object);
-        else {
+        else if (k != kind::null) {
           expect(k, kind::string);
           part.url = v;
           part.has_url = true;
