@@ -287,6 +287,27 @@ void run() {
       CHECK(e.status == AILO_MODEL_FAILED);
     }
   }
+  for (const std::string input :
+       {"{},\"ignored\":true", "{},{}", "{}],\"ignored\":[true", "42,null",
+        " \r\n"}) {
+    for (const size_t chunk_size : {size_t(1), input.size()}) {
+      try {
+        json_stream stream({}, nullptr, input.size());
+        for (size_t i = 0; i < input.size(); i += chunk_size)
+          stream.push(input.data() + i, std::min(chunk_size, input.size() - i));
+        stream.finish();
+        CHECK(false);
+      } catch (const failure &e) {
+        CHECK(e.status == AILO_MODEL_FAILED);
+      }
+    }
+  }
+  for (const std::string input :
+       {" {} \n", "[]", "42", "\"text\"", "true", "null"}) {
+    json_stream stream({}, nullptr, input.size());
+    stream.push(input.data(), input.size());
+    stream.finish();
+  }
   seen = {};
   seen.cancel = true;
   try {

@@ -34,7 +34,6 @@ json_stream::json_stream(const lonejson_path_value_visitor &input,
   PROXY(object_key_chunk);
   PROXY(object_key_end);
   PROXY(array_begin);
-  PROXY(array_end);
   PROXY(string_begin);
   PROXY(string_chunk);
   PROXY(string_end);
@@ -44,11 +43,22 @@ json_stream::json_stream(const lonejson_path_value_visitor &input,
   PROXY(boolean_value);
   PROXY(null_value);
 #undef PROXY
+  proxy.array_end = [](void *data, const lonejson_value_path *path,
+                       lonejson_error *error) {
+    auto &self = *static_cast<json_stream *>(data);
+    if (!path->segment_count && !self.finished)
+      return LONEJSON_STATUS_OVERFLOW;
+    return forward<&lonejson_path_value_visitor::array_end>(data, path, error);
+  };
   auto config = lonejson_default_config();
   config.clear_destination_by_default = 0;
   config.max_alloc_bytes = 4 * 1024 * 1024;
-  config.max_depth = config.json_value_max_depth = 64;
-  config.json_value_max_total_bytes = max_bytes;
+  // The mapped visitor sees an array containing just the caller's root.
+  // Trailing fields cannot enter the mapped object, and the proxy rejects a
+  // second element or an array close supplied by the caller.
+  config.max_depth = config.json_value_max_depth = 65;
+  config.json_value_max_total_bytes =
+      max_bytes > SIZE_MAX - 2 ? SIZE_MAX : max_bytes + 2;
   config.json_value_max_string_bytes = max_bytes;
   config.json_value_max_key_bytes = 1024;
   config.json_value_max_number_bytes = 1024;
@@ -63,7 +73,7 @@ json_stream::json_stream(const lonejson_path_value_visitor &input,
     if (!stream)
       throw std::bad_alloc();
     checked(lonejson_array_stream_set_record_reuse(stream, 1, nullptr));
-    feed("[{\"value\":", 10);
+    feed("[{\"value\":[", 11);
   } catch (...) {
     if (stream)
       lonejson_array_stream_close(stream);
@@ -98,15 +108,15 @@ void json_stream::push(const char *data, size_t size) {
 void json_stream::finish() {
   if (finished)
     throw failure(AILO_MODEL_FAILED, "Generated JSON is already closed");
-  feed("}]", 2);
+  finished = true;
+  feed("]}]", 3);
   const auto status = lonejson_array_stream_finish(stream, &map(), &item,
                                                    complete, this, nullptr);
   if (callback_error)
     std::rethrow_exception(callback_error);
   checked(status);
-  if (completed != 1)
+  if (completed != 1 || !seen)
     throw failure(AILO_MODEL_FAILED, "Generated JSON value is missing");
-  finished = true;
 }
 } // namespace client
 } // namespace ailo

@@ -18,7 +18,7 @@ class json_stream {
   lonejson_array_stream *stream = nullptr;
   size_t bytes = 0, limit;
   unsigned completed = 0;
-  bool finished = false;
+  bool seen = false, finished = false;
   lonejson_path_value_visitor visitor{}, proxy{};
   void *user;
   std::exception_ptr callback_error;
@@ -26,9 +26,17 @@ class json_stream {
   static lonejson_status forward(void *data, const lonejson_value_path *path,
                                  Args... args) noexcept {
     auto &self = *static_cast<json_stream *>(data);
+    if (!path->segment_count)
+      return LONEJSON_STATUS_OK; // The synthetic array itself is internal.
+    const auto &index = path->segments[0];
+    if (index.len != 1 || index.data[0] != '0')
+      return LONEJSON_STATUS_OVERFLOW;
+    self.seen = true;
+    const lonejson_value_path root{path->segments + 1, path->segment_count - 1};
     try {
       const auto callback = self.visitor.*Member;
-      return callback ? callback(self.user, path, args...) : LONEJSON_STATUS_OK;
+      return callback ? callback(self.user, &root, args...)
+                      : LONEJSON_STATUS_OK;
     } catch (...) {
       self.callback_error = std::current_exception();
       return LONEJSON_STATUS_IO_ERROR;

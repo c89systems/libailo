@@ -168,6 +168,9 @@ static void validation(ailo_tts_http_handler *handler) {
   invalid_request(handler, "POST", path, body, json, 400, AILO_UNSUPPORTED);
   CHECK(snprintf(body, sizeof(body), "{%s}", request_text) > 0);
   invalid_request(handler, "POST", path, body, json, 404, AILO_NOT_FOUND);
+  CHECK(snprintf(body, sizeof(body), "{%s},\"ignored\":true", request_text) >
+        0);
+  invalid_request(handler, "POST", path, body, json, 400, AILO_INVALID_JSON);
 }
 
 static const struct {
