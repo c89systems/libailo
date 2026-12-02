@@ -1,5 +1,5 @@
 # Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT.
-"""Send one valid formatted fragment followed by an oversized WSS message."""
+"""Exercise formatted transcript size and terminal turn boundaries."""
 
 import base64
 import hashlib
@@ -18,7 +18,17 @@ def frame(event):
     return b"\x81\x7e" + struct.pack("!H", len(payload)) + payload
 
 
-def serve(work):
+def close_stream(peer):
+    with peer.makefile("rb") as request:
+        opcode, size = request.read(2)
+        assert opcode == 0x81 and size & 0x80 and size & 0x7f < 126
+        mask = request.read(4)
+        payload = request.read(size & 0x7f)
+    control = bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload))
+    assert json.loads(control) == {"type": "CloseStream"}
+
+
+def serve(work, mode):
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(work / "cert.pem", work / "key.pem")
     with socket.socket() as listener:
@@ -48,14 +58,24 @@ def serve(work):
                 b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n"
                 + frame(dict(type="Metadata", encoding="opus",
                              sample_rate=16000, channels=1))
-                + frame(dict(type="Transcript", turn_id=1,
-                             text="A" + "a" * 4095 + "."))
-                + frame(dict(type="Transcript", turn_id=1, text="a" * 32768))
             )
+            if mode == "formatted":
+                peer.sendall(frame(dict(type="Transcript", turn_id=1,
+                                        text="A" + "a" * 4095 + "."))
+                             + frame(dict(type="Transcript", turn_id=1,
+                                          text="a" * 32768)))
+            else:
+                close_stream(peer)
+                if mode != "silent":
+                    peer.sendall(frame(dict(type="Transcript", turn_id=1,
+                                            text="Finished.")))
+                    if mode == "complete":
+                        peer.sendall(frame(dict(type="TurnEnd", turn_id=1)))
+                peer.sendall(b"\x88\x02\x03\xe8")
             try:
                 peer.recv(1)
             except ConnectionResetError:
                 pass
 
 
-serve(Path(sys.argv[1]))
+serve(Path(sys.argv[1]), sys.argv[2])

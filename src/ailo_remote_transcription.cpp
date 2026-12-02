@@ -91,7 +91,7 @@ struct receiver {
   std::chrono::milliseconds timeout;
   clock_type::time_point keep_alive;
   std::atomic<bool> busy{false};
-  bool ended = false, metadata = false, peer_closed = false;
+  bool ended = false, metadata = false, peer_closed = false, turn_open = false;
   size_t used = 0;
   uint64_t turn = 1;
   std::array<float, AILO_TRANSCRIPTION_FRAME_SAMPLES> pcm;
@@ -221,6 +221,7 @@ struct receiver {
       } else {
         malformed();
       }
+      turn_open = event.kind != AILO_TRANSCRIPTION_TURN_END;
       const int accepted = sink(user, &event);
       if (accepted <= 0)
         throw failure(accepted ? AILO_SINK_FAILED : AILO_CANCELLED,
@@ -405,6 +406,9 @@ struct receiver {
       throw failure(AILO_IO_FAILED,
                     "Remote transcription closed with an error");
     send(peer_close, CURLWS_CLOSE);
+    if (turn_open)
+      throw failure(AILO_IO_FAILED,
+                    "Remote transcription closed before ending the last turn");
     disconnect();
   }
 };

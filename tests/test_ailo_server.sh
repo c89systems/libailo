@@ -49,17 +49,25 @@ dynamic=$("$readelf" --dynamic "$binary")
 source "$(dirname "$0")/tls_fixture.sh"
 ailo_test_tls "$work"
 if [[ -n "$remote_sdk" ]]; then
-  python3 "$(dirname "$0")/remote_transcript_fixture.py" "$work" >"$work/server.log" 2>&1 &
-  server=$!
-  for ((attempt=0; attempt<100; ++attempt)); do
-    [[ ! -s "$work/transcript-port" ]] || break
-    kill -0 "$server" || break
-    sleep 0.02
+  for fragment_mode in formatted silent complete truncated; do
+    : >"$work/transcript-port"
+    python3 "$(dirname "$0")/remote_transcript_fixture.py" "$work" "$fragment_mode" >"$work/server.log" 2>&1 &
+    server=$!
+    for ((attempt=0; attempt<100; ++attempt)); do
+      [[ ! -s "$work/transcript-port" ]] || break
+      kill -0 "$server" || break
+      sleep 0.02
+    done
+    read -r transcript_port <"$work/transcript-port"
+    transcript_url="wss://localhost:$transcript_port/v1/listen"
+    if [[ "$fragment_mode" == formatted ]]; then
+      "$remote_sdk" --formatted-fragment "$transcript_url" "$work/ca.pem"
+    else
+      "$remote_sdk" --finish-fragment "$transcript_url" "$work/ca.pem" "$fragment_mode"
+    fi
+    wait "$server"
+    server=
   done
-  read -r transcript_port <"$work/transcript-port"
-  "$remote_sdk" --formatted-fragment "wss://localhost:$transcript_port/v1/listen" "$work/ca.pem"
-  wait "$server"
-  server=
 fi
 store="$work/auth"
 configured_model="$work/configured.gguf"

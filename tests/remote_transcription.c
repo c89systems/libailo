@@ -135,6 +135,33 @@ static int formatted_fragment(const char *url, const char *ca_file) {
   return 0;
 }
 
+static int finish_fragment(const char *url, const char *ca_file,
+                           const char *mode) {
+  ailo_remote_transcription_config config = {0};
+  ailo_remote_transcription *client = NULL;
+  ailo_error error = {0};
+  struct observations out = {0};
+  const int silent = !strcmp(mode, "silent");
+  const int complete = !strcmp(mode, "complete");
+  const int truncated = !silent && !complete;
+  config.url = url;
+  config.bearer_token = "fixture";
+  config.ca_file = ca_file;
+  config.timeout_ms = 2000;
+  CHECK(ailo_remote_transcription_new(&config, observe, &out, &client,
+                                      &error) == AILO_OK);
+  out.client = client;
+  out.turn = 1;
+  CHECK(client->finish(client, &error) ==
+        (truncated ? AILO_IO_FAILED : AILO_OK));
+  if (truncated)
+    CHECK(strstr(error.message, "before ending the last turn"));
+  CHECK(out.fragments == (silent ? 0U : 1U) &&
+        out.turn == (complete ? 2U : 1U));
+  client->destroy(client);
+  return 0;
+}
+
 int main(int argc, char **argv) {
   ailo_remote_transcription_config config = {0};
   ailo_remote_transcription *client = NULL;
@@ -147,6 +174,8 @@ int main(int argc, char **argv) {
     return drain_capture(argc == 3 && !strcmp(argv[2], "--mix"));
   if (argc == 4 && !strcmp(argv[1], "--formatted-fragment"))
     return formatted_fragment(argv[2], argv[3]);
+  if (argc == 5 && !strcmp(argv[1], "--finish-fragment"))
+    return finish_fragment(argv[2], argv[3], argv[4]);
   CHECK(ailo_remote_transcription_new(&config, observe, &out, &client,
                                       &error) == AILO_INVALID_ARGUMENT);
   CHECK(!client && ailo_remote_transcription_poll(NULL, 0, &error) ==
