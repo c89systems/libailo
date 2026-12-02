@@ -93,6 +93,22 @@ void directory(const std::string &s) {
       st.st_uid != ::geteuid() || (st.st_mode & 077))
     fail("Pouch directories must be owned by this user and have mode 0700");
 }
+bool contains_store_data(fs::path root, const fs::path &key) {
+  // An empty directory chain reserved for the key is not a Pouch store.
+  const fs::directory_iterator end;
+  for (;;) {
+    auto entry = fs::directory_iterator(root);
+    if (entry == end)
+      return false;
+    const auto child = entry->path();
+    const auto type = entry->symlink_status();
+    const auto tail = key.lexically_relative(child);
+    if (++entry != end || !fs::is_directory(type) || tail.empty() ||
+        tail == "." || *tail.begin() == "..")
+      return true;
+    root = child;
+  }
+}
 struct transaction;
 struct reader {
   std::shared_ptr<record> snapshot;
@@ -602,10 +618,11 @@ void store::publish(const std::vector<std::shared_ptr<record>> &changed,
 store::store(std::string path, std::string key, std::function<uint64_t()> time)
     : root(std::move(path)), key_file(std::move(key)), clock(std::move(time)) {
   directory(root);
-  directory(fs::path(key_file).parent_path().string());
-  if (!fs::exists(key_file) && !fs::is_empty(root))
+  if (!fs::exists(key_file) &&
+      contains_store_data(root, fs::weakly_canonical(key_file)))
     fail("Pouch key is missing for an existing store; restore the original key "
          "file");
+  directory(fs::path(key_file).parent_path().string());
   try {
     initialize();
     maintenance = std::thread([this] {

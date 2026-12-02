@@ -324,7 +324,10 @@ void retained_history_and_pages(const char *model,
     }
   } directory{work};
   const auto store = work + "/store";
-  const auto key = work + "/config/pouch.key";
+  const auto key = store + "/config/keys/pouch.key";
+  fs::create_directories(fs::path(key).parent_path());
+  fs::permissions(store, fs::perms::owner_all);
+  fs::permissions(fs::path(key).parent_path(), fs::perms::owner_all);
   auto api = ailo_openai_default_config();
   api.state_directory = store.c_str();
   api.encryption_key_file = key.c_str();
@@ -478,6 +481,15 @@ void retained_history_and_pages(const char *model,
         string_at(seen.bytes, {"data", "3", "content", "0", "text"}) ==
             std::string(550, 'd') &&
         seen.bytes.find("\"has_more\":false") != std::string::npos);
+  archive.reset();
+  CHECK(fs::remove(key));
+  auto missing_key = create(model, &api);
+  seen = {};
+  CHECK(ailo_client_chat_list(missing_key.get(), page.data(), page.size(),
+                              output::send, &seen, &info,
+                              &error) == AILO_IO_FAILED &&
+        !info.started && !fs::exists(key) &&
+        std::strstr(error.message, "restore the original key"));
 }
 void read_conversation_header(const char *model) {
   repository repo;
