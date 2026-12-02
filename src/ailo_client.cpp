@@ -383,8 +383,9 @@ void state::ensure_loaded() {
     logs.trace("Inference context ready with shared weights");
     return;
   }
-  if (path.empty())
-    acquire_model(*this);
+  // A prior attempt may have resolved the paths without loading weights.
+  // Recheck the files when another receiver operation needs to load weights.
+  acquire_model(*this);
   // Even a single validated path is passed explicitly so llama cannot
   // discover siblings independently of the acquisition checks.
   std::vector<const char *> paths;
@@ -417,11 +418,11 @@ void state::ensure_loaded() {
           if (entry.second && !ggml_backend_buft_is_host(entry.first))
             resident.push_back(ggml_backend_buft_get_device(entry.first));
         gpu.verify(selected_info, assignments, model->dev_output(), resident);
+        initialize_context();
       } catch (...) {
         model.reset();
         throw;
       }
-      initialize_context();
     }
     if (is_cancelled()) {
       context.reset();

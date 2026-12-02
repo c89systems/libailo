@@ -93,6 +93,38 @@ void check_split_sources(const std::string &fixture, const std::string &cache) {
   check(remote, "nested/" + second);
 }
 
+void check_lazy_load_retries(const std::string &fixture,
+                             const std::string &cache) {
+  const std::string path = cache + "/lazy-retry.gguf";
+  const std::string unsupported = fixture + ".unsupported";
+  fs::copy_file(unsupported, path);
+  const char *checksums[] = {
+      "403b56dc276bb99b41e9b221168e6608ea7767d7921a0716a51dd6a875b55700"};
+  auto config = ailo_client_default_config();
+  config.backend = AILO_BACKEND_CPU;
+  config.lazy = 1;
+  config.source.local_path = path.c_str();
+  config.source.sha256 = checksums;
+  config.source.sha256_count = 1;
+  ailo_client *raw = nullptr;
+  ailo_error error{};
+  CHECK(ailo_client_new(&config, &raw, &error) == AILO_OK);
+  std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> client(
+      raw, ailo_client_destroy);
+  const auto status = [&] {
+    char *text = nullptr;
+    const auto rc = client->model_card(client.get(), &text, &error);
+    ailo_string_free(text);
+    return rc;
+  };
+  CHECK(status() == AILO_MODEL_FAILED);
+  fs::copy_file(fixture, path, fs::copy_options::overwrite_existing);
+  CHECK(status() == AILO_DOWNLOAD_FAILED &&
+        std::strstr(error.message, "SHA-256 mismatch"));
+  fs::copy_file(unsupported, path, fs::copy_options::overwrite_existing);
+  CHECK(status() == AILO_MODEL_FAILED);
+}
+
 void check_default_sources(const std::string &cache) {
   const auto missing = cache + "/default-sources";
   ailo_error error{};
@@ -131,6 +163,7 @@ int main(int argc, char **argv) {
     const std::string cache = argv[2], revision(40, 'a');
     check_default_sources(cache);
     check_split_sources(argv[1], cache);
+    check_lazy_load_retries(argv[1], cache);
     const ailo::model::transport_policy transport{argv[3], argv[4]};
     auto config = ailo_client_default_config();
     config.source.local_path = argv[1];
