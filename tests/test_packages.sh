@@ -26,6 +26,20 @@ if [[ ${#mode[@]} -gt 0 ]]; then
     printf 'package-test: an unlisted server archive was accepted\n' >&2; exit 1
   fi
   rg -q 'stale or unlisted' "$work/result"
+  mkdir "$work/server-privacy"
+  tar -xzf "$work/first/$server" -C "$work/server-privacy"
+  payload="$work/server-privacy/${server%.tar.gz}"
+  printf '\n/home/fixture-builder/project/server.cpp\n' >>"$payload/share/doc/ailo-server/README.md"
+  printf '\0/home/fixture-builder/project/server.cpp\0' >>"$payload/bin/ailo"
+  (cd "$payload" && find . -type f ! -name PACKAGE-MANIFEST.sha256 -printf '%P\0' |
+    LC_ALL=C sort -z | xargs -0 sha256sum) >"$payload/PACKAGE-MANIFEST.sha256"
+  tar -I 'gzip -1n' -cf "$work/server-privacy/$server" -C "$work/server-privacy" "${server%.tar.gz}"
+  if "$root/scripts/verify_server_archive.sh" "$work/server-privacy/$server" >"$work/result" 2>&1; then
+    printf 'package-test: server containing workstation paths was accepted\n' >&2; exit 1
+  fi
+  rg -q 'foreign workstation path' "$work/result"
+  rg -q '/bin/ailo$' "$work/result"
+  rg -q '/share/doc/ailo-server/README.md$' "$work/result"
 fi
 for artifact in "${artifacts[@]}"; do cmp "$work/first/$artifact" "$work/second/$artifact"; done
 printf '%s\n' "${artifacts[@]}" > "$work/artifacts"

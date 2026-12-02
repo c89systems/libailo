@@ -61,5 +61,6 @@ elf=$("$readelf" -W -h -l -d "$binary")
 [[ "$elf" == *ELF64* && "$elf" == *'Advanced Micro Devices X86-64'* &&
   "$elf" != *INTERP* && "$elf" != *NEEDED* && "$elf" != *RUNPATH* ]] ||
   { printf 'server-verify: expected a static x86-64 executable\n' >&2; exit 1; }
+"$root/scripts/verify_install_privacy.sh" --server "$payload" "$readelf"
 [[ $("$binary" --version) == "$version" ]]
 printf 'Verified static server archive %s.tar.gz\n' "$name"
