@@ -12,6 +12,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -313,8 +314,9 @@ void speak(websocket &voice) {
   voice.close(voice.receive(), 1000);
 }
 
-template <class OnTranscript>
-void listen(websocket &speech, const char *path, OnTranscript on_first) {
+template <class OnTranscript, class OnPacket>
+void listen(websocket &speech, const char *path, OnTranscript on_first,
+            OnPacket on_packet) {
   auto metadata = speech.receive();
   CHECK(has(metadata, R"("type":"Metadata")") &&
         has(metadata, R"("encoding":"opus")") &&
@@ -380,6 +382,7 @@ void listen(websocket &speech, const char *path, OnTranscript on_first) {
       speech.send(encoded, CURLWS_BINARY);
     }
     ++sent;
+    on_packet();
     const auto deadline = clock_type::now() + 20ms;
     while (auto message = speech.receive(deadline))
       event(*message);
@@ -403,11 +406,17 @@ void listen(websocket &speech, const char *path, OnTranscript on_first) {
         transcript.find("phoebe") != std::string::npos);
 }
 
-void stream_chat(const std::string &base, const char *ca,
-                 const std::string &token) {
+struct chat_interval {
+  clock_type::time_point first_text, complete;
+};
+
+chat_interval stream_chat(const std::string &base, const char *ca,
+                          const std::string &token) {
+  static constexpr std::string_view text = R"("delta":{"content":")";
   struct body {
-    std::array<char, 8192> bytes;
+    std::vector<char> bytes = std::vector<char>(256 * 1024);
     size_t used = 0;
+    clock_type::time_point first_text{};
   } output;
   const std::string url = base + "/v1/chat/completions";
   const auto authorization = "Authorization: Bearer " + token;
@@ -420,11 +429,12 @@ void stream_chat(const std::string &base, const char *ca,
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str()));
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_CAINFO, ca));
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_NOPROXY, "*"));
+  check_curl(curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L));
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, 15000L));
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, headers.get()));
   check_curl(curl_easy_setopt(
       curl.get(), CURLOPT_POSTFIELDS,
-      R"({"model":"ailo","messages":[{"role":"user","content":"Hello"}],"stream":true,"max_tokens":8,"temperature":0})"));
+      R"({"model":"ailo","messages":[{"role":"user","content":"List the integers from 1 to 200 in ascending order, with spaces between them and no other text."}],"stream":true,"max_tokens":256,"n":2,"temperature":0})"));
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &output));
   check_curl(curl_easy_setopt(
       curl.get(), CURLOPT_WRITEFUNCTION,
@@ -434,19 +444,28 @@ void stream_chat(const std::string &base, const char *ca,
           return 0;
         std::copy_n(data, count, out.bytes.data() + out.used);
         out.used += count;
+        if (out.first_text == clock_type::time_point{}) {
+          const std::string_view bytes(out.bytes.data(), out.used);
+          const auto content = bytes.find(text);
+          if (content != std::string_view::npos &&
+              content + text.size() < bytes.size())
+            out.first_text = clock_type::now();
+        }
         return count;
       }));
   check_curl(curl_easy_perform(curl.get()));
+  const auto complete = clock_type::now();
   long status = 0;
   check_curl(curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status));
   CHECK(status == 200);
   const std::string_view events(output.bytes.data(), output.used);
   const auto delta = events.find(R"("object":"chat.completion.chunk")");
-  constexpr std::string_view text = R"("delta":{"content":")";
   const auto content = events.find(text);
   const auto done = events.find("data: [DONE]\n\n");
   CHECK(delta < content && content < done && done != std::string_view::npos);
   CHECK(events[content + text.size()] != '"');
+  CHECK(output.first_text != clock_type::time_point{});
+  return {output.first_text, complete};
 }
 
 void concurrent(const std::string &base, const char *ca, const char *path,
@@ -458,29 +477,54 @@ void concurrent(const std::string &base, const char *ca, const char *path,
   websocket speech((wss + AILO_LISTEN_WS_PATH).c_str(), ca, asr);
   websocket voice((wss + AILO_SPEAK_WS_PATH).c_str(), ca, tts);
   CHECK(has(voice.receive(), R"("type":"Metadata")"));
-  listen(speech, path, [&] {
-    voice.text(
-        R"({"type":"Speak","text":"The window is open. Please take a moment to listen carefully. "})");
-    const auto pcm = voice.receive();
-    CHECK((pcm.flags & CURLWS_BINARY) && !pcm.bytes.empty());
+  std::future<chat_interval> chat;
+  std::vector<clock_type::time_point> opus_sent, pcm_received;
+  listen(
+      speech, path,
+      [&] {
+        voice.text(
+            R"({"type":"Speak","text":"The window is open. Please take a moment to listen carefully. "})");
+        const auto pcm = voice.receive();
+        CHECK((pcm.flags & CURLWS_BINARY) && !pcm.bytes.empty());
+        voice.text(R"({"type":"Speak","text":"There is more to hear. "})");
+        chat = std::async(std::launch::async,
+                          [&] { return stream_chat(base, ca, llm); });
+      },
+      [&] {
+        if (!chat.valid())
+          return;
+        opus_sent.push_back(clock_type::now());
+        // Consume one PCM frame per Opus packet, near playback speed. Do not
+        // wait on Speak or Chat while continuing to send and receive Listen.
+        if (const auto pcm = voice.receive(clock_type::now())) {
+          CHECK((pcm->flags & CURLWS_BINARY) && !pcm->bytes.empty());
+          pcm_received.push_back(clock_type::now());
+        }
+      });
+  CHECK(chat.valid());
+  const auto window = chat.get();
+  const auto during_chat = [&](const auto &time) {
+    return window.first_text <= time && time < window.complete;
+  };
+  const auto packets =
+      std::count_if(opus_sent.begin(), opus_sent.end(), during_chat);
+  const auto chunks =
+      std::count_if(pcm_received.begin(), pcm_received.end(), during_chat);
+  std::printf("During streamed Chat, sent %td Opus packets and received %td "
+              "PCM frames across three Bearer clients\n",
+              packets, chunks);
+  CHECK(packets > 0 && chunks > 0);
 
-    // Both audio sessions have returned trained output. Keep them open
-    // with more input pending while the independent Chat request runs.
-    voice.text(R"({"type":"Speak","text":"There is more to hear. "})");
-    stream_chat(base, ca, llm);
-
-    voice.text(R"({"type":"Clear"})");
-    frame ack;
-    do {
-      ack = voice.receive();
-    } while (ack.flags & CURLWS_BINARY);
-    CHECK(has(ack, R"("type":"Cleared","sequence_id":0)"));
-    // Clear fences old audio. Only the text below can satisfy the PCM check.
-    voice.text(R"({"type":"Speak","text":"Ready again"})");
-    voice.text(R"({"type":"Flush"})");
-    flushed_audio(voice, 1);
-    // Listen will continue submitting audio and checking new events.
-  });
+  voice.text(R"({"type":"Clear"})");
+  frame ack;
+  do {
+    ack = voice.receive();
+  } while (ack.flags & CURLWS_BINARY);
+  CHECK(has(ack, R"("type":"Cleared","sequence_id":0)"));
+  // Clear fences old audio. Only the text below can satisfy the PCM check.
+  voice.text(R"({"type":"Speak","text":"Ready again"})");
+  voice.text(R"({"type":"Flush"})");
+  flushed_audio(voice, 1);
   voice.text(R"({"type":"Close"})");
   voice.close(voice.receive(), 1000);
   std::puts("Three Bearer clients completed concurrent Chat, Speak and Listen");
@@ -554,7 +598,7 @@ int main(int argc, char **argv) {
         wire.close(wire.receive(), 1007);
       } else {
         CHECK(mode == "listen" && argc == 5);
-        listen(wire, argv[4], [] {});
+        listen(wire, argv[4], [] {}, [] {});
       }
     }
     curl_global_cleanup();
