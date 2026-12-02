@@ -16,6 +16,7 @@ if "$development"; then
   version=$("$root/scripts/release_version.sh")
 else
   version=$("$root/scripts/release_version.sh" --require-release)
+  "$root/scripts/deps.sh" --target x86_64-linux-gnu --component llama
   python3 "$root/scripts/generate_native.py" --check --require-complete
   output=${output:-"$root/dist"}
 fi

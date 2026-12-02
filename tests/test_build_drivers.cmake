@@ -525,7 +525,8 @@ endif()
 
 # Exercise the signed driver sequence in a disposable tree without creating
 # release refs. Version/signature validation has its own contract test.
-file(COPY "${root}/scripts/package.sh" DESTINATION "${matrix}/scripts")
+file(COPY "${root}/scripts/package.sh" "${root}/scripts/package_source.sh"
+  "${root}/scripts/package_lua.sh" DESTINATION "${matrix}/scripts")
 file(WRITE "${matrix}/scripts/release_version.sh" "#!/usr/bin/env bash\n[[ $1 == --require-release ]] && printf '1.2.3\\n'\n")
 file(WRITE "${matrix}/bin/git" "#!/usr/bin/env bash\nprintf 'fixture-commit\\n'\n")
 file(WRITE "${matrix}/bin/make" "#!/usr/bin/env bash\n[[ $# == 3 && $1 == -C && $3 == clean ]] && exit 75\nexit 1\n")
@@ -538,13 +539,25 @@ printf 'target=x86_64-linux-musl\nversion=1.2.3\nsource_commit=fixture-commit\ns
   >"$root/build/$2/install/test-settings.txt"
 ]=])
 file(WRITE "${matrix}/bin/python3" [=[#!/usr/bin/env bash
+[[ $# == 3 && $1 == "$AILO_MATRIX_TEST/scripts/generate_native.py" &&
+   $2 == --check && $3 == --require-complete &&
+   -d "$AILO_MATRIX_TEST/.cache/deps-build/x86_64-linux-gnu/llama/source" ]] && exit 77
 [[ $# == 5 && $1 == "$AILO_MATRIX_TEST/scripts/generate_native.py" &&
    $2 == --check && $3 == --require-complete && $4 == --llama-source &&
    $5 == "$AILO_MATRIX_TEST/.cache/deps-build/x86_64-linux-musl/llama/source" &&
    -d $5 ]] && exit 76
 exit 1
 ]=])
-foreach(stub bin/git bin/make bin/python3 scripts/release_version.sh scripts/build.sh)
+file(WRITE "${matrix}/scripts/deps.sh" [=[#!/usr/bin/env bash
+set -euo pipefail
+[[ $# == 4 && $1 == --target && $2 == x86_64-linux-gnu && $3 == --component && $4 == llama ]]
+mkdir -p "$AILO_MATRIX_TEST/.cache/deps-build/$2/llama/source"
+]=])
+foreach(stub zip unzip luarocks)
+  file(WRITE "${matrix}/bin/${stub}" "#!/usr/bin/env bash\nexit 1\n")
+  file(CHMOD "${matrix}/bin/${stub}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+endforeach()
+foreach(stub bin/git bin/make bin/python3 scripts/release_version.sh scripts/build.sh scripts/deps.sh)
   file(CHMOD "${matrix}/${stub}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
 endforeach()
 set(release_environment "${CMAKE_COMMAND}" -E env "PATH=${matrix}/bin:$ENV{PATH}" "AILO_MATRIX_TEST=${matrix}")
@@ -558,6 +571,14 @@ execute_process(COMMAND ${release_environment} "${matrix}/scripts/package.sh" --
 if(NOT result EQUAL 76)
   message(FATAL_ERROR "A cold server package must check the facade with its prepared llama sources: ${output} ${error}")
 endif()
+foreach(package package_source.sh package_lua.sh)
+  file(REMOVE_RECURSE "${matrix}/.cache/deps-build/x86_64-linux-gnu")
+  execute_process(COMMAND ${release_environment} "${matrix}/scripts/${package}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+  if(NOT result EQUAL 77)
+    message(FATAL_ERROR "${package} must prepare pinned headers before checking the facade: ${output} ${error}")
+  endif()
+endforeach()
 
 file(REMOVE_RECURSE "${work}")
 message(STATUS "Bash/CMake drivers, preset inheritance, and offline dependency reconstruction: passed")
