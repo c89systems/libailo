@@ -14,6 +14,7 @@ struct openai_state {
   ailo_record_repository repository{};
   std::shared_ptr<void> local_repository;
   size_t memory_limit = 32 * 1024 * 1024, record_limit = 64 * 1024 * 1024;
+  size_t wire_limit = wire_json::default_limit;
   ailo_compaction_policy compaction = ailo_compaction_default_policy();
   explicit openai_state(const ailo_openai_config *);
 };

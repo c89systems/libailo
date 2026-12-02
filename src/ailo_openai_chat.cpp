@@ -131,10 +131,12 @@ class chat_writer {
   template <typename Emit> void frame(Emit emit) {
     sink("data: ", 6);
     size_t bytes = 0;
-    wire_json out([&](const void *p, size_t n) {
-      sink(p, n);
-      bytes += n;
-    });
+    wire_json out(
+        [&](const void *p, size_t n) {
+          sink(p, n);
+          bytes += n;
+        },
+        self.openai->wire_limit);
     header(out, true);
     emit(out);
     if (request.include_obfuscation) {
@@ -379,7 +381,7 @@ class chat_writer {
     out.end_array();
     out.finish();
   }
-  void result_json(byte_sink target, size_t limit = wire_json::default_limit) {
+  void result_json(byte_sink target, size_t limit) {
     wire_json out(std::move(target), limit);
     header(out, false);
     out.key("choices");
@@ -454,12 +456,14 @@ class chat_writer {
   void completed() {
     if (record) {
       result_json(record->section(AILO_RECORD_OUTPUT),
-                  self.openai->record_limit);
+                  request.streaming ? self.openai->record_limit
+                                    : std::min(self.openai->record_limit,
+                                               self.openai->wire_limit));
       record->commit(self);
       info.stored = 1;
     }
     if (!request.streaming)
-      result_json(sink);
+      result_json(sink, self.openai->wire_limit);
     else {
       for (candidate = 0; candidate < choices.size(); ++candidate)
         chunk([](wire_json &) {}, nullptr, choices[candidate].finish);

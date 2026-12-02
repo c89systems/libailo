@@ -1,5 +1,7 @@
 #include "ailo/openai.h"
+#include "ailo_client_internal.hpp"
 #include "ailo_http_exchange_internal.h"
+#include "ailo_openai_internal.hpp"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -497,10 +499,65 @@ void live_output_with_small_record_quota(const char *model) {
   CHECK(!info.started && !info.stored && repo.reserves == 1 &&
         repo.aborts == 1 && repo.records.empty());
 }
+void oversized_wire_output_aborts_storage(const char *model) {
+  repository repo;
+  auto api = ailo_openai_default_config();
+  api.namespace_id = "completion-wire-limit";
+  api.repository = &repo.api;
+  auto receiver = create(model, &api);
+  auto &config = *static_cast<ailo::client::state *>(receiver->state)->openai;
+  const auto output_wire_limit = config.wire_limit;
+  ailo_api_info info{};
+  output seen;
+  for (const bool chat : {true, false}) {
+    for (const bool stream : {false, true}) {
+      if (chat && stream)
+        continue; // Chat final stream frames carry only status and usage.
+      const auto body =
+          chat
+              ? R"({"model":"local-model","messages":[{"role":"user","content":"Hi"}],"store":true,"max_completion_tokens":2,"temperature":0})"
+          : stream
+              ? R"({"input":"Hi","store":true,"stream":true,"max_output_tokens":2,"temperature":0})"
+              : R"({"input":"Hi","store":true,"max_output_tokens":2,"temperature":0})";
+      const auto run = [&] {
+        seen = {};
+        const auto call =
+            chat ? receiver->chat_completions : receiver->responses;
+        return call(receiver.get(), body, std::strlen(body), output::send,
+                    &seen, &info, &error);
+      };
+      config.wire_limit = output_wire_limit;
+      CHECK(run() == AILO_OK && info.stored);
+      size_t limit = seen.bytes.size() - 1;
+      if (stream) {
+        const auto frames = response_frames(seen.bytes, true);
+        CHECK(frames.back().first == "response.incomplete");
+        limit = frames.back().second.size() - 1;
+        for (size_t i = 0; i + 1 < frames.size(); ++i)
+          CHECK(frames[i].second.size() <= limit);
+      }
+      const auto commits = repo.commits, aborts = repo.aborts;
+      config.wire_limit = limit;
+      CHECK(run() == AILO_OUT_OF_RANGE && !info.stored);
+      CHECK(repo.commits == commits && repo.aborts == aborts + 1);
+      if (stream) {
+        CHECK(info.started &&
+              seen.bytes.find("event: response.created") != std::string::npos);
+        CHECK(seen.bytes.find("event: response.output_item.done") ==
+              std::string::npos);
+        CHECK(seen.bytes.find("event: response.incomplete") ==
+              std::string::npos);
+      } else {
+        CHECK(!info.started && seen.bytes.empty());
+      }
+    }
+  }
+}
 int main(int argc, char **argv) {
   try {
     CHECK(argc == 2);
     live_output_with_small_record_quota(argv[1]);
+    oversized_wire_output_aborts_storage(argv[1]);
     auto receiver = create(argv[1]);
     const std::string ordinary =
         R"({"model":"local-model","messages":[{"role":"user","content":"Hi"}],"store":false,"stream":true,"max_completion_tokens":8,"temperature":0,"logit_bias":{"100":100},"logprobs":true,"top_logprobs":2,"stream_options":{"include_usage":true,"include_obfuscation":false}})";

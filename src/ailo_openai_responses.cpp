@@ -540,41 +540,52 @@ class response_writer {
       usage(out);
     out.end_object();
   }
-  template <typename Emit> void frame(const char *type, Emit emit) {
+  template <typename Emit>
+  void frame(const char *type, Emit emit,
+             uint64_t *preview_sequence = nullptr) {
     if (!request.streaming)
       return;
-    frame_open = true;
-    sink("event: ", 7);
-    sink(type, std::strlen(type));
-    sink("\ndata: ", 7);
+    if (!preview_sequence) {
+      frame_open = true;
+      sink("event: ", 7);
+      sink(type, std::strlen(type));
+      sink("\ndata: ", 7);
+    }
     size_t bytes = 0;
-    wire_json out([&](const void *p, size_t n) {
-      sink(p, n);
-      bytes += n;
-    });
+    wire_json out(
+        [&](const void *p, size_t n) {
+          if (!preview_sequence)
+            sink(p, n);
+          bytes += n;
+        },
+        self.openai->wire_limit);
     out.object();
     out.key("type");
     out.string(type);
     out.key("sequence_number");
-    out.number(sequence++);
+    out.number(preview_sequence ? (*preview_sequence)++ : sequence++);
     emit(out);
     if (request.include_obfuscation) {
       const size_t count = (256 - ((bytes + 18) % 256)) % 256;
       unsigned char random[256];
-      if (count && RAND_bytes(random, static_cast<int>(count)) != 1)
-        throw failure(AILO_IO_FAILED, "Cannot generate stream padding");
       std::string padding(count, 'a');
-      for (size_t i = 0; i < count; ++i)
-        padding[i] =
-            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
-                [random[i] & 63];
+      if (!preview_sequence) {
+        if (count && RAND_bytes(random, static_cast<int>(count)) != 1)
+          throw failure(AILO_IO_FAILED, "Cannot generate stream padding");
+        for (size_t i = 0; i < count; ++i)
+          padding[i] =
+              "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+                  [random[i] & 63];
+      }
       out.key("obfuscation");
       out.string(padding);
     }
     out.end_object();
     out.finish();
-    sink("\n\n", 2);
-    frame_open = false;
+    if (!preview_sequence) {
+      sink("\n\n", 2);
+      frame_open = false;
+    }
   }
   void location(wire_json &out, size_t index, bool content = true) {
     out.key("item_id");
@@ -598,49 +609,63 @@ class response_writer {
       item(out, i, false);
     });
   }
-  void flush_done() {
+  void flush_done(uint64_t *preview_sequence = nullptr) {
     // Stored streams publish the atomic record before successful done events.
-    if (record || (request.automatic_compaction && !completed_at))
+    if (!preview_sequence &&
+        (record || (request.automatic_compaction && !completed_at)))
       return;
-    while (next_done < items.size() && items[next_done].done) {
+    size_t preview_done = next_done;
+    auto &cursor = preview_sequence ? preview_done : next_done;
+    while (cursor < items.size() && items[cursor].done) {
       bool waiting = false;
       for (const auto &p : pending)
         for (const auto &v : p.visible)
-          waiting |= v.item == next_done;
+          waiting |= v.item == cursor;
       if (waiting)
         break;
-      const size_t index = next_done++;
+      const size_t index = cursor++;
       const auto &i = items[index];
       if (i.kind == AILO_ITEM_FUNCTION_CALL) {
-        frame("response.function_call_arguments.done", [&](wire_json &out) {
-          location(out, index, false);
-          out.key("arguments");
-          out.string(i.text);
-        });
+        frame(
+            "response.function_call_arguments.done",
+            [&](wire_json &out) {
+              location(out, index, false);
+              out.key("arguments");
+              out.string(i.text);
+            },
+            preview_sequence);
       } else if (i.kind != AILO_ITEM_COMPACTION) {
-        frame(i.kind == AILO_ITEM_REASONING ? "response.reasoning_text.done"
-                                            : "response.output_text.done",
-              [&](wire_json &out) {
-                location(out, index);
-                out.key("text");
-                out.string(i.text);
-                if (i.kind != AILO_ITEM_REASONING) {
-                  out.key("logprobs");
-                  probabilities(out, i);
-                }
-              });
-        frame("response.content_part.done", [&](wire_json &out) {
-          location(out, index);
-          out.key("part");
-          part(out, i, true);
-        });
+        frame(
+            i.kind == AILO_ITEM_REASONING ? "response.reasoning_text.done"
+                                          : "response.output_text.done",
+            [&](wire_json &out) {
+              location(out, index);
+              out.key("text");
+              out.string(i.text);
+              if (i.kind != AILO_ITEM_REASONING) {
+                out.key("logprobs");
+                probabilities(out, i);
+              }
+            },
+            preview_sequence);
+        frame(
+            "response.content_part.done",
+            [&](wire_json &out) {
+              location(out, index);
+              out.key("part");
+              part(out, i, true);
+            },
+            preview_sequence);
       }
-      frame("response.output_item.done", [&](wire_json &out) {
-        out.key("output_index");
-        out.number(index);
-        out.key("item");
-        item(out, i, true);
-      });
+      frame(
+          "response.output_item.done",
+          [&](wire_json &out) {
+            out.key("output_index");
+            out.number(index);
+            out.key("item");
+            item(out, i, true);
+          },
+          preview_sequence);
     }
   }
   void sampled(const ailo_token_info &t) {
@@ -771,6 +796,26 @@ class response_writer {
     input.end_object();
     input.finish();
   }
+  void emit_completion(const char *status,
+                       uint64_t *preview_sequence = nullptr) {
+    flush_done(preview_sequence);
+    if (request.streaming)
+      frame(
+          !std::strcmp(status, "incomplete") ? "response.incomplete"
+                                             : "response.completed",
+          [&](wire_json &out) {
+            out.key("response");
+            response(out, status);
+          },
+          preview_sequence);
+    else {
+      wire_json out(preview_sequence ? byte_sink([](const void *, size_t) {})
+                                     : sink,
+                    self.openai->wire_limit);
+      response(out, status);
+      out.finish();
+    }
+  }
   void completed() {
     if (!pending.empty())
       throw failure(AILO_INTERNAL_ERROR,
@@ -784,6 +829,12 @@ class response_writer {
                              ? "incomplete"
                              : "completed";
     if (record) {
+      if (request.streaming || !store) {
+        // Check the final wire representation without emitting or retaining
+        // it. Previewing leaves the delivery cursor and sequence unchanged.
+        auto preview_sequence = sequence;
+        emit_completion(status, &preview_sequence);
+      }
       identify_cache(self, true);
       const auto checkpoint_limit =
           std::min(self.openai->record_limit, openai_replay_limit);
@@ -795,7 +846,9 @@ class response_writer {
         attributes(metadata);
         metadata.finish();
         wire_json stored(record->section(AILO_RECORD_OUTPUT),
-                         self.openai->record_limit);
+                         request.streaming ? self.openai->record_limit
+                                           : std::min(self.openai->record_limit,
+                                                      self.openai->wire_limit));
         response(stored, status);
         stored.finish();
       }
@@ -827,19 +880,7 @@ class response_writer {
       info.stored = store;
       record.reset();
     }
-    flush_done();
-    if (request.streaming)
-      frame(!std::strcmp(status, "incomplete") ? "response.incomplete"
-                                               : "response.completed",
-            [&](wire_json &out) {
-              out.key("response");
-              response(out, status);
-            });
-    else {
-      wire_json out(sink);
-      response(out, status);
-      out.finish();
-    }
+    emit_completion(status);
   }
   void receive(const ailo_event &e) {
     if (e.kind == AILO_EVENT_RUN_BEGIN) {
