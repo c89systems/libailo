@@ -191,7 +191,9 @@ struct prompt_evaluation {
         throw failure(AILO_MODEL_FAILED, "Prompt tokenization failed");
     }
   }
-  size_t capacity() const { return std::max(count, positions); }
+  size_t capacity(size_t unfinished = 0) const {
+    return prompt_context_usage(count, positions, unfinished);
+  }
   size_t prefill(state &self, const std::string &partition, std::string &key) {
     self.active_media_key = media ? media->identity : "";
     self.active_media_positions = positions;
@@ -277,10 +279,9 @@ void generate(state &self, const ailo_request &request, ailo_event_sink sink,
   const char *grammar_root = reasoning.active ? "reasoning-root" : "root";
   const auto *vocab = llama_model_get_vocab(self.model.get());
   const auto count = prepared->count;
-  if (prepared->capacity() +
-          (automatic ? automatic->policy.compaction.output_reserve_tokens
-                     : limit) >
-      llama_n_ctx(self.context.get()))
+  if (prepared->capacity(
+          automatic ? automatic->policy.compaction.output_reserve_tokens
+                    : limit) > llama_n_ctx(self.context.get()))
     throw failure(AILO_CONTEXT_LIMIT,
                   "Prompt plus output budget exceeds the loaded context");
   identify_cache(self);
@@ -451,8 +452,7 @@ void generate(state &self, const ailo_request &request, ailo_event_sink sink,
       const auto &new_prompt = refreshed_reasoning.prompt;
       auto next = std::make_unique<prompt_evaluation>(self, refreshed_input,
                                                       new_prompt);
-      if (next->capacity() + unfinished.size() >=
-          automatic->policy.trigger_tokens)
+      if (next->capacity(unfinished.size()) >= automatic->policy.trigger_tokens)
         throw failure(AILO_CONTEXT_LIMIT,
                       "Compaction cannot fit the protected unfinished output "
                       "below its trigger");
@@ -543,7 +543,8 @@ void generate(state &self, const ailo_request &request, ailo_event_sink sink,
                 "Unfinished output exceeds the bounded native token window");
           unfinished.push_back(token);
         }
-        if (automatic && position + 1 >= automatic->policy.trigger_tokens)
+        if (automatic && prepared->capacity(unfinished.size()) >=
+                             automatic->policy.trigger_tokens)
           rebuild();
         else {
           if (position >= llama_n_ctx(self.context.get()))

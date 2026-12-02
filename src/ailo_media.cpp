@@ -548,7 +548,7 @@ void media_prompt::evaluate_prefix() {
 size_t media_token_count(state &self, const conversation &input,
                          const std::string &prompt) {
   media_prompt prepared(self, input, prompt);
-  return std::max(prepared.tokens, prepared.positions);
+  return prompt_context_usage(prepared.tokens, prepared.positions);
 }
 void write_media_part(wire_json &out, const ailo_content &part, bool chat,
                       bool original_reference) {

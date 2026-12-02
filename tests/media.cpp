@@ -55,6 +55,9 @@ struct resolver_fixture {
 int main(int argc, char **argv) {
   try {
     CHECK(argc == 3);
+    CHECK(prompt_context_usage(384, 64, 15) == 399);
+    CHECK(prompt_context_usage(384, 64, 16) == 400);
+    CHECK(prompt_context_usage(64, 384, 16) == 400);
     std::string transcript_text;
     uint64_t first_origin = UINT64_MAX;
     audio_text_stream speech([&](const char *p, size_t n, uint64_t at) {

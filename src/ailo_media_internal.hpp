@@ -4,6 +4,7 @@
 #include "ailo_continuation_internal.hpp"
 #include "ailo_conversation_internal.hpp"
 #include "mtmd.h"
+#include <algorithm>
 #include <functional>
 
 namespace ailo {
@@ -61,6 +62,11 @@ std::string media_base64(const void *, size_t);
 std::string media_unbase64(const std::string &, size_t);
 void media_write_base64(const void *, size_t,
                         const std::function<void(const char *, size_t)> &);
+// Some projectors assign several evaluated tokens to one position.
+constexpr size_t prompt_context_usage(size_t tokens, size_t positions,
+                                      size_t generated = 0) {
+  return std::max(tokens, positions) + generated;
+}
 size_t media_token_count(state &, const conversation &, const std::string &);
 class wire_json;
 void write_media_part(wire_json &, const ailo_content &, bool chat,
