@@ -394,6 +394,18 @@ void retained_history_and_pages(const char *model,
               output::send, &seen, &info, &error) == AILO_INVALID_ARGUMENT &&
           !info.stored && !info.started);
   }
+  const std::string nul_message =
+      R"({"items":[{"role":"user","content":"before\u0000after"}]})";
+  seen = {};
+  CHECK(ailo_client_conversation_create(tool.get(), nul_message.data(),
+                                        nul_message.size(), output::send, &seen,
+                                        &info, &error) == AILO_UNSUPPORTED &&
+        info.http_status == 400 && !info.stored && !info.started);
+  CHECK(ailo_client_conversation_items_create(
+            tool.get(), conversation.c_str(), nul_message.data(),
+            nul_message.size(), output::send, &seen, &info,
+            &error) == AILO_UNSUPPORTED &&
+        info.http_status == 400 && !info.stored && !info.started);
   const std::string interrupted =
       R"({"items":[{"type":"function_call","status":"incomplete","call_id":"partial","name":"lookup","arguments":"{"}]})";
   seen = {};

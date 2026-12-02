@@ -92,11 +92,7 @@ std::string content(const ailo_item &item, size_t &total, conversation &output,
                     "Request text is missing or exceeds 4 MiB");
     if (part.size) {
       const auto *bytes = static_cast<const char *>(part.data);
-      require_utf8(bytes, part.size);
-      if (std::memchr(bytes, 0, part.size))
-        throw failure(
-            AILO_UNSUPPORTED,
-            "This template adapter cannot represent embedded NUL text");
+      validate_conversation_text({bytes, part.size});
       if (std::string_view(bytes, part.size).find(prefix) !=
           std::string_view::npos)
         throw failure(AILO_INVALID_ARGUMENT,
@@ -108,6 +104,12 @@ std::string content(const ailo_item &item, size_t &total, conversation &output,
   return result;
 }
 } // namespace
+void validate_conversation_text(std::string_view text) {
+  require_utf8(text.data(), text.size());
+  if (text.find('\0') != std::string_view::npos)
+    throw failure(AILO_UNSUPPORTED,
+                  "This template adapter cannot represent embedded NUL text");
+}
 void validate_arguments(std::string_view value) {
   const auto first = value.find_first_not_of(" \t\r\n");
   if (first == std::string_view::npos || value[first] != '{')

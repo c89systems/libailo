@@ -26,6 +26,7 @@ struct conversation {
   std::vector<std::shared_ptr<const media_part>> media;
 };
 void validate_arguments(std::string_view arguments);
+void validate_conversation_text(std::string_view text);
 conversation prepare_conversation(const ailo_request &request,
                                   bool allow_pending = false,
                                   bool allow_unanswered_reasoning = false,

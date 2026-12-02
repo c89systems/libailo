@@ -361,6 +361,12 @@ void manage(state &self, ailo_conversation_action action, const char *id,
       const auto item = s->incoming.items[i]->view();
       if (item.kind == AILO_ITEM_FUNCTION_CALL)
         validate_arguments(item.arguments ? item.arguments : "");
+      for (size_t j = 0; j < item.content_count; ++j) {
+        const auto &part = item.content[j];
+        if (part.kind == AILO_CONTENT_TEXT && part.size)
+          validate_conversation_text(
+              {static_cast<const char *>(part.data), part.size});
+      }
       add(assigned, item);
     }
     bind(request, std::move(assigned));
