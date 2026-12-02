@@ -141,6 +141,11 @@ void media_state::load(state &self) {
     actual_device = "cpu";
   if (path.empty()) {
     auto options = source.value;
+    std::string resolved;
+    if (options.local_path && *options.local_path) {
+      resolved = resolve_local_path(options.local_path);
+      options.local_path = resolved.c_str();
+    }
     struct acquisition {
       state &self;
       ailo_model_progress callback;

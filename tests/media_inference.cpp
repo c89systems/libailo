@@ -410,6 +410,10 @@ int main(int argc, char **argv) {
               rejected.text.empty());
       }
     }
+    const auto projector_alias =
+        (std::filesystem::path(argv[6]) / "projector-alias.gguf").string();
+    if (vision && !std::filesystem::is_symlink(projector_alias))
+      std::filesystem::create_symlink(native.media->path, projector_alias);
     client.reset();
     cache.reset();
     std::puts("Closed original owners");
@@ -418,6 +422,11 @@ int main(int argc, char **argv) {
     // checkpoint.
     config.source.offline = media.projector.offline = 1;
     media.resolver = nullptr;
+    if (vision) {
+      media.projector = {};
+      media.projector.local_path = projector_alias.c_str();
+      media.projector.offline = 1;
+    }
     ok(ailo_cache_new(&cache_config, &cache_raw, &error), error);
     cache.reset(cache_raw);
     config.cache = cache.get();

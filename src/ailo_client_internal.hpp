@@ -61,6 +61,7 @@ struct source_copy {
   explicit source_copy(const ailo_model_source &source);
   ~source_copy();
 };
+std::string resolve_local_path(const std::string &path);
 
 struct logging_state;
 struct cache_state;

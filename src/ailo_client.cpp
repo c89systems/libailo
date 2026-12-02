@@ -74,14 +74,6 @@ ailo_model_source default_client_source(const ailo_client_config &config) {
   return config.source;
 }
 
-std::string resolve_local_path(const std::string &path) {
-  std::unique_ptr<char, decltype(&std::free)> resolved(
-      realpath(path.c_str(), nullptr), std::free);
-  if (!resolved)
-    throw failure(AILO_IO_FAILED, "Cannot resolve caller-owned local model");
-  return resolved.get();
-}
-
 unsigned gguf_shard_count(const std::string &path) {
   const std::unique_ptr<gguf_context, decltype(&gguf_free)> header(
       gguf_init_from_file(path.c_str(), {true, nullptr}), gguf_free);
@@ -132,6 +124,14 @@ void acquire_model(state &self) {
   }
 }
 } // namespace
+
+std::string resolve_local_path(const std::string &path) {
+  std::unique_ptr<char, decltype(&std::free)> resolved(
+      realpath(path.c_str(), nullptr), std::free);
+  if (!resolved)
+    throw failure(AILO_IO_FAILED, "Cannot resolve caller-owned local model");
+  return resolved.get();
+}
 
 source_copy::source_copy(const ailo_model_source &input)
     : value(input), local(copy_string(input.local_path)),
