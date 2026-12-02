@@ -2244,7 +2244,6 @@ static int new_handler(lua_State *L) {
   if (checked)
     return checked;
   luaL_checktype(L, 2, LUA_TTABLE);
-  config.client = owner->native;
   config.max_body_bytes = (size_t)integer(L, 2, "max_body_bytes");
   config.max_target_bytes = (size_t)integer(L, 2, "max_target_bytes");
   value = lua_newuserdatauv(L, sizeof(*value), 1);
@@ -2253,6 +2252,10 @@ static int new_handler(lua_State *L) {
   value->owner = owner;
   lua_pushvalue(L, 1);
   lua_setiuservalue(L, -2, 1);
+  checked = ready(L, owner);
+  if (checked)
+    return checked;
+  config.client = owner->native;
   status = ailo_handler_new(&config, &value->native, &error);
   if (status != AILO_OK)
     return failure(L, status, error.message);
@@ -2272,6 +2275,13 @@ static void handler_info(lua_State *L, const ailo_handler_info *out) {
   lua_pushboolean(L, out->aborted);
   lua_setfield(L, -2, "aborted");
 }
+static int handler_ready(lua_State *L, handler *value) {
+  if (!value->native)
+    return failure(L, AILO_INVALID_ARGUMENT, "handler is closed");
+  if (value->busy || value->owner->busy)
+    return failure(L, AILO_BUSY, "handler or receiver is active");
+  return 0;
+}
 static int handler_handle(lua_State *L) {
   static const char *names[] = {"begin", "write", "finish", "abort"};
   handler *value = luaL_checkudata(L, 1, HANDLER);
@@ -2281,11 +2291,9 @@ static int handler_handle(lua_State *L) {
   ailo_error error = {0};
   ailo_status status;
   work *storage;
-  int i, owner_index;
-  if (!value->native)
-    return failure(L, AILO_INVALID_ARGUMENT, "handler is closed");
-  if (value->busy || value->owner->busy)
-    return failure(L, AILO_BUSY, "handler or receiver is active");
+  int i, owner_index, checked = handler_ready(L, value);
+  if (checked)
+    return checked;
   luaL_checktype(L, 2, LUA_TTABLE);
   luaL_checktype(L, 3, LUA_TTABLE);
   for (i = 0; i < 4; ++i) {
@@ -2294,10 +2302,15 @@ static int handler_handle(lua_State *L) {
     lua_pop(L, 1);
   }
   memset(&request, 0, sizeof(request));
-  request.method = string(L, 2, "method");
-  request.target = string(L, 2, "target");
-  request.content_type = string(L, 2, "content_type");
-  request.content_encoding = string(L, 2, "content_encoding");
+  /* Keep strings from __index on the stack through the native call. */
+  lua_getfield(L, 2, "method");
+  request.method = luaL_optstring(L, -1, NULL);
+  lua_getfield(L, 2, "target");
+  request.target = luaL_optstring(L, -1, NULL);
+  lua_getfield(L, 2, "content_type");
+  request.content_type = luaL_optstring(L, -1, NULL);
+  lua_getfield(L, 2, "content_encoding");
+  request.content_encoding = luaL_optstring(L, -1, NULL);
   lua_getfield(L, 2, "body");
   request.body = luaL_optlstring(L, -1, "", &request.body_size);
   storage = new_work(L);
@@ -2305,6 +2318,10 @@ static int handler_handle(lua_State *L) {
   lua_setiuservalue(L, storage->index, 1);
   lua_getiuservalue(L, 1, 1);
   owner_index = lua_gettop(L);
+  /* Lua field lookups and allocations above can run user code. */
+  checked = handler_ready(L, value);
+  if (checked)
+    return checked;
   begin(L, value->owner, owner_index);
   value->busy = 1;
   transport.user_data = storage;

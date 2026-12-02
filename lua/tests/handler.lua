@@ -60,6 +60,25 @@ exercise{method='POST',target='/v1/chat/completions',content_type='application/j
 ok(handler:close());ok(receiver:close())
 value,err=handler:handle(request,{begin=function()end,write=function()end,finish=function()end,abort=function()end})
 assert(not value and err.code=='invalid_argument')
+do
+  local owner=ok(ailo.new{source={local_path=arg[1]},backend='cpu',lazy=true})
+  local closing=ok(owner:new_handler())
+  local transport=setmetatable({}, {__index=function(_,name)
+    if name=='begin'then ok(closing:close());ok(owner:close())end
+    return function()error('a closed handler must not dispatch')end
+  end})
+  local result,problem=closing._native:handle(request,transport)
+  assert(not result and problem.code=='invalid_argument' and problem.message=='handler is closed')
+end
+do
+  local owner=ok(ailo.new{source={local_path=arg[1]},backend='cpu',lazy=true})
+  local options=setmetatable({}, {__index=function(_,name)
+    if name=='max_body_bytes'then ok(owner:close())end
+    return 0
+  end})
+  local result,problem=owner._native:new_handler(options)
+  assert(not result and problem.code=='invalid_argument' and problem.message=='receiver is closed')
+end
 -- An otherwise unreachable receiver stays alive through the native owner pin.
 do
   local owner=ok(ailo.new{source={local_path=arg[1]},backend='cpu',lazy=true})
