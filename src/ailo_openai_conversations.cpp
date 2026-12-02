@@ -141,17 +141,22 @@ ailo_conversation_change change(openai_state &owner,
 }
 void write_state(state &self, record_transaction &tx, openai_state &owner,
                  const conversation_snapshot &s,
-                 const std::vector<ailo_item> &items) {
+                 const std::vector<ailo_item> &items, bool replaced_window) {
   wire_json out(tx.section(AILO_RECORD_CONVERSATION_STATE),
                 std::min(owner.record_limit, openai_replay_limit));
   out.object();
   state_header(out, s);
   transcript portable;
   const bool has_compaction = compacted(items);
-  if (has_compaction) {
+  if (has_compaction)
     portable = api_compacted_window(self, items, 0);
+  if (has_compaction || replaced_window) {
     out.key("ailo_model_identity");
     out.string(self.conversation_identity);
+  }
+  if (replaced_window) {
+    out.key("ailo_automatic");
+    out.boolean(true);
   }
   out.key("input");
   out.array();
@@ -176,6 +181,10 @@ void write_saved_state(record_transaction &tx, openai_state &owner,
   if (!input.record_identity.empty()) {
     saved.key("ailo_model_identity");
     saved.string(input.record_identity);
+  }
+  if (input.record_automatic) {
+    saved.key("ailo_automatic");
+    saved.boolean(true);
   }
   saved.key("input");
   saved.array();
@@ -309,11 +318,12 @@ void api_replay_conversation(state &self, openai_request &request,
                        snapshot.state_json.size(), self.id, "input");
   openai_request output(openai_protocol::responses, snapshot.state_json.data(),
                         snapshot.state_json.size(), self.id, "output");
-  if (compacted(prior.items)) {
+  if (prior.record_automatic || compacted(prior.items)) {
     self.ensure_loaded();
     identify_cache(self, true);
     snapshot.rebuild |= prior.record_identity != self.conversation_identity;
   }
+  snapshot.replacement_checkpoint = !snapshot.rebuild && prior.record_automatic;
   transcript merged;
   for (size_t i = 0; i < request.instruction_items; ++i)
     add(merged, request.items[i]);
@@ -559,6 +569,7 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     required(owner, item_id);
   const bool appending = action == AILO_CONVERSATION_APPEND;
   const bool additions = action == AILO_CONVERSATION_CREATE || appending;
+  bool imported_checkpoint = false;
   bool replaced_window = false;
   openai_request request(additions ? (action == AILO_CONVERSATION_CREATE
                                           ? openai_protocol::conversation
@@ -580,9 +591,18 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     }
     bind(request, std::move(assigned));
     validate_retained_media(self, request.items);
-    if (compacted(request.items))
+    imported_checkpoint = compacted(request.items);
+    if (imported_checkpoint)
       api_require_replay_storage(self, true);
     replaced_window = api_expand_compaction(self, request);
+    if (appending && imported_checkpoint && !replaced_window) {
+      // This complete standalone window was authenticated at its supplied
+      // offsets. Any archived canonical prefix would shift its bound positions.
+      query_history(owner, *s, nullptr, 1, false, [](const auto &) {
+        throw failure(AILO_INVALID_ARGUMENT,
+                      "Standalone compaction cannot follow archived input");
+      });
+    }
     api_expand_reasoning(self, request);
     // Validate the restored calls. An automatic window supersedes the saved
     // prefix.
@@ -596,15 +616,16 @@ void manage(state &self, ailo_conversation_action action, const char *id,
   std::unique_ptr<openai_request> saved_input;
   std::unique_ptr<openai_request> saved_output;
   if (action == AILO_CONVERSATION_UPDATE ||
-      (appending && !replaced_window &&
-       (request.items.empty() || (!s->rebuild && !compacted(request.items))))) {
+      (appending && !imported_checkpoint &&
+       (request.items.empty() || !s->rebuild))) {
     saved_input = std::make_unique<openai_request>(
         openai_protocol::responses, s->state_json.data(), s->state_json.size(),
         self.id, "input");
     // Keep an authenticated compacted prefix and append ordinary items after
     // its bound window. Uncompacted archives can still grow independently of
     // the inference checkpoint's byte budget.
-    if (appending && !request.items.empty() && !compacted(saved_input->items))
+    if (appending && !request.items.empty() && !saved_input->record_automatic &&
+        !compacted(saved_input->items))
       saved_input.reset();
   }
   if (saved_input) {
@@ -624,7 +645,10 @@ void manage(state &self, ailo_conversation_action action, const char *id,
       s->rebuild = true;
     }
   }
-  if ((appending && !saved_input) || action == AILO_CONVERSATION_DELETE_ITEM)
+  if (appending && imported_checkpoint)
+    s->rebuild = false;
+  else if ((appending && !saved_input) ||
+           action == AILO_CONVERSATION_DELETE_ITEM)
     s->rebuild = true;
   const std::vector<ailo_item> empty;
   const auto reserve = [&] {
@@ -641,7 +665,8 @@ void manage(state &self, ailo_conversation_action action, const char *id,
       write_saved_state(tx, owner, *s, *saved_input, *saved_output,
                         appending ? request.items : empty);
     else
-      write_state(self, tx, owner, *s, keep_checkpoint ? request.items : empty);
+      write_state(self, tx, owner, *s, keep_checkpoint ? request.items : empty,
+                  replaced_window);
     if (additions) {
       wire_json rows(tx.section(AILO_RECORD_CONVERSATION_ITEMS),
                      owner.record_limit);
@@ -653,12 +678,14 @@ void manage(state &self, ailo_conversation_action action, const char *id,
   };
   const bool keep_checkpoint =
       saved_input ||
-      (action == AILO_CONVERSATION_CREATE && !request.items.empty());
+      ((action == AILO_CONVERSATION_CREATE || imported_checkpoint) &&
+       !request.items.empty());
   auto tx = reserve();
   try {
     stage(*tx, keep_checkpoint);
   } catch (const failure &problem) {
-    if (!keep_checkpoint || problem.status != AILO_OUT_OF_RANGE)
+    if (!keep_checkpoint || imported_checkpoint ||
+        problem.status != AILO_OUT_OF_RANGE)
       throw;
     // Abort the failed transaction. Retry against the same revision
     // with an empty checkpoint, streaming the archive directly to its sink.

@@ -40,8 +40,8 @@ struct openai_request {
   bool automatic_compaction = false;
   bool compaction_trigger = false;
   std::string compaction_trigger_id;
-  bool record_automatic =
-      false; // authenticated private compaction payload only
+  // Authenticated automatic payload or active replacement conversation state.
+  bool record_automatic = false;
   bool record_deleted = false, record_rebuild = false,
        include_reasoning = false;
   uint64_t record_revision = 0, record_created = 0;

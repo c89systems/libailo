@@ -629,10 +629,17 @@ void import_checkpoint_conversation(const std::string &path,
       std::filesystem::remove_all(path, error);
     }
   } cleanup{work};
-  const std::string key = work + "/pouch.key";
-  profile.state_directory = work.c_str();
-  profile.encryption_key_file = key.c_str();
-  auto receiver = create(path, profile, owner, tool_template);
+  std::string store, key;
+  const auto use_store = [&](const char *name) {
+    store = work + "/" + name;
+    CHECK(std::filesystem::create_directory(store));
+    std::filesystem::permissions(store, std::filesystem::perms::owner_all);
+    key = store + "/pouch.key";
+    profile.state_directory = store.c_str();
+    profile.encryption_key_file = key.c_str();
+    return create(path, profile, owner, tool_template);
+  };
+  auto receiver = use_store("initial");
   std::string encoded;
   wire_json writer([&](const void *bytes, size_t size) {
     encoded.append(static_cast<const char *>(bytes), size);
@@ -671,13 +678,7 @@ void import_checkpoint_conversation(const std::string &path,
                 R"(","input":"Continue.","store":false,"max_output_tokens":2})",
             seen, info) == AILO_OK);
 
-  const std::string other_store = work + "/superseded";
-  CHECK(std::filesystem::create_directory(other_store));
-  std::filesystem::permissions(other_store, std::filesystem::perms::owner_all);
-  const std::string other_key = other_store + "/pouch.key";
-  profile.state_directory = other_store.c_str();
-  profile.encryption_key_file = other_key.c_str();
-  receiver = create(path, profile, owner, tool_template);
+  receiver = use_store("superseded");
   const auto handle = [&](const char *method, const std::string &target,
                           const std::string &json) {
     seen = {};
@@ -692,6 +693,38 @@ void import_checkpoint_conversation(const std::string &path,
       AILO_OK);
   const std::string path_items =
       std::string("/v1/conversations/") + info.id + "/items";
+  history standalone_source;
+  const auto compact = request(standalone_source.items, nullptr, true);
+  CHECK(handle("POST", "/v1/responses/compact", compact) == AILO_OK);
+  openai_request standalone(openai_protocol::responses, seen.bytes.data(),
+                            seen.bytes.size(), "local-model", "output");
+  CHECK(!standalone.items.empty() &&
+        standalone.items.front().kind == AILO_ITEM_COMPACTION);
+  std::string standalone_append;
+  wire_json standalone_json([&](const void *bytes, size_t size) {
+    standalone_append.append(static_cast<const char *>(bytes), size);
+  });
+  standalone_json.object();
+  standalone_json.key("items");
+  standalone_json.array();
+  for (const auto &item : standalone.items)
+    api_canonical_item(standalone_json, item);
+  standalone_json.end_array();
+  standalone_json.end_object();
+  standalone_json.finish();
+  CHECK(handle("POST", path_items, standalone_append) ==
+            AILO_INVALID_ARGUMENT &&
+        !info.stored && !info.started);
+  CHECK(handle("POST", "/v1/conversations", "{}") == AILO_OK);
+  const std::string empty_id = info.id;
+  CHECK(handle("POST", "/v1/conversations/" + empty_id + "/items",
+               standalone_append) == AILO_OK);
+  CHECK(
+      handle(
+          "POST", "/v1/responses",
+          "{\"conversation\":\"" + empty_id +
+              R"(","input":"Continue.","store":false,"max_output_tokens":2})") ==
+      AILO_OK);
   CHECK(handle("POST", path_items, "{\"items\":[" + encoded + "]}") == AILO_OK);
   CHECK(handle("GET", path_items + "/old_result", {}) == AILO_OK &&
         seen.bytes.find("old result") != std::string::npos);
@@ -700,6 +733,41 @@ void import_checkpoint_conversation(const std::string &path,
       handle(
           "POST", path_items,
           R"({"items":[{"type":"function_call_output","call_id":"call_pending","output":"new result"}]})") ==
+      AILO_OK);
+
+  receiver = use_store("large");
+  CHECK(
+      handle(
+          "POST", "/v1/conversations",
+          R"({"items":[{"id":"old_anchor","role":"user","content":"Archived note"}]})") ==
+      AILO_OK);
+  const std::string large_id = info.id;
+  const auto large_items = "/v1/conversations/" + large_id + "/items";
+  std::string rows = R"({"items":[{"role":"user","content":"Archived note"})";
+  for (size_t i = 1; i < 20; ++i)
+    rows += R"(,{"role":"user","content":"Archived note"})";
+  rows += "]}";
+  for (size_t i = 0; i < 4100; i += 20)
+    CHECK(handle("POST", large_items, rows) == AILO_OK);
+  CHECK(handle("POST", large_items, "{\"items\":[" + encoded + "]}") ==
+        AILO_OK);
+  CHECK(handle("GET", large_items + "/old_anchor", {}) == AILO_OK &&
+        seen.bytes.find("Archived note") != std::string::npos);
+  const auto respond = "{\"conversation\":\"" + large_id + "\",";
+  CHECK(
+      handle(
+          "POST", "/v1/responses",
+          respond +
+              R"("input":[{"type":"function_call_output","call_id":"call_pending","output":"ok"}],"store":false,"max_output_tokens":2})") ==
+      AILO_OK);
+  CHECK(handle("POST", large_items,
+               R"({"items":[{"role":"user","content":"Next turn"}]})") ==
+        AILO_OK);
+  CHECK(
+      handle(
+          "POST", "/v1/responses",
+          respond +
+              R"("input":"Continue.","store":false,"max_output_tokens":2})") ==
       AILO_OK);
 }
 void triggered_cases(const std::string &path, ailo_openai_config profile,

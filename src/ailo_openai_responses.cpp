@@ -767,6 +767,10 @@ class response_writer {
     if (conversation_state) {
       input.key("ailo_revision");
       input.number(conversation->revision + 1);
+      if (conversation->replacement_checkpoint) {
+        input.key("ailo_automatic");
+        input.boolean(true);
+      }
     }
     input.key("ailo_model_identity");
     input.string(self.conversation_identity);
@@ -1251,7 +1255,9 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
         api_require_replay_storage(call.self, conversation != nullptr);
       if (request.automatic_compaction || request.compaction_trigger)
         call.self.ensure_replay_compactor();
-      api_expand_compaction(call.self, request);
+      const bool replaced_window = api_expand_compaction(call.self, request);
+      if (conversation && replaced_window)
+        conversation->replacement_checkpoint = true;
       api_expand_reasoning(call.self, request);
       if (!request.automatic_compaction || request.compaction_trigger)
         output.preflight_retained_media(!request.compaction_trigger);

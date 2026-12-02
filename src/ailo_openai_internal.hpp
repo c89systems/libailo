@@ -74,7 +74,7 @@ struct conversation_snapshot {
   };
   std::string id;
   uint64_t created = 0, revision = 0;
-  bool deleted = false, rebuild = false;
+  bool deleted = false, rebuild = false, replacement_checkpoint = false;
   std::map<std::string, std::string> metadata;
   std::string state_json;
   transcript incoming;
