@@ -157,7 +157,9 @@ void media_state::load(state &self) {
   }
   if (!params.use_gpu)
     actual_device = "cpu";
-  if (path.empty()) {
+  // A retry can reach this point after acquisition succeeded and mtmd failed.
+  // Validate the configured source again before initializing a new context.
+  {
     auto options = source.value;
     std::string resolved;
     if (options.local_path && *options.local_path) {
@@ -188,22 +190,21 @@ void media_state::load(state &self) {
   }
   // Always bind actual bytes, even for local sources without supplied digests.
   digest = loaded_file_digest(self, path);
-  context.reset(mtmd_init_from_file(path.c_str(), self.model.get(), params));
+  decltype(context) loaded(
+      mtmd_init_from_file(path.c_str(), self.model.get(), params), mtmd_free);
   cancelled(self);
-  if (!context && params.use_gpu && config.backend == AILO_BACKEND_AUTO &&
+  if (!loaded && params.use_gpu && config.backend == AILO_BACKEND_AUTO &&
       device.empty()) {
     params.use_gpu = false;
     params.device = nullptr;
     actual_device = "cpu";
-    context.reset(mtmd_init_from_file(path.c_str(), self.model.get(), params));
+    loaded.reset(mtmd_init_from_file(path.c_str(), self.model.get(), params));
     cancelled(self);
   }
-  if (!context)
+  if (!loaded)
     throw failure(AILO_MODEL_FAILED,
                   "Matched multimodal encoder/projector setup failed");
-  if (!mtmd_support_vision(context.get()) &&
-      !mtmd_support_audio(context.get())) {
-    context.reset();
+  if (!mtmd_support_vision(loaded.get()) && !mtmd_support_audio(loaded.get())) {
     throw failure(AILO_UNSUPPORTED,
                   "Projector has no supported input modality");
   }
@@ -214,13 +215,13 @@ void media_state::load(state &self) {
       header ? gguf_find_key(header.get(), "clip.audio.projector_type") : -1;
   llama_token marker = LLAMA_TOKEN_NULL;
   asr_output =
-      !mtmd_support_vision(context.get()) &&
-      mtmd_support_audio(context.get()) &&
+      !mtmd_support_vision(loaded.get()) && mtmd_support_audio(loaded.get()) &&
       metadata(self.model.get(), "general.architecture") == "qwen3vl" &&
       key >= 0 && gguf_get_kv_type(header.get(), key) == GGUF_TYPE_STRING &&
       !std::strcmp(gguf_get_val_str(header.get(), key), "qwen3a") &&
       llama_tokenize(llama_model_get_vocab(self.model.get()), "<asr_text>", 10,
                      &marker, 1, false, true) == 1;
+  context = std::move(loaded);
 }
 
 std::shared_ptr<transcript> resolve_media(state &self,

@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
@@ -352,6 +353,37 @@ int main(int argc, char **argv) {
       std::fflush(stdout);
       std::fflush(stderr);
       CHECK(fstat(quiet.file, &captured) == 0 && captured.st_size == 0);
+    }
+    {
+      capture quiet(quiet_path.c_str());
+      const auto path = std::string(argv[2]) + "/retry-projector.gguf";
+      const auto copy = [&](const std::string &source) {
+        std::filesystem::copy_file(
+            source, path, std::filesystem::copy_options::overwrite_existing);
+      };
+      copy(argv[1]);
+      const char *checksums[] = {
+          "e32806b9651b70b20c6109e4f4aab9e8ef0099108b69a1214e937f8ef1a77668"};
+      config.lazy = 1;
+      media.projector.local_path = path.c_str();
+      media.projector.sha256 = checksums;
+      media.projector.sha256_count = 1;
+      ailo_client *raw = nullptr;
+      CHECK(ailo_client_new(&config, &raw, &error) == AILO_OK);
+      std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> client(
+          raw, ailo_client_destroy);
+      const auto load = [&] {
+        char *card = nullptr;
+        const auto status = client->model_card(client.get(), &card, &error);
+        ailo_string_free(card);
+        return status;
+      };
+      CHECK(load() == AILO_MODEL_FAILED);
+      copy(std::string(argv[1]) + ".unsupported");
+      CHECK(load() == AILO_DOWNLOAD_FAILED);
+      CHECK(std::strstr(error.message, "SHA-256 mismatch"));
+      copy(argv[1]);
+      CHECK(load() == AILO_MODEL_FAILED);
     }
     std::puts("Media parsing, decoding, ownership, limits, resolver "
               "cancellation and projector rejection passed");
