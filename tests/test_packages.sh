@@ -6,9 +6,10 @@ root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 preset=$1
 shift
 mode=("$@")
-mkdir -p "$root/build/tests"
+mkdir -p "$root/build/tests" "$root/build/packaging"
 work=$(mktemp -d "$root/build/tests/packages.XXXXXXXX")
-trap 'cmake -E rm -rf "$work"' EXIT
+stage=$(mktemp -d "$root/build/packaging/release-matrix.XXXXXXXX")
+trap 'cmake -E rm -r "$work" "$stage"' EXIT
 package_command() {
   env -u PRESET -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
     make -C "$root" --no-print-directory -n package "$@"
@@ -21,9 +22,19 @@ if "$root/scripts/package.sh" --preset cpu --output-directory "$work/cpu-release
 fi
 rg -Fq 'require the canonical target release preset' "$work/result"
 [[ ! -e "$work/cpu-release" ]]
-mkdir "$work/first" "$work/second"
-(umask 022; "$root/scripts/package.sh" --development --no-build --preset "$preset" --output-directory "$work/first" "${mode[@]}")
-(umask 077; "$root/scripts/package.sh" --development --no-build --preset "$preset" --output-directory "$work/second" "${mode[@]}")
+if "$root/scripts/package.sh" --development --no-build --matrix-stage \
+    --preset "$preset" --output-directory "$work/wrong-stage" >"$work/result" 2>&1; then
+  printf 'package-test: matrix packaging accepted a public output directory\n' >&2; exit 1
+fi
+rg -Fq 'matrix staging requires a private release-matrix directory' "$work/result"
+[[ ! -e "$work/wrong-stage" ]]
+mkdir "$work/first"
+(umask 022; "$root/scripts/package.sh" --development --no-build --preset "$preset" \
+  --output-directory "$work/first" "${mode[@]}") >"$work/standalone.log" 2>&1 ||
+  { cat "$work/standalone.log"; exit 1; }
+(umask 077; "$root/scripts/package.sh" --development --no-build --matrix-stage \
+  --preset "$preset" --output-directory "$stage" "${mode[@]}") >"$work/staged.log" 2>&1 ||
+  { cat "$work/staged.log"; exit 1; }
 version=$("$root/scripts/release_version.sh")
 target=$(sed -n 's/^target=//p' "$root/build/$preset/install/test-settings.txt")
 name="libailo-$version-$target.tar.gz"
@@ -33,6 +44,10 @@ if [[ ${#mode[@]} -gt 0 ]]; then
   server="ailo-$version-x86_64-linux-musl.tar.gz"
   artifacts=("$server" "$name")
   stale_source=$server
+  rg -Fq "Verified static server archive $server" "$work/standalone.log"
+  if rg -Fq "Verified static server archive $server" "$work/staged.log"; then
+    printf 'package-test: matrix packaging repeated the final server verification\n' >&2; exit 1
+  fi
   printf '%s\n' "$name" >"$work/sdk-only"
   if "$root/scripts/package_checksums.sh" "$work/first" "$version" "$work/sdk-only" >"$work/result" 2>&1; then
     printf 'package-test: an unlisted server archive was accepted\n' >&2; exit 1
@@ -53,11 +68,12 @@ if [[ ${#mode[@]} -gt 0 ]]; then
   rg -q '/bin/ailo$' "$work/result"
   rg -q '/share/doc/ailo-server/README.md$' "$work/result"
 fi
-for artifact in "${artifacts[@]}"; do cmp "$work/first/$artifact" "$work/second/$artifact"; done
+for artifact in "${artifacts[@]}"; do cmp "$work/first/$artifact" "$stage/$artifact"; done
 printf '%s\n' "${artifacts[@]}" > "$work/artifacts"
+"$root/scripts/package_checksums.sh" "$stage" "$version" "$work/artifacts"
+"$root/scripts/verify_release_artifacts.sh" "$stage/libailo-$version-CHECKSUMS"
 "$root/scripts/package_checksums.sh" "$work/first" "$version" "$work/artifacts"
 manifest="$work/first/libailo-$version-CHECKSUMS"
-"$root/scripts/verify_release_artifacts.sh" "$manifest"
 if "$root/scripts/release_upload_files.sh" "$manifest" >"$work/upload-set" 2>"$work/result"; then
   printf 'package-test: incomplete release upload was accepted\n' >&2; exit 1
 fi

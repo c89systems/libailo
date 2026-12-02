@@ -6,6 +6,7 @@ root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 preset=
 development=false
 no_build=false
+matrix_stage=false
 server_mode=none
 output_directory=
 while [[ $# -gt 0 ]]; do
@@ -13,6 +14,7 @@ while [[ $# -gt 0 ]]; do
     --preset) [[ $# -ge 2 ]] || exit 2; preset=$2; shift 2 ;;
     --development) development=true; shift ;;
     --no-build) no_build=true; shift ;;
+    --matrix-stage) matrix_stage=true; shift ;;
     --server|--with-server)
       [[ "$server_mode" == none ]] || { printf 'package: select one server packaging mode\n' >&2; exit 2; }
       server_mode=$1
@@ -47,6 +49,12 @@ output_directory=$(realpath -m -- "$output_directory")
 case "$output_directory" in "$root/build/"*|"$root/dist") ;; *) printf 'package: output must be repository build/ or dist/\n' >&2; exit 2 ;; esac
 if "$development" && [[ "$output_directory" != "$root/build/"* ]]; then
   printf 'package: development artifacts cannot enter dist/\n' >&2; exit 2
+fi
+if "$matrix_stage" &&
+    [[ "${output_directory%/*}" != "$root/build/packaging" ||
+       "${output_directory##*/}" != release-matrix.???????? || ! -d "$output_directory" ]]; then
+  printf 'package: matrix staging requires a private release-matrix directory\n' >&2
+  exit 2
 fi
 if ! "$no_build"; then "$root/scripts/build.sh" --preset "$preset" "${build_options[@]}"; fi
 binary="$root/build/$preset"
@@ -115,10 +123,14 @@ pack() {
     find . -type f ! -name PACKAGE-MANIFEST.sha256 -printf '%P\n' | LC_ALL=C sort | while IFS= read -r file; do sha256sum -- "$file"; done
   ) > "$prefix/PACKAGE-MANIFEST.sha256"
   tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner -C "$work" -cf - "$name" | gzip -n > "$work/$name.tar.gz"
-  if [[ "$component" == ailo-server ]]; then
-    "$root/scripts/verify_server_archive.sh" "$work/$name.tar.gz" >&2
-  elif ! "$development"; then
-    "$root/scripts/verify_sdk_archive.sh" "$work/$name.tar.gz" >&2
+  # The matrix verifies its private, checksum-listed set before moving any
+  # staged archive to the public output directory.
+  if ! "$matrix_stage"; then
+    if [[ "$component" == ailo-server ]]; then
+      "$root/scripts/verify_server_archive.sh" "$work/$name.tar.gz" >&2
+    elif ! "$development"; then
+      "$root/scripts/verify_sdk_archive.sh" "$work/$name.tar.gz" >&2
+    fi
   fi
   archives+=("$name.tar.gz")
 }

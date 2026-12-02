@@ -21,10 +21,11 @@ else
   output="$root/dist"
 fi
 mkdir -p "$output" "$root/build/packaging"
-list=$(mktemp "$root/build/packaging/matrix.XXXXXXXX")
-trap 'cmake -E rm -f "$list"' EXIT
+stage=$(mktemp -d "$root/build/packaging/release-matrix.XXXXXXXX")
+trap 'cmake -E rm -r "$stage"' EXIT
+list="$stage/expected-artifacts"
 for target in x86_64-linux-gnu x86_64-linux-musl aarch64-linux-gnu aarch64-linux-musl arm64-apple-darwin; do
-  opts=(--preset "$target-release" --output-directory "$output")
+  opts=(--preset "$target-release" --matrix-stage --output-directory "$stage")
   if "$development"; then opts+=(--development); fi
   if [[ "$target" == x86_64-linux-musl ]]; then opts+=(--with-server); fi
   "$root/scripts/package.sh" "${opts[@]}"
@@ -46,16 +47,32 @@ done
 # Existing four-target QEMU scalar/bridge coverage is mandatory, never a skip.
 "$root/scripts/test_scalar_matrix.sh"
 if "$development"; then
-  "$root/scripts/package_source.sh" --development --output "$output/libailo-$version.tar.gz"
-  "$root/scripts/package_lua.sh" --development --output-directory "$output"
+  "$root/scripts/package_source.sh" --development --output "$stage/libailo-$version.tar.gz"
+  "$root/scripts/package_lua.sh" --development --output-directory "$stage"
 else
-  "$root/scripts/package_source.sh" --output "$output/libailo-$version.tar.gz"
-  "$root/scripts/package_lua.sh" --output-directory "$output"
+  "$root/scripts/package_source.sh" --output "$stage/libailo-$version.tar.gz"
+  "$root/scripts/package_lua.sh" --output-directory "$stage"
 fi
-"$root/scripts/test_release_from_source.sh" "$output/libailo-$version.tar.gz"
+"$root/scripts/test_release_from_source.sh" "$stage/libailo-$version.tar.gz"
 printf 'libailo-%s.tar.gz\nlua-ailo-%s.tar.gz\nlua-ailo-%s-1.rockspec\nlua-ailo-%s-1.src.rock\n' "$version" "$version" "$version" "$version" >> "$list"
-"$root/scripts/package_checksums.sh" "$output" "$version" "$list"
+manifest="libailo-$version-CHECKSUMS"
+"$root/scripts/package_checksums.sh" "$stage" "$version" "$list"
 verify=()
 if ! "$development"; then verify+=(--release); fi
-"$root/scripts/verify_release_artifacts.sh" "${verify[@]}" "$output/libailo-$version-CHECKSUMS"
+"$root/scripts/verify_release_artifacts.sh" "${verify[@]}" "$stage/$manifest"
+
+shopt -s nullglob
+for prior in "$output/"ailo-*.tar.gz "$output/"libailo-*.tar.gz "$output/"lua-ailo-*.tar.gz \
+    "$output/"lua-ailo-*.rockspec "$output/"lua-ailo-*.src.rock "$output/"libailo-*-CHECKSUMS; do
+  name=${prior##*/}
+  if [[ ! -f "$prior" || -L "$prior" ]] ||
+      { [[ "$name" != "$manifest" ]] && ! rg -Fxq -- "$name" "$list"; }; then
+    printf 'release-matrix: stale or invalid output %s\n' "$prior" >&2
+    exit 1
+  fi
+done
+while IFS= read -r name; do
+  mv -fT -- "$stage/$name" "$output/$name"
+done <"$list"
+mv -fT -- "$stage/$manifest" "$output/$manifest"
 printf 'Four Linux SDKs, the Apple Silicon SDK, and the static musl server verified\n'
