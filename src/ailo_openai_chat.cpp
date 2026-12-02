@@ -462,9 +462,11 @@ class chat_writer {
       record->commit(self);
       info.stored = 1;
     }
-    if (!request.streaming)
+    if (!request.streaming) {
+      if (!record)
+        result_json([](const void *, size_t) {}, self.openai->wire_limit);
       result_json(sink, self.openai->wire_limit);
-    else {
+    } else {
       for (candidate = 0; candidate < choices.size(); ++candidate)
         chunk([](wire_json &) {}, nullptr, choices[candidate].finish);
       if (request.include_usage)

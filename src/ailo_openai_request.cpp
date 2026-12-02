@@ -96,7 +96,7 @@ struct item {
   std::vector<call> calls;
   bool has_content = false, content_null = false, has_arguments = false,
        has_encrypted = false, has_calls = false, has_summary = false;
-  bool encrypted_null = false, has_name = false;
+  bool encrypted_null = false, has_name = false, has_refusal = false;
   bool content_string = false;
   bool trigger_extra_fields = false;
 };
@@ -544,6 +544,9 @@ class decoder {
         m.has_calls = true;
         if (k != kind::null)
           expect(k, kind::array);
+      } else if (chat && field == "refusal") {
+        expect(k, kind::null);
+        m.has_refusal = true;
       } else {
         expect(k, kind::string);
         if (field == "role")
@@ -1206,8 +1209,8 @@ class decoder {
         }
       } else if (m.type.empty() || m.type == "message") {
         if ((!chat && (m.content_field == "output" || !m.name.empty())) ||
-            (m.content_null && m.role != "assistant") ||
-            (m.has_calls && m.role != "assistant"))
+            ((m.content_null || m.has_calls || m.has_refusal) &&
+             m.role != "assistant"))
           invalid("Message contains incompatible content or call fields");
         if (m.has_arguments || m.has_encrypted ||
             (!m.call_id.empty() && m.role != "tool"))

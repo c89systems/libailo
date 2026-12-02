@@ -469,6 +469,24 @@ void live_output_with_small_record_quota(const char *model) {
                                    &error) == AILO_OK);
   valid_json(seen.bytes);
   CHECK(seen.bytes.size() > api.max_record_bytes && !info.stored);
+  const std::string message_key = "\"message\":";
+  const auto message_at = seen.bytes.find(message_key);
+  CHECK(message_at != std::string::npos);
+  const auto start = message_at + message_key.size();
+  const auto end = seen.bytes.find(",\"finish_reason\":", start);
+  CHECK(end != std::string::npos);
+  const auto assistant = seen.bytes.substr(start, end - start);
+  CHECK(assistant.find("\"refusal\":null") != std::string::npos);
+  const auto next =
+      R"({"model":"local-model","messages":[{"role":"user","content":"Hi"},)" +
+      assistant +
+      R"(,{"role":"user","content":"Continue"}],"store":false,"max_completion_tokens":2,"temperature":0})";
+  seen = {};
+  CHECK(receiver->chat_completions(receiver.get(), next.data(), next.size(),
+                                   output::send, &seen, &info,
+                                   &error) == AILO_OK);
+  valid_json(seen.bytes);
+  CHECK(info.started && info.run.completed_candidates == 1 && !info.stored);
 
   const std::string response =
       R"({"input":"Hi","store":false,"max_output_tokens":2,"temperature":0})";
@@ -489,6 +507,21 @@ void live_output_with_small_record_quota(const char *model) {
         frames.front().second.size() > api.max_record_bytes &&
         frames.back().first == "response.incomplete" && !info.stored);
   CHECK(repo.reserves == 0);
+
+  auto &config = *static_cast<ailo::client::state *>(receiver->state)->openai;
+  const auto wire_limit = config.wire_limit;
+  config.wire_limit = api.max_record_bytes;
+  for (const bool use_chat : {true, false}) {
+    const auto &body = use_chat ? chat : response;
+    const auto call =
+        use_chat ? receiver->chat_completions : receiver->responses;
+    seen = {};
+    CHECK(call(receiver.get(), body.data(), body.size(), output::send, &seen,
+               &info, &error) == AILO_OUT_OF_RANGE);
+    CHECK(info.http_status >= 400 && !info.started && !info.stored &&
+          seen.bytes.empty() && repo.reserves == 0);
+  }
+  config.wire_limit = wire_limit;
 
   auto stored_chat = chat;
   stored_chat.replace(stored_chat.find("false"), 5, "true");

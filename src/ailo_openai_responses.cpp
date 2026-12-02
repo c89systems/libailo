@@ -828,13 +828,13 @@ class response_writer {
     const char *status = info.run.finish_reason == AILO_FINISH_LENGTH
                              ? "incomplete"
                              : "completed";
+    if (record ? request.streaming || !store : !request.streaming) {
+      // Check the final wire representation without emitting or retaining
+      // it. Previewing leaves the delivery cursor and sequence unchanged.
+      auto preview_sequence = sequence;
+      emit_completion(status, &preview_sequence);
+    }
     if (record) {
-      if (request.streaming || !store) {
-        // Check the final wire representation without emitting or retaining
-        // it. Previewing leaves the delivery cursor and sequence unchanged.
-        auto preview_sequence = sequence;
-        emit_completion(status, &preview_sequence);
-      }
       identify_cache(self, true);
       const auto checkpoint_limit =
           std::min(self.openai->record_limit, openai_replay_limit);
