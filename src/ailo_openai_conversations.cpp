@@ -542,13 +542,14 @@ void manage(state &self, ailo_conversation_action action, const char *id,
       add(assigned, s->incoming.items[i]->view());
     }
     bind(request, std::move(assigned));
-    validate_tool_history(owner, *s, request.items,
-                          action == AILO_CONVERSATION_APPEND);
     validate_retained_media(self, request.items);
     if (compacted(request.items))
       api_require_replay_storage(self, true);
     api_expand_compaction(self, request);
     api_expand_reasoning(self, request);
+    // A result can follow a call carried by the authenticated checkpoint.
+    validate_tool_history(owner, *s, request.items,
+                          action == AILO_CONVERSATION_APPEND);
   }
   if (action == AILO_CONVERSATION_DELETE) {
     s->deleted = true;

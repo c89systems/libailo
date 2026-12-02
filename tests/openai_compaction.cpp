@@ -3,7 +3,9 @@
 #include "ailo_openai_internal.hpp"
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -614,6 +616,52 @@ void reasoning_cases(const std::string &base, ailo_openai_config profile,
   CHECK(generate(receiver.get(), legacy, seen, info) == AILO_OK &&
         seen.bytes.find("\"encrypted_content\":\"") != std::string::npos);
 }
+void import_checkpoint_conversation(const std::string &path,
+                                    ailo_openai_config profile,
+                                    ailo_compactor *owner,
+                                    const ailo_item &checkpoint) {
+  std::string work = path + "-conversation.XXXXXX";
+  CHECK(mkdtemp(work.data()));
+  struct directory {
+    const std::string &path;
+    ~directory() {
+      std::error_code error;
+      std::filesystem::remove_all(path, error);
+    }
+  } cleanup{work};
+  const std::string key = work + "/pouch.key";
+  profile.state_directory = work.c_str();
+  profile.encryption_key_file = key.c_str();
+  auto receiver = create(path, profile, owner, tool_template);
+  std::string encoded;
+  wire_json writer([&](const void *bytes, size_t size) {
+    encoded.append(static_cast<const char *>(bytes), size);
+  });
+  api_canonical_item(writer, checkpoint);
+  writer.finish();
+  output seen;
+  ailo_api_info info{};
+  const auto import = [&](const char *id) {
+    seen = {};
+    const auto json = "{\"items\":[" + encoded +
+                      R"(,{"type":"function_call_output","call_id":")" + id +
+                      R"(","output":"ok"}]})";
+    return ailo_client_conversation_create(receiver.get(), json.data(),
+                                           json.size(), output::send, &seen,
+                                           &info, &error);
+  };
+  CHECK(import("unknown") == AILO_INVALID_ARGUMENT && !info.stored &&
+        !info.started);
+  CHECK(import("call_pending") == AILO_OK && info.stored && info.started);
+  const std::string id = info.id;
+  receiver = create(path, profile, owner, tool_template);
+  seen = {};
+  CHECK(generate(
+            receiver.get(),
+            "{\"conversation\":\"" + id +
+                R"(","input":"Continue.","store":false,"max_output_tokens":2})",
+            seen, info) == AILO_OK);
+}
 void triggered_cases(const std::string &path, ailo_openai_config profile,
                      ailo_compactor *owner) {
   auto receiver = create(path, profile, owner);
@@ -636,11 +684,20 @@ void triggered_cases(const std::string &path, ailo_openai_config profile,
         !info.run.usage.compaction_passes &&
         seen.bytes.find("\"call_id\":\"call_pending\"") != std::string::npos);
   pending.resize(pending.size() - 2);
-  pending += R"(,{"type":"compaction_trigger"}],"stream":true,"store":false})";
+  pending +=
+      R"(,{"type":"compaction_trigger"}],"stream":true,"store":false,"stream_options":{"include_obfuscation":false}})";
   seen = {};
   CHECK(generate(pending_client.get(), pending, seen, info) == AILO_OK &&
         !info.run.usage.compaction_passes &&
         seen.bytes.find("event: response.completed") != std::string::npos);
+  const auto pending_result = terminal(seen.bytes);
+  openai_request pending_checkpoint(
+      openai_protocol::responses, pending_result.data(), pending_result.size(),
+      "local-model", "output");
+  CHECK(pending_checkpoint.items.size() == 1 &&
+        pending_checkpoint.items[0].kind == AILO_ITEM_COMPACTION);
+  import_checkpoint_conversation(path, profile, owner,
+                                 pending_checkpoint.items[0]);
   seen = {};
   seen.info = &info;
   CHECK(generate(receiver.get(), body(source.items), seen, info) == AILO_OK);
