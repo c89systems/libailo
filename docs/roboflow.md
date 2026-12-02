@@ -61,5 +61,6 @@ referencing release [v1.8.5](https://github.com/roboflow/inference/tree/b044636e
   fixtures using `tests/roboflow-reference-requirements.txt`; it is not a runtime dependency.
 
 Keep this document small. OpenAPI describes the implemented compatibility
-profile; it must not advertise unrelated Roboflow platform endpoints or options
-that the handler cannot implement.
+profile. With a resolver, the handler serves the checked-in specification.
+The standalone server and other handlers without a resolver describe image
+uploads only.

@@ -359,7 +359,11 @@ void references(const rf::value &node, const rf::value &root) {
       references(item, root);
 }
 void openapi_contract(const char *path) {
-  handler h;
+  ailo_roboflow_config options{};
+  options.resolver = [](void *, ailo_media_reference, const char *, size_t,
+                        long, ailo_media_sink, void *,
+                        ailo_error *) { return AILO_UNSUPPORTED; };
+  handler h(options);
   receiver response;
   ok(h.invoke(response, "GET", "/openapi.json"), h.error);
   require(response.body == read(path),
@@ -385,6 +389,25 @@ void openapi_contract(const char *path) {
         "OpenAPI route is not dispatched");
   }
   require(operations == 10, "OpenAPI operation inventory");
+  handler uploads;
+  receiver response_upload;
+  ok(uploads.invoke(response_upload, "GET", "/openapi.json"), uploads.error);
+  const auto upload = response_upload.json();
+  references(upload, upload);
+  const auto &legacy = upload.at("paths").at("/{project}/{version}");
+  require(!rf::field(legacy, "get") && rf::field(legacy, "post"),
+          "URL-only GET is absent from the upload profile");
+  for (const auto &parameter : legacy.at("parameters").elements)
+    require(parameter.at("name").str() != "image", "URL query is unsupported");
+  const auto &types = upload.at("components")
+                          .at("schemas")
+                          .at("Image")
+                          .at("properties")
+                          .at("type")
+                          .at("enum")
+                          .elements;
+  require(types.size() == 1 && types.front().str() == "base64",
+          "Only base64 image objects are supported");
 }
 void contract() {
   parser_contract();

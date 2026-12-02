@@ -614,7 +614,10 @@ ailo_status dispatch(call &c, const ailo_http_request &request) {
   }
   case op::openapi:
     c.begin(200);
-    c.write(rf::openapi, sizeof(rf::openapi) - 1);
+    if (config.resolver)
+      c.write(rf::openapi, sizeof(rf::openapi) - 1);
+    else
+      c.write(rf::openapi_upload, sizeof(rf::openapi_upload) - 1);
     break;
   case op::registry:
     registry(c);

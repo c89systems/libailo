@@ -222,7 +222,11 @@ if ((${#vision_models[@]})); then
   request 200 "$alice" /info
   jq -e '.name == "libailo"' "$work/body" >/dev/null
   request 200 "$alice" /openapi.json
-  jq -e '.paths["/infer/object_detection"].post' "$work/body" >/dev/null
+  jq -e '.paths["/infer/object_detection"].post.operationId and
+    (.paths["/{project}/{version}"] |
+      (has("get") | not) and .post.requestBody.required and
+      all(.parameters[]; .name != "image")) and
+    (.components.schemas.Image.properties.type.enum == ["base64"])' "$work/body" >/dev/null
   request 200 "$alice" /model/registry
   jq -e '.models | length == 0' "$work/body" >/dev/null
   base64 -w0 -- "$vision_image" >"$work/image.b64"

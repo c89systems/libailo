@@ -181,6 +181,7 @@
         {
           "name": "image",
           "in": "query",
+          "description": "Image URL as an alternative to the request body.",
           "schema": {
             "type": "string",
             "format": "uri"
@@ -253,7 +254,7 @@
       },
       "post": {
         "operationId": "legacy_post",
-        "description": "Infer from raw JPEG/PNG, raw base64, a multipart file part, or the image URL query parameter.",
+        "description": "Infer from raw JPEG/PNG, raw base64, or a multipart file part.",
         "requestBody": {
           "content": {
             "image/jpeg": {
