@@ -613,9 +613,31 @@ static void *train_worker(void *data) {
   return NULL;
 }
 
+static void capture_startup_disconnect(const char *ready_path) {
+  ailo_audio_capture *capture = NULL;
+  ailo_error error = {0};
+  ailo_status status = AILO_OK;
+  float sample;
+  size_t frames;
+  unsigned attempt;
+  FILE *ready;
+  CHECK(ailo_audio_capture_open(&capture, &error) == AILO_OK);
+  CHECK(capture->read(capture, &sample, 1, &frames, 250, &error) == AILO_OK &&
+        frames == 0);
+  ready = fopen(ready_path, "w");
+  CHECK(ready && fclose(ready) == 0);
+  for (attempt = 0; attempt < 8 && status == AILO_OK; ++attempt) {
+    status = capture->read(capture, &sample, 1, &frames, 250, &error);
+    CHECK(frames == 0);
+  }
+  CHECK(status == AILO_IO_FAILED && strstr(error.message, "disconnected"));
+  capture->close(capture);
+}
 int main(int argc, char **argv) {
   if (argc == 1)
     arguments();
+  else if (argc == 3 && strcmp(argv[1], "--capture-startup-disconnect") == 0)
+    capture_startup_disconnect(argv[2]);
   else if (argc == 5 && strcmp(argv[1], "--capture-drain") == 0 &&
            strcmp(argv[4], "--mix") == 0)
     drain_capture(argv[2], argv[3]);

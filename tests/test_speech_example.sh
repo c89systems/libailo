@@ -41,6 +41,26 @@ for ((i=0; i<60; ++i)); do
 done
 [[ -S "$work/pipewire-0" ]]
 
+if [[ "$mode" == startup-disconnect ]]; then
+  # With no session manager or source, capture can connect to the core but
+  # cannot enter STREAMING. Disconnect once the reader proves it is waiting.
+  "$example" --capture-startup-disconnect "$work/capture-ready" \
+    >"$work/transcript" 2>"$work/listener.log" &
+  listener=$!
+  for ((i=0; i<80; ++i)); do
+    [[ ! -f "$work/capture-ready" ]] || break
+    kill -0 "$listener" || fail_transcript "Capture exited before startup"
+    sleep 0.05
+  done
+  [[ -f "$work/capture-ready" ]] || fail_transcript "Capture startup timed out"
+  kill "$server"
+  wait "$server" || :
+  server=
+  wait "$listener" || fail_transcript "Capture did not report the disconnect"
+  listener=
+  exit 0
+fi
+
 wireplumber --profile=policy >"$work/manager.log" 2>&1 &
 manager=$!
 arguments=("$model")

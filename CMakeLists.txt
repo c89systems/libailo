@@ -463,10 +463,20 @@ if(AILO_BUILD_TESTS AND NOT APPLE)
     list(APPEND speech_backends vulkan)
   endif()
   set(ailo_turn_fixture "${AILO_DEPENDENCY_BUILD_ROOT}/parakeet/source/tests/fixtures/two_speakers.wav")
+  if(AILO_BUILD_STATIC AND NOT CMAKE_CROSSCOMPILING)
+    find_program(ailo_drain_pipewire pipewire)
+    if(ailo_drain_pipewire)
+      add_test(NAME speech-capture-startup-disconnect
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_speech_example.sh"
+          $<TARGET_FILE:ailo_speech_static_test> "" ""
+          "${CMAKE_CURRENT_BINARY_DIR}" "" "" "" "" "" "" startup-disconnect)
+      set_tests_properties(speech-capture-startup-disconnect
+        PROPERTIES TIMEOUT 15 LABELS "speech;pipewire;integration" RUN_SERIAL true)
+    endif()
+  endif()
   if(AILO_BUILD_STATIC AND NOT CMAKE_CROSSCOMPILING AND AILO_SPEECH_TEST_EOU_MODEL AND AILO_SPEECH_TEST_VAD AND EXISTS "${ailo_turn_fixture}")
     find_program(ailo_drain_ffmpeg ffmpeg)
     find_program(ailo_drain_dbus dbus-run-session)
-    find_program(ailo_drain_pipewire pipewire)
     find_program(ailo_drain_wireplumber wireplumber)
     if(ailo_drain_ffmpeg AND ailo_drain_dbus AND ailo_drain_pipewire AND ailo_drain_wireplumber)
       add_test(NAME speech-live-capture-drain

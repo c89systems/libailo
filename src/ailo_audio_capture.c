@@ -25,7 +25,6 @@ struct audio_capture_state {
   size_t read_at;
   size_t queued;
   const char *failure;
-  int streaming;
   int running;
 };
 
@@ -39,12 +38,10 @@ static void capture_fail(struct audio_capture_state *capture,
 static void capture_state(void *user, enum pw_stream_state previous,
                           enum pw_stream_state state, const char *error) {
   struct audio_capture_state *capture = user;
-  (void)previous;
   (void)error;
-  if (state == PW_STREAM_STATE_STREAMING)
-    capture->streaming = 1;
   if (state == PW_STREAM_STATE_ERROR ||
-      (state == PW_STREAM_STATE_UNCONNECTED && capture->streaming))
+      (state == PW_STREAM_STATE_UNCONNECTED &&
+       previous != PW_STREAM_STATE_UNCONNECTED))
     capture_fail(capture, "PipeWire input disconnected");
 }
 
