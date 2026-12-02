@@ -24,6 +24,34 @@ struct failure : std::runtime_error {
       : std::runtime_error(message), status(code) {}
 };
 
+// Receiver callbacks may call back into the same shell on the owning thread.
+// The recursive mutex makes that attempt defined; the receiver still returns
+// BUSY instead of admitting the nested operation.
+class receiver_mutex {
+  std::recursive_mutex mutex;
+  bool active = false;
+
+public:
+  void lock() {
+    mutex.lock();
+    active = true;
+  }
+  bool try_lock() {
+    if (!mutex.try_lock())
+      return false;
+    if (active) {
+      mutex.unlock();
+      return false;
+    }
+    active = true;
+    return true;
+  }
+  void unlock() {
+    active = false;
+    mutex.unlock();
+  }
+};
+
 struct source_copy {
   ailo_model_source value;
   std::string local, repo, revision, filename, cache, token;
@@ -50,7 +78,7 @@ struct serving_model {
 };
 
 struct state {
-  std::mutex mutex;
+  receiver_mutex mutex;
   std::atomic<bool> cancelled{false};
   const std::atomic<bool> *parent_cancelled = nullptr;
   const std::atomic<bool> *request_cancelled = nullptr;
@@ -122,7 +150,7 @@ template <typename Work> ailo_status boundary(ailo_error *error, Work work) {
 
 struct operation {
   state &self;
-  std::unique_lock<std::mutex> lock;
+  std::unique_lock<receiver_mutex> lock;
   explicit operation(ailo_client *client);
 };
 /** Transfer one admitted operation into its owning public adapter. The next

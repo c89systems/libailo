@@ -12,6 +12,7 @@
 #define AILO_PUBLIC extern "C" __attribute__((visibility("default")))
 namespace rf = ailo::roboflow;
 using ailo::client::failure;
+using ailo::client::receiver_mutex;
 namespace {
 constexpr size_t mib = 1024 * 1024;
 struct model_entry {
@@ -63,7 +64,7 @@ struct roboflow_state {
   ailo_roboflow_config config;
   std::vector<model_entry> models;
   std::string identity;
-  std::mutex mutex;
+  receiver_mutex mutex;
   std::atomic<uint64_t> epoch{0};
   roboflow_state(const ailo_roboflow_config &c,
                  const ailo_roboflow_yolo26_model *yolo26, size_t count)
@@ -744,7 +745,7 @@ ailo_status rf::handle_request(ailo_roboflow_handler *self,
     const auto id = rf::uuid();
     std::memcpy(info.request_id, id.c_str(), id.size() + 1);
     call active(state, *transport, info, epoch, disconnected);
-    std::unique_lock<std::mutex> lock(state.mutex, std::try_to_lock);
+    std::unique_lock<receiver_mutex> lock(state.mutex, std::try_to_lock);
     try {
       active.checkpoint();
       if (!lock.owns_lock())

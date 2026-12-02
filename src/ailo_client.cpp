@@ -483,7 +483,7 @@ operation::operation(ailo_client *client)
     lock = std::move(pending_operation->lock);
     pending_operation = nullptr;
   } else
-    lock = std::unique_lock<std::mutex>(self.mutex, std::try_to_lock);
+    lock = std::unique_lock<receiver_mutex>(self.mutex, std::try_to_lock);
   if (!lock.owns_lock() || self.destroying.load())
     throw failure(AILO_BUSY, "The client is already executing an operation");
   if (!inherited) {

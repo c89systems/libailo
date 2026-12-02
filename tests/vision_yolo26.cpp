@@ -33,13 +33,29 @@ context create(const ailo_vision_yolo26_config &cfg) {
 }
 void lifecycle(const char *invalid_model) {
   std::ofstream(invalid_model, std::ios::binary) << "invalid .mnn fixture";
+  struct callback_check {
+    ailo_vision_yolo26 *shell = nullptr;
+    unsigned calls = 0;
+    bool busy = true;
+  } check;
   ailo_vision_yolo26_config cfg{};
   cfg.source.local_path = invalid_model;
+  cfg.source.user_data = &check;
+  cfg.source.progress = [](void *user, unsigned, unsigned, ailo_u64, ailo_u64) {
+    auto &attempt = *static_cast<callback_check *>(user);
+    ailo_vision_yolo26_info info{};
+    ailo_error error{};
+    ++attempt.calls;
+    attempt.busy &=
+        attempt.shell->info(attempt.shell, &info, &error) == AILO_BUSY;
+    return 1;
+  };
   cfg.lazy = 1;
   cfg.max_model_bytes = 4;
   auto handle = create(cfg);
   ailo_error error{};
   ailo_vision_yolo26_info info{};
+  check.shell = handle.get();
   checked(ailo_vision_yolo26_get_info(handle.get(), &info, &error), error);
   require(!info.loaded && !info.input_width, "Lazy info must omit model facts");
   handle->cancel(handle.get());
@@ -47,6 +63,7 @@ void lifecycle(const char *invalid_model) {
           "Bound the model before loading. Idle cancel does not poison load.");
   cfg.max_model_bytes = 0;
   handle = create(cfg);
+  check.shell = handle.get();
   require(ailo_vision_yolo26_load(handle.get(), &error) == AILO_MODEL_FAILED,
           "Invalid MNN graph must fail cleanly");
   ailo_vision_yolo26_result *output = nullptr;
@@ -58,6 +75,8 @@ void lifecycle(const char *invalid_model) {
   checked(handle->unload(handle.get(), &error), error);
   checked(handle->info(handle.get(), &info, &error), error);
   require(!info.loaded, "Failed model load cannot publish a session");
+  require(check.calls && check.busy,
+          "YOLO26 must reject progress callback reentry");
   require(std::remove(invalid_model) == 0, "Remove owned test fixture");
 }
 double iou(const ailo_vision_detection &a, const ailo_vision_detection &b) {

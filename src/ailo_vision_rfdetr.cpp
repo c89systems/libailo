@@ -23,6 +23,7 @@
 #define AILO_PUBLIC extern "C" __attribute__((visibility("default")))
 namespace {
 using ailo::client::failure;
+using ailo::client::receiver_mutex;
 constexpr size_t mib = 1024 * 1024;
 size_t add(size_t a, size_t b) {
   if (b > SIZE_MAX - a)
@@ -105,7 +106,7 @@ struct rfdetr_state {
   ailo::client::source_copy source;
   ailo_vision_rfdetr_config config;
   std::string device, last_error;
-  std::mutex mutex;
+  receiver_mutex mutex;
   std::atomic<uint64_t> cancel_epoch{0};
   uint64_t operation_epoch = 0;
   const std::function<bool()> *parent_cancelled = nullptr;
@@ -204,7 +205,7 @@ ailo_status operation(ailo_vision_rfdetr *shell, ailo_error *error,
     // BUSY must not be erased by resetting a boolean inside the new operation.
     // An idle cancel is naturally consumed by the next call's fresh snapshot.
     const auto epoch = self->cancel_epoch.load();
-    std::unique_lock<std::mutex> lock(self->mutex, std::try_to_lock);
+    std::unique_lock<receiver_mutex> lock(self->mutex, std::try_to_lock);
     if (!lock.owns_lock())
       throw failure(AILO_BUSY, "RF-DETR context has an active operation");
     self->operation_epoch = epoch;
@@ -272,7 +273,7 @@ void validate_image(const rfdetr_state &self, const ailo_vision_image &image) {
 }
 } // namespace
 rfdetr_state::~rfdetr_state() {
-  std::unique_lock<std::mutex> lock(mutex);
+  std::unique_lock<receiver_mutex> lock(mutex);
   ailo::client::log_scope logger(logging.get(),
                                  ailo::client::log_phase::destroy);
   rfdetr::log_scope native(native_log, this);

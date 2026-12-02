@@ -18,6 +18,7 @@
 
 namespace {
 using ailo::client::failure;
+using ailo::client::receiver_mutex;
 using ailo::client::storage::value;
 constexpr size_t mib = 1024 * 1024;
 constexpr size_t rows = 300, fields = 6;
@@ -145,7 +146,7 @@ struct yolo26_state {
   ailo_vision_yolo26_config config;
   ailo::client::source_copy source;
   std::unique_ptr<runtime> loaded;
-  std::mutex mutex;
+  receiver_mutex mutex;
   std::atomic<uint64_t> epoch{0};
   uint64_t operation_epoch = 0;
   const std::function<bool()> *parent_cancelled = nullptr;
@@ -377,7 +378,7 @@ ailo_status operate(ailo_vision_yolo26 *shell, ailo_error *error, Work work,
     require(shell, "A YOLO26 context is required");
     auto *self = static_cast<yolo26_state *>(shell->state);
     const auto epoch = self->epoch.load();
-    std::unique_lock<std::mutex> lock(self->mutex, std::try_to_lock);
+    std::unique_lock<receiver_mutex> lock(self->mutex, std::try_to_lock);
     require(lock.owns_lock(), "YOLO26 context is busy", AILO_BUSY);
     self->operation_epoch = epoch;
     // Only the active request's cancellation can reach a shared model.

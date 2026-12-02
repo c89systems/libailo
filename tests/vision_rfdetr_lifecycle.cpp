@@ -118,6 +118,38 @@ void logging(const std::filesystem::path &root) {
     }
     require(gguf_write_to_file(g, path.c_str(), false), "GGUF fixture write");
   }
+  {
+    struct callback_check {
+      ailo_vision_rfdetr *shell = nullptr;
+      unsigned calls = 0;
+      bool busy = true;
+    } check;
+    ailo_vision_rfdetr_config config{};
+    config.lazy = 1;
+    config.source.local_path = first.c_str();
+    config.source.user_data = &check;
+    config.source.progress = [](void *user, unsigned, unsigned, ailo_u64,
+                                ailo_u64) {
+      auto &attempt = *static_cast<callback_check *>(user);
+      char *json = nullptr;
+      ailo_error error{};
+      const auto status =
+          attempt.shell->capabilities(attempt.shell, &json, &error);
+      ++attempt.calls;
+      attempt.busy &= status == AILO_BUSY && !json;
+      ailo_string_free(json);
+      return 1;
+    };
+    auto shell = make(config);
+    check.shell = shell.get();
+    ailo_error error{};
+    require(shell->load(shell.get(), &error) == AILO_MODEL_FAILED &&
+                check.calls && check.busy,
+            "RF-DETR must reject progress callback reentry");
+    char *json = nullptr;
+    ok(shell->capabilities(shell.get(), &json, &error), error);
+    ailo_string_free(json);
+  }
   capture a(root / "first.log"), b(root / "second.log");
   barrier start;
   ailo_vision_rfdetr_config config{};
