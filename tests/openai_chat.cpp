@@ -931,9 +931,15 @@ int main(int argc, char **argv) {
           events.front().first == "response.created" &&
           events.back().first == "response.incomplete");
     std::string deltas;
-    for (const auto &e : events)
+    for (const auto &e : events) {
       if (e.first == "response.output_text.delta")
         deltas += string_at(e.second, {"delta"});
+      if (e.first == "response.output_text.delta" ||
+          e.first == "response.output_text.done")
+        CHECK(e.second.find("\"bytes\":") == std::string::npos);
+      if (e.first == "response.content_part.done")
+        CHECK(e.second.find("\"bytes\":[97]") != std::string::npos);
+    }
     CHECK(deltas == "aaaaaaaa" &&
           string_at(events.back().second, {"response", "output", "0", "content",
                                            "0", "text"}) == deltas);
@@ -941,6 +947,21 @@ int main(int argc, char **argv) {
               std::string::npos &&
           events.back().second.find("\"reason\":\"max_output_tokens\"") !=
               std::string::npos);
+    const std::string response_snow =
+        R"({"input":"Hi","store":false,"max_output_tokens":32,"temperature":0,"text":{"format":{"type":"json_schema","name":"Snow","schema":{"const":"☃"},"strict":true}},"include":["message.output_text.logprobs"],"top_logprobs":3})";
+    seen = {};
+    CHECK(receiver->responses(receiver.get(), response_snow.data(),
+                              response_snow.size(), output::send, &seen, &info,
+                              &error) == AILO_OK);
+    CHECK(string_at(seen.bytes, {"output", "0", "content", "0", "text"}) ==
+          "\"☃\"");
+    for (const char *bytes : {"[226]", "[152]", "[131]"})
+      CHECK(seen.bytes.find(std::string(R"("token":"�","bytes":)") + bytes) !=
+            std::string::npos);
+    const auto alternatives = seen.bytes.find(R"("top_logprobs":[{)");
+    CHECK(alternatives != std::string::npos &&
+          seen.bytes.find(R"("bytes":[)", alternatives) <
+              seen.bytes.find("}", alternatives));
     // Replay the service's own diagnostics, including more than 32,768 JSON
     // object members, without admitting them into the model prompt.
     const std::string many_logprobs =
@@ -966,6 +987,19 @@ int main(int argc, char **argv) {
     CHECK(receiver->responses(receiver.get(), long_replay.data(),
                               long_replay.size(), output::send, &seen, &info,
                               &error) == AILO_OK);
+    auto invalid_bytes = long_replay;
+    const std::string byte_field = R"("bytes":[)";
+    const auto byte_at = invalid_bytes.find(byte_field);
+    CHECK(byte_at != std::string::npos);
+    const auto first_byte = byte_at + byte_field.size();
+    const auto byte_end = invalid_bytes.find_first_of(",]", first_byte);
+    CHECK(byte_end != std::string::npos);
+    invalid_bytes.replace(first_byte, byte_end - first_byte, "256");
+    seen = {};
+    CHECK(receiver->responses(receiver.get(), invalid_bytes.data(),
+                              invalid_bytes.size(), output::send, &seen, &info,
+                              &error) == AILO_INVALID_ARGUMENT &&
+          !info.started && seen.bytes.empty());
     for (int action : {0, -1}) {
       seen = {};
       seen.info = &info;
@@ -1008,6 +1042,12 @@ int main(int argc, char **argv) {
           seen.bytes.find("event: response.incomplete") == std::string::npos);
     const std::string response_tools =
         R"({"input":"Hi","store":false,"stream":true,"max_output_tokens":64,"temperature":0,"tools":[{"type":"function","name":"lookup","strict":true,"parameters":{"type":"object","properties":{"text":{"const":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},"required":["text"],"additionalProperties":false}}],"tool_choice":{"type":"function","name":"lookup"},"parallel_tool_calls":false,"stream_options":{"include_obfuscation":false}})";
+    seen = {};
+    CHECK(tool_client->responses(tool_client.get(), response_tools.data(),
+                                 response_tools.size(), output::send, &seen,
+                                 &info, &error) == AILO_OK);
+    const char *args_done = "event: response.function_call_arguments.done";
+    CHECK(seen.bytes.find(args_done) != std::string::npos);
     // The fixture can sample the envelope's final brace and </call> in one
     // token. Extend the marker so the budget expires inside the closing syntax.
     auto long_close = std::string(tool_source);
@@ -1040,6 +1080,7 @@ int main(int argc, char **argv) {
     }
     CHECK(seen.first_argument_at > 0 &&
           seen.first_argument_at < info.run.usage.completion_tokens.lo);
+    CHECK(seen.bytes.find(args_done) == std::string::npos);
     CHECK(fragments > 1 &&
           deltas == "{\"text\":\"" + std::string(32, 'a') + "\"}" &&
           string_at(events.back().second,

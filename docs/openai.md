@@ -279,8 +279,9 @@ marker. The terminal event is `response.completed` or `response.incomplete`
 with `max_output_tokens` details when the native output limit is reached.
 An earlier completed function call may coexist with a later incomplete message.
 For functions, the added-item event waits only for the bounded name and
-precedes the first argument delta. A truncated name-only call is added as an
-incomplete item. Arguments do not wait for the function or response to complete.
+precedes the first argument delta. Truncated calls end with an incomplete
+output item. Only a completed call emits `response.function_call_arguments.done`.
+Arguments do not wait for the function or response to complete.
 
 The [official streaming contract](https://developers.openai.com/api/reference/resources/responses/streaming-events)
 repeats finalized text/arguments/items and the full terminal response. Responses
@@ -290,8 +291,9 @@ not spool output or build a complete JSON/SSE buffer. Each wire frame and stored
 section is written directly through lonejson. Logprob metadata follows raw byte
 provenance: visible text is immediate, with a separate empty text delta when
 its probability becomes settled. Hidden framing/reasoning tokens do not become
-answer probabilities; split UTF-8 vocabulary pieces use replacement display
-labels. Full finalized parts include their collected logprobs.
+answer probabilities. Split UTF-8 vocabulary pieces use replacement display
+labels and retain their exact byte arrays. Finalized parts include their
+collected logprobs and alternatives.
 
 Stored Responses default to true unless ZDR overrides storage. The repository
 reserves the full quota before model loading/inference, then atomically publishes

@@ -72,22 +72,31 @@ std::string token_label(const std::string &bytes) {
     text += unicode_cpt_to_utf8(cpt);
   return text;
 }
-void token_json(wire_json &out, const std::string &bytes, double logprob) {
+void token_json(wire_json &out, const std::string &bytes, double logprob,
+                bool include_bytes) {
   if (std::isnan(logprob) || logprob > 0)
     throw failure(AILO_MODEL_FAILED, "Invalid response token probability");
   out.key("token");
   out.string(token_label(bytes));
+  if (include_bytes) {
+    out.key("bytes");
+    out.array();
+    for (unsigned char byte : bytes)
+      out.number(byte);
+    out.end_array();
+  }
   out.key("logprob");
   out.real(std::max(-9999.0, logprob));
 }
-void probability_json(wire_json &out, const response_probability &p) {
+void probability_json(wire_json &out, const response_probability &p,
+                      bool include_bytes) {
   out.object();
-  token_json(out, p.bytes, p.logprob);
+  token_json(out, p.bytes, p.logprob, include_bytes);
   out.key("top_logprobs");
   out.array();
   for (const auto &a : p.top) {
     out.object();
-    token_json(out, a.bytes, a.logprob);
+    token_json(out, a.bytes, a.logprob, include_bytes);
     out.end_object();
   }
   out.end_array();
@@ -251,10 +260,11 @@ class response_writer {
     else
       out.string(s);
   }
-  void probabilities(wire_json &out, const response_item &i) {
+  void probabilities(wire_json &out, const response_item &i,
+                     bool include_bytes) {
     out.array();
     for (const auto &p : i.probabilities)
-      probability_json(out, p);
+      probability_json(out, p, include_bytes);
     out.end_array();
   }
   void part(wire_json &out, const response_item &i, bool full,
@@ -271,7 +281,7 @@ class response_writer {
       out.end_array();
       out.key("logprobs");
       if (full && diagnostics)
-        probabilities(out, i);
+        probabilities(out, i, true);
       else {
         out.array();
         out.end_array();
@@ -626,14 +636,15 @@ class response_writer {
       const size_t index = cursor++;
       const auto &i = items[index];
       if (i.kind == AILO_ITEM_FUNCTION_CALL) {
-        frame(
-            "response.function_call_arguments.done",
-            [&](wire_json &out) {
-              location(out, index, false);
-              out.key("arguments");
-              out.string(i.text);
-            },
-            preview_sequence);
+        if (!i.incomplete)
+          frame(
+              "response.function_call_arguments.done",
+              [&](wire_json &out) {
+                location(out, index, false);
+                out.key("arguments");
+                out.string(i.text);
+              },
+              preview_sequence);
       } else if (i.kind != AILO_ITEM_COMPACTION) {
         frame(
             i.kind == AILO_ITEM_REASONING ? "response.reasoning_text.done"
@@ -644,7 +655,7 @@ class response_writer {
               out.string(i.text);
               if (i.kind != AILO_ITEM_REASONING) {
                 out.key("logprobs");
-                probabilities(out, i);
+                probabilities(out, i, false);
               }
             },
             preview_sequence);
@@ -733,7 +744,7 @@ class response_writer {
           out.string("");
           out.key("logprobs");
           out.array();
-          probability_json(out, items[v.item].probabilities.back());
+          probability_json(out, items[v.item].probabilities.back(), false);
           out.end_array();
         });
       }

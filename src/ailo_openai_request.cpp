@@ -656,6 +656,17 @@ class decoder {
           expect(k, kind::object);
         } else if ((p.size() == 7 ||
                     (p.size() == 9 && p[6] == "top_logprobs")) &&
+                   p.back() == "bytes") {
+          expect(k, kind::array);
+        } else if ((p.size() == 8 && p[6] == "bytes") ||
+                   (p.size() == 10 && p[6] == "top_logprobs" &&
+                    p[8] == "bytes")) {
+          // Token bytes are diagnostic; validate and discard incrementally.
+          (void)index(p.back(), openai_replay_limit);
+          expect(k, kind::number);
+          (void)integer(v, 0, 255);
+        } else if ((p.size() == 7 ||
+                    (p.size() == 9 && p[6] == "top_logprobs")) &&
                    one_of(p.back(), {"token", "logprob"})) {
           expect(k, p.back() == "token" ? kind::string : kind::number);
           if (p.back() == "logprob")
