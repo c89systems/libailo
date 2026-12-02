@@ -670,6 +670,35 @@ void import_checkpoint_conversation(const std::string &path,
             "{\"conversation\":\"" + id +
                 R"(","input":"Continue.","store":false,"max_output_tokens":2})",
             seen, info) == AILO_OK);
+
+  const std::string other_store = work + "/superseded";
+  CHECK(std::filesystem::create_directory(other_store));
+  std::filesystem::permissions(other_store, std::filesystem::perms::owner_all);
+  const std::string other_key = other_store + "/pouch.key";
+  profile.state_directory = other_store.c_str();
+  profile.encryption_key_file = other_key.c_str();
+  receiver = create(path, profile, owner, tool_template);
+  const auto handle = [&](const char *method, const std::string &target,
+                          const std::string &json) {
+    seen = {};
+    return ailo_client_handle(receiver.get(), method, target.c_str(),
+                              json.empty() ? nullptr : json.data(), json.size(),
+                              output::send, &seen, &info, &error);
+  };
+  CHECK(
+      handle(
+          "POST", "/v1/conversations",
+          R"({"items":[{"role":"user","content":"Old tool."},{"type":"function_call","id":"old_item","call_id":"old_call","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"old_call","output":"old result"}]})") ==
+      AILO_OK);
+  const std::string path_items =
+      std::string("/v1/conversations/") + info.id + "/items";
+  CHECK(handle("POST", path_items, "{\"items\":[" + encoded + "]}") == AILO_OK);
+  CHECK(handle("DELETE", path_items + "/old_item", {}) == AILO_OK);
+  CHECK(
+      handle(
+          "POST", path_items,
+          R"({"items":[{"type":"function_call_output","call_id":"call_pending","output":"new result"}]})") ==
+      AILO_OK);
 }
 void triggered_cases(const std::string &path, ailo_openai_config profile,
                      ailo_compactor *owner) {

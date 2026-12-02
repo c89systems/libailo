@@ -5,6 +5,7 @@
 #include "ailo_openai_internal.hpp"
 #include <algorithm>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <set>
 #define AILO_PUBLIC extern "C" __attribute__((visibility("default")))
@@ -489,14 +490,23 @@ void validate_tool_history(state &self, const conversation_snapshot &snapshot,
         constexpr size_t page = 64;
         std::string after;
         bool archived_checkpoint = false;
+        std::exception_ptr invalid_history;
         for (;;) {
           std::string last;
           query_history(owner, snapshot,
                         after.empty() ? nullptr : after.c_str(), page, false,
                         [&](const auto &item) {
                           archived_checkpoint |= item.type == "compaction";
-                          if (!archived_checkpoint)
-                            validate(item);
+                          if (!archived_checkpoint && !invalid_history) {
+                            try {
+                              validate(item);
+                            } catch (const failure &problem) {
+                              if (problem.status != AILO_INVALID_ARGUMENT)
+                                throw;
+                              // A later checkpoint may supersede these rows.
+                              invalid_history = std::current_exception();
+                            }
+                          }
                           last = item.id;
                         });
           if (archived_checkpoint || last.empty())
@@ -516,7 +526,8 @@ void validate_tool_history(state &self, const conversation_snapshot &snapshot,
           api_expand_compaction(self, replay);
           history = {};
           validate_tool_items(history, replay.items);
-        }
+        } else if (invalid_history)
+          std::rethrow_exception(invalid_history);
       }
     }
   }
