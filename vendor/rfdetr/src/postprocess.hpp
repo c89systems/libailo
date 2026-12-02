@@ -24,11 +24,11 @@ rfdetr_status rfdetr_select_detections_with_masks(const float*, const float*,
     void* cancel_user = nullptr);
 void rfdetr_detections_free(rfdetr_detection*, size_t);
 }
-/* Roboflow ranks flattened query/class pairs before threshold/class filtering.
- * Keep this policy private: the C89 detector still selects one class/query. */
+/* Roboflow ranks flattened query/class pairs before class filtering and caps
+ * the surviving detections before decoding masks. This policy is private. */
 namespace rfdetr {
 rfdetr_status select_roboflow(const float*, const float*, const float*, int, int,
-    float, size_t, size_t, float, uint32_t, int, int, size_t,
+    float, size_t, size_t, float, uint32_t, size_t, int, int, size_t,
     rfdetr_detection**, size_t*, bool (*)(void*) = nullptr, void* = nullptr,
     const uint32_t* = nullptr, size_t = 0);
 }

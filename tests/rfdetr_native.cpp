@@ -203,7 +203,7 @@ void exercise(const char *path) {
   const float masks[] = {2.f, -2.f};
   const float multiple[] = {4.f, 3.f, 2.f, 1.f};
   require(rfdetr::select_roboflow(multiple, boxes, masks, 1, 1, .5f, 2, 2, .5f,
-                                  3, 8, 4, 1024, &detections,
+                                  3, 3, 8, 4, 1024, &detections,
                                   &count) == RFDETR_OK);
   require(count == 3 && detections[0].class_id == 0 &&
           detections[1].class_id == 1 && detections[0].x1 == 0 &&
@@ -212,17 +212,25 @@ void exercise(const char *path) {
           detections[2].mask[0] == 0);
   rfdetr_detections_free(detections, count);
   require(rfdetr::select_roboflow(multiple, boxes, nullptr, 0, 0, .5f, 2, 2,
-                                  .5f, 0, 8, 4, 1024, &detections,
+                                  .5f, 0, 3, 8, 4, 1024, &detections,
                                   &count) == RFDETR_OK &&
           !count && !detections);
   const float ties[] = {2.f, 2.f, 2.f, 2.f};
   const uint32_t only_second = 1;
   require(rfdetr::select_roboflow(multiple, boxes, masks, 1, 1, .5f, 2, 2, .5f,
-                                  1, 8, 4, 1024, &detections, &count, nullptr,
-                                  nullptr, &only_second, 1) == RFDETR_OK &&
+                                  1, 1, 8, 4, 1024, &detections, &count,
+                                  nullptr, nullptr, &only_second,
+                                  1) == RFDETR_OK &&
           !detections && !count); // Filter after top-k; do not backfill.
+  require(rfdetr::select_roboflow(multiple, boxes, masks, 1, 1, .5f, 2, 2, .5f,
+                                  4, 1, 8, 4, 1024, &detections, &count,
+                                  nullptr, nullptr, &only_second,
+                                  1) == RFDETR_OK &&
+          count == 1 && detections[0].class_id == 1 &&
+          detections[0].mask[0] == 255);
+  rfdetr_detections_free(detections, count);
   require(rfdetr::select_roboflow(ties, boxes, nullptr, 0, 0, .5f, 2, 2, .5f, 2,
-                                  8, 4, 1024, &detections,
+                                  2, 8, 4, 1024, &detections,
                                   &count) == RFDETR_OK);
   require(count == 2 && detections[0].class_id == 0 &&
           detections[1].class_id == 1 && detections[1].x1 == 0);

@@ -68,7 +68,8 @@ rfdetr_status select(const float* logits, const float* boxes, const float* masks
     int mw, int mh, float mask_threshold, size_t queries, size_t classes,
     float threshold, uint32_t top, const uint32_t* filter, size_t nfilter,
     int w, int h, size_t limit, rfdetr_detection** output, size_t* count,
-    bool (*cancelled)(void*), void* user, bool flattened = false) {
+    bool (*cancelled)(void*), void* user, bool flattened = false,
+    size_t result_limit = SIZE_MAX) {
     if (output) *output = nullptr;
     if (count) *count = 0;
     if (!output || !count || !logits || !boxes || !queries || !classes ||
@@ -83,7 +84,9 @@ rfdetr_status select(const float* logits, const float* boxes, const float* masks
         // A bounded top-k heap avoids a queries*classes candidate allocation.
         // Background and class-name filters are applied by the protocol layer
         // after top-k, matching Roboflow's order of operations.
-        const size_t capacity = flattened ? std::min(size_t(top), queries * classes) : queries;
+        const size_t capacity = flattened
+            ? (result_limit ? std::min(size_t(top), queries * classes) : 0)
+            : queries;
         if (flattened && capacity > limit / sizeof(candidate))
             return RFDETR_ERR_RESOURCE_LIMIT;
         candidates.reserve(capacity);
@@ -122,6 +125,7 @@ rfdetr_status select(const float* logits, const float* boxes, const float* masks
                 [&](const candidate& item) {
                     return std::find(filter, filter + nfilter, item.category) == filter + nfilter;
                 }), candidates.end());
+        if (candidates.size() > result_limit) candidates.resize(result_limit);
         const size_t n = candidates.size();
         if (!n) return RFDETR_OK;
         if (n > limit / sizeof(rfdetr_detection)) return RFDETR_ERR_RESOURCE_LIMIT;
@@ -166,11 +170,12 @@ rfdetr_status select(const float* logits, const float* boxes, const float* masks
 namespace rfdetr {
 rfdetr_status select_roboflow(const float* logits, const float* boxes,
     const float* masks, int mw, int mh, float mt, size_t q, size_t c,
-    float threshold, uint32_t top, int w, int h, size_t limit,
+    float threshold, uint32_t top, size_t result_limit, int w, int h, size_t limit,
     rfdetr_detection** out, size_t* n, bool (*cancelled)(void*), void* user,
     const uint32_t* filter, size_t nfilter) {
     return select(logits, boxes, masks, mw, mh, mt, q, c, threshold, top,
-                  filter, nfilter, w, h, limit, out, n, cancelled, user, true);
+                  filter, nfilter, w, h, limit, out, n, cancelled, user, true,
+                  result_limit);
 }
 }
 extern "C" rfdetr_status rfdetr_select_detections(const float* logits, const float* boxes,

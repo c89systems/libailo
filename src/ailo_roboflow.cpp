@@ -445,11 +445,11 @@ void infer(call &c, rf::inference_request request, bool masks, bool legacy) {
     const ailo_vision_detection *detections;
     size_t count;
     if (model.yolo26) {
-      // The RF-DETR wire contract applies its class-name filter after top-k.
-      // Preserve that order here. Roboflow's zero cap emits zero predictions.
+      // The candidate cap applies before class-name filtering. The native
+      // YOLO API uses zero for its default top-k, so also suppress scores.
+      const auto top = request.options.max_results ? request.max_candidates : 0;
       const ailo_vision_yolo26_options options{
-          request.options.max_results ? request.options.score_threshold : 1.f,
-          request.options.max_results, nullptr, 0};
+          top ? request.options.score_threshold : 1.f, top, nullptr, 0};
       ailo_vision_yolo26_result *raw = nullptr;
       check(ailo::vision::yolo26_detect(model.yolo26, &input, &options, &raw,
                                         &error, &cancelled),
@@ -459,9 +459,9 @@ void infer(call &c, rf::inference_request request, bool masks, bool legacy) {
       count = raw->count;
     } else {
       ailo_vision_rfdetr_result *raw = nullptr;
-      check(ailo::vision::roboflow_detect(model.rfdetr, &input,
-                                          &request.options, &raw, &error,
-                                          &request.classes, &cancelled),
+      check(ailo::vision::roboflow_detect(
+                model.rfdetr, &input, &request.options, &raw, &error,
+                {request.max_candidates, request.classes}, &cancelled),
             error);
       rfdetr.reset(raw);
       detections = raw->detections;
@@ -491,13 +491,16 @@ void infer(call &c, rf::inference_request request, bool masks, bool legacy) {
     out.end_object();
     out.key("predictions");
     out.array();
-    for (size_t j = 0; j < count; ++j) {
+    size_t written = 0;
+    for (size_t j = 0; j < count && written < request.options.max_results;
+         ++j) {
       const auto &d = detections[j];
       if (model.yolo26 && !request.classes.empty() &&
           std::find(request.classes.begin(), request.classes.end(),
                     d.class_name) == request.classes.end())
         continue;
       prediction(out, d, c, masks, request.rle);
+      ++written;
     }
     out.end_array();
     out.end_object();

@@ -24,6 +24,7 @@
 namespace {
 using ailo::client::failure;
 using ailo::client::receiver_mutex;
+using ailo::vision::roboflow_selection;
 constexpr size_t mib = 1024 * 1024;
 size_t add(size_t a, size_t b) {
   if (b > SIZE_MAX - a)
@@ -132,8 +133,7 @@ struct rfdetr_state {
   }
   void load(size_t ambient_bytes = 0);
   void detect(const rfdetr_image &, const ailo_vision_rfdetr_options &,
-              result_owner &, size_t codec_bytes, bool roboflow,
-              const std::vector<std::string> *classes);
+              result_owner &, size_t codec_bytes, const roboflow_selection *);
 };
 namespace {
 struct parent_cancellation {
@@ -469,8 +469,7 @@ void rfdetr_state::load(size_t ambient_bytes) {
 void rfdetr_state::detect(const rfdetr_image &image,
                           const ailo_vision_rfdetr_options &options,
                           result_owner &result, size_t codec_bytes,
-                          bool roboflow,
-                          const std::vector<std::string> *classes) {
+                          const roboflow_selection *roboflow) {
   load(codec_bytes);
   checkpoint();
   auto &native = *loaded;
@@ -515,14 +514,15 @@ void rfdetr_state::detect(const rfdetr_image &image,
     throw failure(AILO_MODEL_FAILED, "RF-DETR model omitted requested masks");
   if (roboflow) {
     std::vector<uint32_t> allowed;
-    const bool filtered = classes && !classes->empty();
+    const auto &classes = roboflow->classes;
+    const bool filtered = !classes.empty();
     const auto background = std::find(
         c.class_names.begin(), c.class_names.end(), "background_class83422");
     if (filtered || background != c.class_names.end()) {
       for (size_t i = 0; i < c.class_names.size(); ++i)
         if (c.class_names[i] != "background_class83422" &&
-            (!filtered || std::find(classes->begin(), classes->end(),
-                                    c.class_names[i]) != classes->end()))
+            (!filtered || std::find(classes.begin(), classes.end(),
+                                    c.class_names[i]) != classes.end()))
           allowed.push_back(static_cast<uint32_t>(i));
       // A nonempty name filter with no matching labels selects no pairs.
       // UINT32_MAX cannot be a valid logit index (classes <= UINT32_MAX).
@@ -533,7 +533,7 @@ void rfdetr_state::detect(const rfdetr_image &image,
         output.class_logits.data(), output.bbox_cxcywh.data(),
         options.masks ? output.masks.data() : nullptr, output.mask_w,
         output.mask_h, options.mask_threshold, c.num_queries, c.num_classes,
-        options.score_threshold, static_cast<uint32_t>(options.max_results),
+        options.score_threshold, roboflow->max_candidates, options.max_results,
         image.width, image.height, native_budget, &result.native,
         &result.native_count, abort_operation, this, allowed.data(),
         allowed.size()));
@@ -658,8 +658,8 @@ AILO_PUBLIC ailo_status ailo_vision_rfdetr_unload(ailo_vision_rfdetr *self,
 static ailo_status
 detect_impl(ailo_vision_rfdetr *self, const ailo_vision_image *input,
             const ailo_vision_rfdetr_options *parameters,
-            ailo_vision_rfdetr_result **out, ailo_error *error, bool roboflow,
-            const std::vector<std::string> *classes = nullptr,
+            ailo_vision_rfdetr_result **out, ailo_error *error,
+            const roboflow_selection *roboflow = nullptr,
             const std::function<bool()> *cancelled = nullptr) {
   if (out)
     *out = nullptr;
@@ -701,8 +701,7 @@ detect_impl(ailo_vision_rfdetr *self, const ailo_vision_image *input,
                                    mul(static_cast<size_t>(w), 3),
                                    abort_operation,
                                    &value};
-                value.detect(image, options, *result, decoded, roboflow,
-                             classes);
+                value.detect(image, options, *result, decoded, roboflow);
               });
         } else {
           rfdetr_image image{static_cast<int>(input->width),
@@ -712,7 +711,7 @@ detect_impl(ailo_vision_rfdetr *self, const ailo_vision_image *input,
                              input->stride,
                              abort_operation,
                              &value};
-          value.detect(image, options, *result, 0, roboflow, classes);
+          value.detect(image, options, *result, 0, roboflow);
         }
       });
   if (status == AILO_OK)
@@ -723,15 +722,15 @@ AILO_PUBLIC ailo_status ailo_vision_rfdetr_detect(
     ailo_vision_rfdetr *self, const ailo_vision_image *input,
     const ailo_vision_rfdetr_options *parameters,
     ailo_vision_rfdetr_result **out, ailo_error *error) {
-  return detect_impl(self, input, parameters, out, error, false);
+  return detect_impl(self, input, parameters, out, error);
 }
 ailo_status ailo::vision::roboflow_detect(
     ailo_vision_rfdetr *self, const ailo_vision_image *input,
     const ailo_vision_rfdetr_options *parameters,
     ailo_vision_rfdetr_result **out, ailo_error *error,
-    const std::vector<std::string> *classes,
+    const roboflow_selection &selection,
     const std::function<bool()> *cancelled) {
-  return detect_impl(self, input, parameters, out, error, true, classes,
+  return detect_impl(self, input, parameters, out, error, &selection,
                      cancelled);
 }
 ailo_status

@@ -6,6 +6,7 @@
 #include "ailo_store_internal.hpp"
 #include "ailo_wire_json_internal.hpp"
 #include <chrono>
+#include <cstdint>
 #include <map>
 namespace ailo {
 namespace roboflow {
@@ -36,6 +37,7 @@ struct inference_request {
   std::vector<input_image> images;
   std::vector<std::string> classes;
   ailo_vision_rfdetr_options options{};
+  uint32_t max_candidates = 3000;
   bool batch = false, rle = false;
   inference_request();
 };

@@ -140,9 +140,10 @@ void parser_contract() {
           "JSON request fields");
   const std::string capped =
       R"({"model_id":"dog/1","image":{"type":"base64","value":"YQ=="},"max_detections":100,"max_candidates":3})";
-  require(rf::request_json(rf::parse(capped.data(), capped.size(), 4096), 8)
-                  .options.max_results == 3,
-          "candidate cap tightens the detection limit");
+  const auto limits =
+      rf::request_json(rf::parse(capped.data(), capped.size(), 4096), 8);
+  require(limits.max_candidates == 3 && limits.options.max_results == 100,
+          "candidate and detection caps are independent");
   const std::string multipart =
       "--ailo\r\nContent-Disposition: form-data; name=notes; filename=\"file\""
       "\r\n\r\nIGNORED\r\n"
@@ -866,8 +867,10 @@ void yolo_inference(const char *model_path, const char *image_path) {
           "YOLO26 inference rejects segmentation task");
   receiver batch;
   ok(h.invoke(batch, "POST", "/infer/object_detection",
-              prefix + "\"class_filter\":[\"person\"],\"image\":[" + image +
-                  "," + image + "]}"),
+              prefix +
+                  "\"max_candidates\":2,\"max_detections\":1,"
+                  "\"class_filter\":[\"person\"],\"image\":[" +
+                  image + "," + image + "]}"),
      h.error);
   const auto outputs = ailo::client::storage::parse(batch.body, 65536);
   require(outputs.elements.size() == 2 && batch.largest <= 4096,
@@ -877,6 +880,15 @@ void yolo_inference(const char *model_path, const char *image_path) {
     require(filtered.size() == 1 && filtered[0].at("class").str() == "person",
             "YOLO26 class filter is applied to every image");
   }
+  receiver filtered_cap;
+  ok(h.invoke(filtered_cap, "POST", "/infer/object_detection",
+              prefix +
+                  "\"max_candidates\":1,\"max_detections\":1,"
+                  "\"class_filter\":[\"person\"],\"image\":" +
+                  image + "}"),
+     h.error);
+  require(filtered_cap.json().at("predictions").elements.empty(),
+          "YOLO26 does not backfill excluded candidates");
   receiver legacy;
   ok(h.invoke(legacy, "POST", "/nano/1?confidence=35&max_candidates=1", bytes,
               "image/png"),
