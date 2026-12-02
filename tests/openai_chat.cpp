@@ -720,19 +720,26 @@ int main(int argc, char **argv) {
           info.run.usage.completion_tokens.lo == 8);
     CHECK(seen.bytes.find("\"token\":\"a\"") != std::string::npos &&
           seen.bytes.find("\"usage\":{\"prompt_tokens\"") != std::string::npos);
-    for (int action : {0, -1}) {
-      seen = {};
-      seen.info = &info;
-      seen.action = action;
-      CHECK(receiver->chat_completions(receiver.get(), ordinary.data(),
-                                       ordinary.size(), output::send, &seen,
-                                       &info, &error) ==
-            (action ? AILO_SINK_FAILED : AILO_CANCELLED));
-      CHECK(info.run.usage.completion_tokens.lo == 1 &&
-            seen.bytes.find("[DONE]") == std::string::npos &&
-            seen.bytes.find("\"finish_reason\":\"length\"") ==
-                std::string::npos);
-    }
+    for (bool routed : {false, true})
+      for (int action : {0, -1}) {
+        seen = {};
+        seen.info = &info;
+        seen.action = action;
+        const auto status =
+            routed ? ailo_client_handle(receiver.get(), "POST",
+                                        "/v1/chat/completions", ordinary.data(),
+                                        ordinary.size(), output::send, &seen,
+                                        &info, &error)
+                   : receiver->chat_completions(receiver.get(), ordinary.data(),
+                                                ordinary.size(), output::send,
+                                                &seen, &info, &error);
+        CHECK(status == (action ? AILO_SINK_FAILED : AILO_CANCELLED));
+        CHECK(info.started && info.http_status == 200 &&
+              info.run.usage.completion_tokens.lo == 1 &&
+              seen.bytes.find("[DONE]") == std::string::npos &&
+              seen.bytes.find("\"finish_reason\":\"length\"") ==
+                  std::string::npos);
+      }
     std::string padded = ordinary;
     auto flag = padded.find("\"include_obfuscation\":false");
     padded.replace(flag, std::strlen("\"include_obfuscation\":false"),

@@ -375,7 +375,7 @@ ailo_client_handle(ailo_client *client, const char *method, const char *target,
       model(out, call.self);
     out.finish();
   });
-  if (info->http_status != 405)
+  if (!info->started && info->http_status != 405)
     info->http_status = api_http_status(status);
   return status;
 }
