@@ -190,7 +190,7 @@ typedef enum ailo_reasoning_mode {
 /** Keep borrowed request data unchanged throughout the synchronous call.
  * Zero max_tokens/candidates selects 128/1.
  * Zero temperature is greedy; top_p zero selects 1.0. The default factory uses
- * temperature 0.8/top_p 0.95. Seed is the native 32-bit sampler seed.
+ * temperature 0.8/top_p 0.95 and seed 4294967295 for a random sampler seed.
  * Stops are UTF-8 strings; maximum four, maximum 4096 bytes each. */
 typedef struct ailo_request {
   const ailo_item *items;

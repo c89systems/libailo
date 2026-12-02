@@ -789,9 +789,13 @@ class decoder {
         g.top_logprobs = static_cast<unsigned>(integer(v, 0, 20));
       else if (field == "n")
         g.candidates = static_cast<unsigned>(integer(v, 1, 16));
-      else if (field == "seed")
-        g.seed = static_cast<ailo_u32>(integer(v, 0, UINT32_MAX));
-      else if (field == "frequency_penalty")
+      else if (field == "seed") {
+        const auto seed = integer(v, 0, UINT32_MAX);
+        if (seed == LLAMA_DEFAULT_SEED)
+          invalid(
+              "seed must be at most 4294967294, or omitted for a random seed");
+        g.seed = static_cast<ailo_u32>(seed);
+      } else if (field == "frequency_penalty")
         g.frequency_penalty = number(v, -2, 2);
       else if (field == "presence_penalty")
         g.presence_penalty = number(v, -2, 2);

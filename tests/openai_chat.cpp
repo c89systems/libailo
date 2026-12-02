@@ -743,6 +743,22 @@ int main(int argc, char **argv) {
     valid_json(seen.bytes);
     CHECK(seen.bytes.find("\"logprob\":-9999") != std::string::npos &&
           seen.bytes.find("\"top_logprobs\":[]") != std::string::npos);
+    auto seeded = diverse;
+    seeded.replace(seeded.find("\"seed\":7"), std::strlen("\"seed\":7"),
+                   "\"seed\":4294967294");
+    std::string previous_choices;
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+      seen = {};
+      CHECK(receiver->chat_completions(receiver.get(), seeded.data(),
+                                       seeded.size(), output::send, &seen,
+                                       &info, &error) == AILO_OK);
+      const auto choices = seen.bytes.find("\"choices\":[");
+      CHECK(choices != std::string::npos);
+      if (attempt)
+        CHECK(seen.bytes.substr(choices) == previous_choices);
+      else
+        previous_choices = seen.bytes.substr(choices);
+    }
     repository repo;
     auto api = ailo_openai_default_config();
     api.repository = &repo.api;

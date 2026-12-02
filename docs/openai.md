@@ -10,6 +10,9 @@ fail explicitly. The transport-neutral dispatcher routes the implemented model,
 Chat, Responses and conversation operations, including stored queries and
 metadata updates. An embedding server supplies the HTTP transport.
 
+Chat accepts integer seeds from 0 through 4294967294. Omit `seed` to sample
+with a random seed.
+
 Matched multimodal receivers accept Chat user `image_url` and `input_audio`
 parts, and Responses `input_image` parts, while generating ordinary text deltas.
 The [image/audio contract](multimodal.md) specifies formats, bounded decoding,

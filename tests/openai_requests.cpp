@@ -79,14 +79,14 @@ int main(int argc, char **argv) {
                {"type":"function","function":{"name":"other"}}],
       "tool_choice":{"allowed_tools":{"tools":[{"function":{"name":"lookup"},"type":"function"}],"mode":"required"},"type":"allowed_tools"},
       "parallel_tool_calls":false,"n":2,"stop":["END","FIN"],
-      "frequency_penalty":-2,"presence_penalty":2,"seed":4294967295,
+      "frequency_penalty":-2,"presence_penalty":2,"seed":4294967294,
       "logprobs":true,"top_logprobs":20,"prompt_cache_key":"bucket",
       "metadata":{"project":"T-1"},"user":"untrusted-user","safety_identifier":"untrusted-safety",
       "stream":true,"stream_options":{"include_usage":true,"include_obfuscation":false}})";
     openai_request h(chat, history.data(), history.size(), "local-model");
     auto prepared = prepare_conversation(h.generation);
     CHECK(prepared.pending_calls == 0 && h.generation.item_count == 7 &&
-          h.generation.candidates == 2 && h.generation.seed == UINT32_MAX &&
+          h.generation.candidates == 2 && h.generation.seed == UINT32_MAX - 1 &&
           h.items[1].kind == AILO_ITEM_MESSAGE &&
           h.items[2].kind == AILO_ITEM_FUNCTION_CALL &&
           !std::strcmp(h.items[2].call_id, "c1") &&
@@ -96,6 +96,7 @@ int main(int argc, char **argv) {
           h.generation.tool_choice == AILO_TOOLS_REQUIRED &&
           h.generation.stop_count == 2 && h.include_usage &&
           !h.include_obfuscation && h.metadata.at("project") == "T-1");
+    reject(chat, base + R"(],"seed":4294967295})", AILO_INVALID_ARGUMENT);
     auto plan = prepare_tools(h.generation);
     CHECK(plan.names.size() == 1 && plan.names[0] == "lookup" &&
           plan.limit == 1);
