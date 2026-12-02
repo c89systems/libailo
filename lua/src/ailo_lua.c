@@ -2284,6 +2284,21 @@ static int handler_ready(lua_State *L, handler *value) {
     return failure(L, AILO_BUSY, "handler or receiver is active");
   return 0;
 }
+/* Leave strings supplied by __index on the stack through native dispatch. */
+static void read_http_request(lua_State *L, int index,
+                              ailo_http_request *request) {
+  memset(request, 0, sizeof(*request));
+  lua_getfield(L, index, "method");
+  request->method = luaL_optstring(L, -1, NULL);
+  lua_getfield(L, index, "target");
+  request->target = luaL_optstring(L, -1, NULL);
+  lua_getfield(L, index, "content_type");
+  request->content_type = luaL_optstring(L, -1, NULL);
+  lua_getfield(L, index, "content_encoding");
+  request->content_encoding = luaL_optstring(L, -1, NULL);
+  lua_getfield(L, index, "body");
+  request->body = luaL_optlstring(L, -1, "", &request->body_size);
+}
 static int handler_handle(lua_State *L) {
   static const char *names[] = {"begin", "write", "finish", "abort"};
   handler *value = luaL_checkudata(L, 1, HANDLER);
@@ -2303,18 +2318,7 @@ static int handler_handle(lua_State *L) {
     luaL_checktype(L, -1, LUA_TFUNCTION);
     lua_pop(L, 1);
   }
-  memset(&request, 0, sizeof(request));
-  /* Keep strings from __index on the stack through the native call. */
-  lua_getfield(L, 2, "method");
-  request.method = luaL_optstring(L, -1, NULL);
-  lua_getfield(L, 2, "target");
-  request.target = luaL_optstring(L, -1, NULL);
-  lua_getfield(L, 2, "content_type");
-  request.content_type = luaL_optstring(L, -1, NULL);
-  lua_getfield(L, 2, "content_encoding");
-  request.content_encoding = luaL_optstring(L, -1, NULL);
-  lua_getfield(L, 2, "body");
-  request.body = luaL_optlstring(L, -1, "", &request.body_size);
+  read_http_request(L, 2, &request);
   storage = new_work(L);
   lua_pushvalue(L, 3);
   lua_setiuservalue(L, storage->index, 1);
@@ -3237,11 +3241,8 @@ static ailo_status roboflow_resolve(void *p, ailo_media_reference kind,
   lua_setiuservalue(L, owner->active_index, 4);
   return failed ? AILO_SINK_FAILED : AILO_OK;
 }
-static int roboflow_gc(lua_State *L) {
-  roboflow *value = luaL_checkudata(L, 1, ROBOFLOW);
+static void roboflow_dispose(roboflow *value) {
   size_t i;
-  if (value->busy)
-    return 0;
   ailo_roboflow_handler_destroy(value->native);
   value->native = NULL;
   for (i = 0; i < value->pinned; ++i) {
@@ -3259,6 +3260,11 @@ static int roboflow_gc(lua_State *L) {
   value->yolo26_bindings = NULL;
   value->owners = NULL;
   value->pinned = value->count = 0;
+}
+static int roboflow_gc(lua_State *L) {
+  roboflow *value = luaL_checkudata(L, 1, ROBOFLOW);
+  if (!value->busy)
+    roboflow_dispose(value);
   return 0;
 }
 static int roboflow_close(lua_State *L) {
@@ -3266,7 +3272,7 @@ static int roboflow_close(lua_State *L) {
   int i;
   if (value->busy)
     return failure(L, AILO_BUSY, "Roboflow handler is active");
-  roboflow_gc(L);
+  roboflow_dispose(value);
   for (i = 1; i <= 4; ++i) {
     lua_pushnil(L);
     lua_setiuservalue(L, 1, i);
@@ -3280,7 +3286,7 @@ static int roboflow_new(lua_State *L) {
   ailo_error error = {0};
   ailo_status status;
   size_t i, count, rf_count = 0, yolo_count = 0;
-  int index, models, pins;
+  int index, models, pins, ids;
   luaL_checktype(L, 1, LUA_TTABLE);
   lua_getfield(L, 1, "models");
   luaL_checktype(L, -1, LUA_TTABLE);
@@ -3304,31 +3310,23 @@ static int roboflow_new(lua_State *L) {
   }
   lua_createtable(L, (int)count, 0);
   pins = lua_gettop(L);
+  lua_pushvalue(L, pins);
+  lua_setiuservalue(L, index, 1);
+  lua_createtable(L, (int)count, 0);
+  ids = lua_gettop(L);
   for (i = 0; i < count; ++i) {
-    vision *owner;
-    const char *id;
+    int binding;
     lua_rawgeti(L, models, (lua_Integer)i + 1);
     luaL_checktype(L, -1, LUA_TTABLE);
-    id = string(L, lua_gettop(L), "model_id");
-    lua_getfield(L, -1, "context");
-    owner = luaL_checkudata(L, -1, VISION);
-    if ((!owner->native && !owner->yolo26) || owner->busy)
-      return failure(L, owner->busy ? AILO_BUSY : AILO_INVALID_ARGUMENT,
-                     "Roboflow model context is active or closed");
-    value->owners[i] = owner;
-    if (owner->yolo26) {
-      value->yolo26_bindings[yolo_count].model_id = id;
-      value->yolo26_bindings[yolo_count++].context = owner->yolo26;
-    } else {
-      value->bindings[rf_count].model_id = id;
-      value->bindings[rf_count++].context = owner->native;
-    }
+    binding = lua_gettop(L);
+    lua_getfield(L, binding, "model_id");
+    luaL_optstring(L, -1, NULL);
+    lua_rawseti(L, ids, (lua_Integer)i + 1);
+    lua_getfield(L, binding, "context");
+    value->owners[i] = luaL_checkudata(L, -1, VISION);
     lua_rawseti(L, pins, (lua_Integer)i + 1);
     lua_pop(L, 1);
   }
-  lua_setiuservalue(L, index, 1);
-  config.models = value->bindings;
-  config.model_count = rf_count;
   config.max_body_bytes = vision_size(L, 1, "max_body_bytes", LUA_MAXINTEGER);
   config.max_target_bytes = vision_size(L, 1, "max_target_bytes", 16384);
   config.max_images = vision_size(L, 1, "max_images", 4096);
@@ -3345,17 +3343,43 @@ static int roboflow_new(lua_State *L) {
     config.resolver_user_data = value;
   }
   lua_setiuservalue(L, index, 2);
+  /* Configuration getters can close earlier contexts. Validate all of them
+   * before taking any native pointer or raising any handler count. */
+  for (i = 0; i < count; ++i) {
+    vision *owner = value->owners[i];
+    if ((!owner->native && !owner->yolo26) || owner->busy)
+      return failure(L, owner->busy ? AILO_BUSY : AILO_INVALID_ARGUMENT,
+                     "Roboflow model context is active or closed");
+  }
+  for (i = 0; i < count; ++i) {
+    const char *id;
+    vision *owner = value->owners[i];
+    lua_rawgeti(L, ids, (lua_Integer)i + 1);
+    id = lua_tostring(L, -1);
+    lua_pop(L, 1);
+    ++owner->handlers;
+    ++value->pinned;
+    if (owner->yolo26) {
+      value->yolo26_bindings[yolo_count].model_id = id;
+      value->yolo26_bindings[yolo_count++].context = owner->yolo26;
+    } else {
+      value->bindings[rf_count].model_id = id;
+      value->bindings[rf_count++].context = owner->native;
+    }
+  }
+  config.models = value->bindings;
+  config.model_count = rf_count;
   status = ailo_roboflow_handler_create_with_yolo26(
       &config, value->yolo26_bindings, yolo_count, &value->native, &error);
+  if (status != AILO_OK) {
+    roboflow_dispose(value);
+    return failure(L, status, error.message);
+  }
   free(value->bindings);
   free(value->yolo26_bindings);
   value->bindings = NULL;
   value->yolo26_bindings = NULL;
-  if (status != AILO_OK)
-    return failure(L, status, error.message);
-  for (i = 0; i < count; ++i)
-    ++value->owners[i]->handlers;
-  value->pinned = count;
+  lua_settop(L, index);
   return 1;
 }
 static int roboflow_cancel(lua_State *L) {
@@ -3377,6 +3401,17 @@ static void roboflow_info(lua_State *L, const ailo_roboflow_info *out) {
   lua_pushboolean(L, out->aborted);
   lua_setfield(L, -2, "aborted");
 }
+static int roboflow_ready(lua_State *L, roboflow *value) {
+  size_t i;
+  if (!value->native)
+    return failure(L, AILO_INVALID_ARGUMENT, "Roboflow handler is closed");
+  if (value->busy)
+    return failure(L, AILO_BUSY, "Roboflow handler is active");
+  for (i = 0; i < value->count; ++i)
+    if (value->owners[i]->busy)
+      return failure(L, AILO_BUSY, "Roboflow model context is active");
+  return 0;
+}
 static int roboflow_handle(lua_State *L) {
   static const char *names[] = {"begin", "write", "finish", "abort"};
   roboflow *value = luaL_checkudata(L, 1, ROBOFLOW);
@@ -3388,13 +3423,9 @@ static int roboflow_handle(lua_State *L) {
   work *storage;
   size_t i;
   int models, owners_start, progress_owner = 0;
-  if (!value->native)
-    return failure(L, AILO_INVALID_ARGUMENT, "Roboflow handler is closed");
-  if (value->busy)
-    return failure(L, AILO_BUSY, "Roboflow handler is active");
-  for (i = 0; i < value->count; ++i)
-    if (value->owners[i]->busy)
-      return failure(L, AILO_BUSY, "Roboflow model context is active");
+  int checked = roboflow_ready(L, value);
+  if (checked)
+    return checked;
   luaL_checktype(L, 2, LUA_TTABLE);
   luaL_checktype(L, 3, LUA_TTABLE);
   for (i = 0; i < 4; ++i) {
@@ -3402,18 +3433,15 @@ static int roboflow_handle(lua_State *L) {
     luaL_checktype(L, -1, LUA_TFUNCTION);
     lua_pop(L, 1);
   }
-  memset(&request, 0, sizeof(request));
-  request.method = string(L, 2, "method");
-  request.target = string(L, 2, "target");
-  request.content_type = string(L, 2, "content_type");
-  request.content_encoding = string(L, 2, "content_encoding");
-  lua_getfield(L, 2, "body");
-  request.body = luaL_optlstring(L, -1, "", &request.body_size);
+  read_http_request(L, 2, &request);
   storage = new_work(L);
   lua_pushvalue(L, 3);
   lua_setiuservalue(L, storage->index, 1);
   if (!lua_checkstack(L, (int)value->count + 10))
     return failure(L, AILO_NO_MEMORY, "Cannot pin active Roboflow contexts");
+  checked = roboflow_ready(L, value);
+  if (checked)
+    return checked;
   lua_getiuservalue(L, 1, 1);
   models = lua_gettop(L);
   owners_start = lua_gettop(L) + 1;

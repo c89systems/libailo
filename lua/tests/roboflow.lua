@@ -1,4 +1,5 @@
 local ailo=require('ailo')
+local core=require('ailo.core')
 local function ok(v,e)assert(v,e and (e.code..': '..e.message));return v end
 local function fails(code,fn)local v,e=fn();assert(not v and e.code==code,tostring(e and e.code));return e end
 local function transport(begin)
@@ -8,6 +9,9 @@ local function transport(begin)
   function t:finish()self.finishes=self.finishes+1 end
   function t:abort()self.aborts=self.aborts+1 end
   return t
+end
+local function native_config(models)
+  return {models=models,max_body_bytes=0,max_target_bytes=0,max_images=0,max_decoded_bytes=0,max_response_bytes=0,resolver_timeout_ms=0}
 end
 local request={method='GET',target='/info'}
 do
@@ -32,6 +36,44 @@ do
 end
 local path=assert(arg[1])
 local f=assert(io.open(path,'wb'));assert(f:write('GGUF'..string.char(3)..string.rep('\0',19)));assert(f:close())
+do
+  local c=ok(ailo.new_vision_rfdetr{source={local_path=path},lazy=true})
+  local config=native_config({{model_id='fixture/1',context=c._native}})
+  config.max_body_bytes=nil
+  setmetatable(config,{
+    __index=function(_,key)if key=='max_body_bytes' then ok(c:close());return 0 end end
+  })
+  fails('invalid_argument',function()return core.new_roboflow_handler(config)end)
+end
+do
+  local c=ok(ailo.new_vision_rfdetr{source={local_path=path},lazy=true})
+  local binding=setmetatable({context=c._native},{
+    __index=function(_,key)if key=='model_id' then return string.rep('a',64)..'/1'end end
+  })
+  local h=ok(core.new_roboflow_handler(setmetatable(native_config({binding}),{
+    __index=function()collectgarbage('collect')end
+  })))
+  fails('busy',function()return c:close()end)
+  local fields=setmetatable({method='POST',content_type='application/json',target='/model/add'},{
+    __index=function(_,key)
+      collectgarbage('collect')
+      if key=='body' then return '{"model_id":"'..string.rep('a',64)..'/1"}'end
+    end
+  })
+  fails('model_failed',function()return h:handle(fields,transport())end)
+  ok(h:handle(setmetatable({method='GET'},{
+    __index=function(_,key)
+      collectgarbage('collect')
+      if key=='target' then return '/info?api_key='..string.rep('a',64)end
+    end
+  }),transport()))
+  local closing=setmetatable({method='GET'},{
+    __index=function(_,key)if key=='target' then ok(h:close());return '/info'end end
+  })
+  fails('invalid_argument',function()return h:handle(closing,transport())end)
+  fails('invalid_argument',function()return core.new_roboflow_handler(native_config({binding,binding}))end)
+  ok(c:close())
+end
 do
   local c,h,peer,calls
   calls=0
