@@ -54,7 +54,7 @@ text_stream::text_stream(std::vector<std::string> stop,
                          std::function<void(const char *, size_t)> sink)
     : stops(std::move(stop)), emit(std::move(sink)) {}
 
-bool text_stream::push(const std::string &piece, text_boundary boundary,
+bool text_stream::push(std::string_view piece, text_boundary boundary,
                        uint64_t origin) {
   if (stopped)
     return true;

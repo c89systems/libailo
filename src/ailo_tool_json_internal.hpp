@@ -7,6 +7,7 @@
 
 namespace ailo {
 namespace client {
+constexpr size_t tool_envelope_id_bytes = 256;
 // Qualified template metadata, independent of the model's actual output.
 struct tool_json_format {
   bool array = false;

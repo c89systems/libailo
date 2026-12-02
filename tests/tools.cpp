@@ -179,6 +179,70 @@ int main(int argc, char **argv) {
     output.finish(false);
     CHECK(ends == 2);
     const size_t envelope_size = call.size() - plan.close.size();
+    ends = 0;
+    std::string assembled;
+    std::vector<uint64_t> text_origins;
+    tool_output_stream *live_output = nullptr;
+    tool_output_stream live(plan, tool_output_mode::interleaved, 4096,
+                            [&](const tool_output_event &event) {
+                              if (event.kind == tool_output_kind::text) {
+                                assembled.append(event.data, event.size);
+                                text_origins.push_back(
+                                    live_output->output_offset());
+                              } else if (event.kind == tool_output_kind::end)
+                                ++ends;
+                            });
+    live_output = &live;
+    const std::string left = "Ordinary <<<< text in one chunk";
+    const auto head = left + "<ca";
+    live.push(head.data(), head.size(), 100);
+    CHECK(assembled == left && text_origins == std::vector<uint64_t>{100} &&
+          live.pending_offset() == 100 + left.size());
+    const std::string right = " after the tool call.";
+    const auto tail = call.substr(3) + right + "<ca";
+    live.push(tail.data(), tail.size(), 100 + head.size());
+    CHECK(ends == 1 && assembled == left + right && text_origins.size() == 2 &&
+          text_origins.back() == 100 + left.size() + call.size());
+    const std::string unmatched = "t never became a marker.";
+    live.push(unmatched.data(), unmatched.size());
+    live.finish(false);
+    CHECK(assembled == left + right + "<ca" + unmatched &&
+          text_origins.size() <= 4);
+
+    auto identified_source = std::string(tool_template);
+    const std::string call_start = "<call>{";
+    identified_source.insert(identified_source.find(call_start) +
+                                 call_start.size(),
+                             "\"id\":{{ c.id | tojson }},");
+    auto identified = prepare_tools(request);
+    qualify_tools(identified, identified_source.c_str(), vocab);
+    CHECK(identified.format.id == "id");
+    const auto id_grammar = tool_grammar(identified, request);
+    const auto check_call_id = [&](const std::string &id, bool allowed) {
+      auto framed = call;
+      framed.insert(envelope_size - 1, ",\"id\":\"" + id + "\"");
+      CHECK(accepts(vocab, id_grammar, framed) == allowed);
+      size_t completed = 0;
+      tool_output_stream parser(identified, tool_output_mode::interleaved, 4096,
+                                [&](const tool_output_event &event) {
+                                  if (event.kind == tool_output_kind::end)
+                                    ++completed;
+                                });
+      try {
+        parser.push(framed.data(), framed.size());
+        parser.finish(false);
+        CHECK(allowed && completed == 1);
+      } catch (const failure &e) {
+        CHECK(!allowed && e.status == AILO_MODEL_FAILED && !completed);
+      }
+    };
+    check_call_id("A._-0", true);
+    check_call_id(std::string(tool_envelope_id_bytes, 'x'), true);
+    check_call_id("", false);
+    check_call_id(std::string(tool_envelope_id_bytes + 1, 'x'), false);
+    check_call_id("\xc3\xa9", false);
+    check_call_id(R"(\u0000)", false);
+
     for (size_t close_bytes = 0; close_bytes < plan.close.size();
          ++close_bytes) {
       std::string arguments;

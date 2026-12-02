@@ -139,7 +139,12 @@ json envelope_schema(const tool_plan &plan, const function_tool &tool) {
     required = {plan.format.wrapper};
   }
   if (!plan.format.id.empty())
-    properties[plan.format.id] = {{"type", "string"}, {"maxLength", 256}};
+    // The receiver owns the public ID. A bounded ASCII model-envelope ID
+    // keeps the decoder's byte limit equivalent to the grammar's length.
+    properties[plan.format.id] = {
+        {"type", "string"},
+        {"pattern",
+         "^[A-Za-z0-9._-]{1," + std::to_string(tool_envelope_id_bytes) + "}$"}};
   if (!plan.format.name_is_key)
     properties["type"] = {{"const", "function"}};
   return {{"type", "object"},

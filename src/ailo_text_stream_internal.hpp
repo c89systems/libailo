@@ -4,6 +4,7 @@
 #include <functional>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ailo {
@@ -20,7 +21,7 @@ class text_stream {
 public:
   text_stream(std::vector<std::string> stop,
               std::function<void(const char *, size_t)> sink);
-  bool push(const std::string &piece,
+  bool push(std::string_view piece,
             text_boundary boundary = text_boundary::more,
             uint64_t origin = no_offset);
   uint64_t output_offset() const { return emitted; }

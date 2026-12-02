@@ -14,12 +14,14 @@ bool equal(const lonejson_path_segment &value, const std::string &expected) {
   return value.len == expected.size() &&
          !std::memcmp(value.data, expected.data(), value.len);
 }
-bool identifier(const std::string &value) {
-  if (value.empty() || value.size() > 64)
+bool identifier(const std::string &value, size_t limit = 64,
+                bool allow_dot = false) {
+  if (value.empty() || value.size() > limit)
     return false;
   for (unsigned char c : value)
     if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-          (c >= '0' && c <= '9') || c == '_' || c == '-'))
+          (c >= '0' && c <= '9') || c == '_' || c == '-' ||
+          (allow_dot && c == '.')))
       return false;
   return true;
 }
@@ -188,7 +190,8 @@ void tool_json_stream::string_event(const lonejson_value_path &path, int stage,
   if (stage == 0) {
     value.clear();
   } else if (stage == 1) {
-    append(value, data, size, which == field::name ? 64 : 256);
+    append(value, data, size,
+           which == field::name ? 64 : tool_envelope_id_bytes);
     if (which == field::name)
       send(tool_json_kind::name, data, size);
   } else if (which == field::name) {
@@ -197,7 +200,7 @@ void tool_json_stream::string_event(const lonejson_value_path &path, int stage,
     name_done = true;
   } else if ((which == field::type && type != "function") ||
              (which == field::id &&
-              (id.empty() || id.find('\0') != std::string::npos))) {
+              !identifier(id, tool_envelope_id_bytes, true))) {
     malformed();
   }
 }

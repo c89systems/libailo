@@ -42,6 +42,7 @@ class tool_output_stream {
   text_stream text;
   std::unique_ptr<tool_json_stream> json;
   enum class stage { text, answer, json, close } current;
+  size_t scan_text(std::string_view input, uint64_t origin);
   void complete_call();
 
 public:

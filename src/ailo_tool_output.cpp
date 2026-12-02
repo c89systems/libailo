@@ -14,12 +14,48 @@ tool_output_stream::tool_output_stream(
            }),
       current(mode == tool_output_mode::structured && plan.names.empty()
                   ? stage::answer
-                  : stage::text) {}
+                  : stage::text) {
+  if (current == stage::text && plan.open.empty())
+    throw failure(AILO_INVALID_ARGUMENT, "Tool opening marker is required");
+}
 
 void tool_output_stream::complete_call() {
   sink({tool_output_kind::end, calls, nullptr, 0});
   ++calls;
   call_ended = false;
+}
+
+size_t tool_output_stream::scan_text(std::string_view input, uint64_t origin) {
+  if (!pending.empty() && pending_start + pending.size() != origin)
+    throw failure(AILO_INTERNAL_ERROR, "Noncontiguous tool delimiter input");
+  const std::string prefix = pending;
+  const uint64_t start = prefix.empty() ? origin : pending_start;
+  size_t consumed = 0;
+  while (consumed < input.size() && pending != plan.open) {
+    if (pending.empty()) {
+      consumed =
+          std::min(input.find(plan.open.front(), consumed), input.size());
+      pending_start = origin + consumed;
+      if (consumed == input.size())
+        break;
+    }
+    pending += input[consumed++];
+    while (plan.open.compare(0, pending.size(), pending) != 0) {
+      pending.erase(0, 1);
+      ++pending_start;
+    }
+  }
+  // Only a possible marker prefix is retained. The rest can be emitted from
+  // the previous short prefix and the current producer chunk in two runs.
+  const auto safe = static_cast<size_t>(pending_start - start);
+  const auto from_prefix = std::min(safe, prefix.size());
+  if (from_prefix)
+    (void)text.push(std::string_view(prefix).substr(0, from_prefix),
+                    text_boundary::more, start);
+  if (safe > from_prefix)
+    (void)text.push(input.substr(0, safe - from_prefix), text_boundary::more,
+                    origin);
+  return consumed;
 }
 
 void tool_output_stream::push(const char *data, size_t size, uint64_t origin) {
@@ -55,30 +91,28 @@ void tool_output_stream::push(const char *data, size_t size, uint64_t origin) {
       next = origin + size;
       return;
     } else {
-      if (pending.empty())
-        pending_start = origin + offset;
-      else if (pending_start + pending.size() != origin + offset)
-        throw failure(AILO_INTERNAL_ERROR,
-                      "Noncontiguous tool delimiter input");
-      pending += data[offset++];
-      next = origin + offset;
-      // The structured grammar chooses either one JSON answer or a series
-      // of calls. After selecting the answer, delimiter bytes are JSON data.
-      if (mode == tool_output_mode::structured &&
-          plan.open.compare(0, pending.size(), pending) != 0) {
-        if (calls || plan.choice != AILO_TOOLS_AUTO)
-          throw failure(AILO_MODEL_FAILED,
-                        "Generated function-call delimiter is invalid");
-        current = stage::answer;
-        (void)text.push(pending, text_boundary::more, pending_start);
-        pending.clear();
-        continue;
-      }
-      while (plan.open.compare(0, pending.size(), pending) != 0) {
-        (void)text.push(pending.substr(0, 1), text_boundary::more,
-                        pending_start);
-        pending.erase(0, 1);
-        ++pending_start;
+      if (mode == tool_output_mode::interleaved) {
+        offset += scan_text({data + offset, size - offset}, origin + offset);
+        next = origin + offset;
+      } else {
+        if (pending.empty())
+          pending_start = origin + offset;
+        else if (pending_start + pending.size() != origin + offset)
+          throw failure(AILO_INTERNAL_ERROR,
+                        "Noncontiguous tool delimiter input");
+        pending += data[offset++];
+        next = origin + offset;
+        // The structured grammar chooses calls or one JSON answer. After
+        // selecting an answer, delimiter bytes are part of the JSON value.
+        if (plan.open.compare(0, pending.size(), pending) != 0) {
+          if (calls || plan.choice != AILO_TOOLS_AUTO)
+            throw failure(AILO_MODEL_FAILED,
+                          "Generated function-call delimiter is invalid");
+          current = stage::answer;
+          (void)text.push(pending, text_boundary::more, pending_start);
+          pending.clear();
+          continue;
+        }
       }
       if (pending == plan.open) {
         (void)text.push({}, text_boundary::complete);
