@@ -42,11 +42,11 @@ using archive_input_index = std::function<void(const std::vector<size_t> &)>;
 // True when the authenticated window supersedes earlier conversation items.
 // With automatic_only, leave standalone windows untouched until history is
 // bound.
-bool api_expand_compaction(state &, openai_request &,
-                           bool automatic_only = false,
-                           const removed_conversation_items * = nullptr,
-                           size_t archived_end = 0,
-                           const archive_input_index & = {});
+bool api_expand_compaction(
+    state &, openai_request &, bool automatic_only = false,
+    const removed_conversation_items * = nullptr, size_t archived_end = 0,
+    const archive_input_index & = {},
+    const std::set<std::string, std::less<>> * = nullptr);
 bool api_compaction_replaces_history(state &, const ailo_item &);
 bool api_compaction_referenced_ids(state &, const ailo_item &,
                                    const std::string &model_identity,
@@ -91,6 +91,7 @@ struct conversation_snapshot {
   // An absent hint needs discovery. An empty ID records an ordinary archive.
   std::optional<std::string> archive_checkpoint;
   removed_conversation_items removed_items;
+  std::set<std::string, std::less<>> deleted_result_calls;
   std::map<std::string, std::string> metadata;
   std::string state_json, record_identity;
   transcript incoming;

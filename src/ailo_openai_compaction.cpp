@@ -248,11 +248,17 @@ bool api_compaction_referenced_ids(state &self, const ailo_item &item,
   return true;
 }
 
-bool api_expand_compaction(state &self, openai_request &request,
-                           bool automatic_only,
-                           const removed_conversation_items *removed,
-                           size_t archived_end,
-                           const archive_input_index &index_archive) {
+bool api_expand_compaction(
+    state &self, openai_request &request, bool automatic_only,
+    const removed_conversation_items *removed, size_t archived_end,
+    const archive_input_index &index_archive,
+    const std::set<std::string, std::less<>> *deleted_results) {
+  const auto group_deleted = [&](const ailo_item &item) {
+    return deleted_results && item.call_id &&
+           (item.kind == AILO_ITEM_FUNCTION_CALL ||
+            item.kind == AILO_ITEM_FUNCTION_RESULT) &&
+           deleted_results->count(item.call_id);
+  };
   size_t position = request.items.size();
   for (size_t i = 0; i < request.items.size(); ++i)
     if (request.items[i].kind == AILO_ITEM_COMPACTION)
@@ -261,7 +267,7 @@ bool api_expand_compaction(state &self, openai_request &request,
     std::vector<size_t> omitted;
     archived_tool_calls calls;
     for (size_t i = request.instruction_items; i < archived_end; ++i) {
-      if (calls.orphan(request.items[i]))
+      if (group_deleted(request.items[i]) || calls.orphan(request.items[i]))
         omitted.push_back(i);
       else
         calls.retain(request.items[i]);
@@ -313,8 +319,10 @@ bool api_expand_compaction(state &self, openai_request &request,
   size_t suffix = position + 1;
   std::vector<bool> omitted(count);
   std::vector<const char *> assigned;
+  std::vector<size_t> archive_rows;
   if (!decoded.record_automatic) {
     assigned.resize(count);
+    archive_rows.resize(count, SIZE_MAX);
     (void)token_position(request.items, false);
     const bool archive = archived && has_removals;
     const size_t end = archive ? archived_end : request.items.size();
@@ -352,6 +360,8 @@ bool api_expand_compaction(state &self, openai_request &request,
         if (fingerprint(expected) == fingerprint(supplied)) {
           if (!expected.id)
             assigned[i] = stored.id;
+          if (offset < archived_end)
+            archive_rows[i] = offset;
           ++offset;
           continue;
         }
@@ -369,7 +379,8 @@ bool api_expand_compaction(state &self, openai_request &request,
     }
     suffix = offset;
   }
-  const bool keep_summary = !has_removals;
+  const bool keep_summary =
+      !has_removals && (!deleted_results || deleted_results->empty());
   sealed_summary native;
   if (cut < count) {
     auto payload = self.compactor->open(decoded.items[cut].id,
@@ -409,21 +420,31 @@ bool api_expand_compaction(state &self, openai_request &request,
   transcript expanded;
   std::set<std::string_view> removed_calls;
   archived_tool_calls archived_calls;
+  std::vector<size_t> omitted_archive;
   const bool filter_archived_results = archived;
   const auto append = [&](const ailo_item &item) {
     if (filter_archived_results)
       archived_calls.retain(item);
     add(expanded, item);
   };
-  const auto restore = [&](const ailo_item &item, bool deleted = false) {
+  const auto restore = [&](const ailo_item &item, bool deleted = false,
+                           size_t archive_row = SIZE_MAX) {
+    if (group_deleted(item)) {
+      if (index_archive && archive_row != SIZE_MAX)
+        omitted_archive.push_back(archive_row);
+      return;
+    }
     if (deleted || matches_removed(item)) {
       if (item.kind == AILO_ITEM_FUNCTION_CALL && item.call_id)
         removed_calls.insert(item.call_id);
       return;
     }
     if (item.kind == AILO_ITEM_FUNCTION_RESULT && item.call_id &&
-        removed_calls.count(item.call_id))
+        removed_calls.count(item.call_id)) {
+      if (index_archive && archive_row != SIZE_MAX)
+        omitted_archive.push_back(archive_row);
       return;
+    }
     if (item.kind == AILO_ITEM_FUNCTION_CALL && item.call_id)
       removed_calls.erase(item.call_id);
     append(item);
@@ -439,7 +460,8 @@ bool api_expand_compaction(state &self, openai_request &request,
       item.encrypted_content = native.encrypted_content.c_str();
     } else if (!assigned.empty() && assigned[i])
       item.id = assigned[i];
-    restore(item, omitted[i]);
+    restore(item, omitted[i],
+            archive_rows.empty() ? SIZE_MAX : archive_rows[i]);
   }
   if (decoded.record_automatic) {
     openai_request output(openai_protocol::responses, plain.bytes.data(),
@@ -447,14 +469,13 @@ bool api_expand_compaction(state &self, openai_request &request,
     for (const auto &i : output.items)
       restore(i);
   }
-  std::vector<size_t> omitted_archive;
   for (size_t i = suffix; i < request.items.size(); ++i) {
     const auto &item = request.items[i];
     // The repository admitted these results with a call. A deletion can remove
     // that call from the opaque window or from its archived suffix. Validate
     // fresh input normally, including any result whose call is now missing.
     if (filter_archived_results && i < archived_end &&
-        archived_calls.orphan(item)) {
+        (group_deleted(item) || archived_calls.orphan(item))) {
       if (index_archive)
         omitted_archive.push_back(i);
       continue;

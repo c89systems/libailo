@@ -1258,8 +1258,9 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
         // An authenticated automatic checkpoint supplies its entire context.
         // Give its suffix the assigned archive IDs without reading old rows.
         api_replay_conversation(call.self, request, *conversation, true);
-        replaced_window = api_expand_compaction(call.self, request, true,
-                                                &conversation->removed_items);
+        replaced_window = api_expand_compaction(
+            call.self, request, true, &conversation->removed_items, 0, {},
+            &conversation->deleted_result_calls);
       }
       if (conversation && !replaced_window)
         api_replay_conversation(call.self, request, *conversation);
@@ -1285,7 +1286,8 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
                 ? &conversation->removed_items
                 : nullptr;
         replaced_window = api_expand_compaction(
-            call.self, request, false, removed, archived_end, index_archive);
+            call.self, request, false, removed, archived_end, index_archive,
+            conversation ? &conversation->deleted_result_calls : nullptr);
       }
       if (conversation && replaced_window)
         conversation->replacement_checkpoint = true;

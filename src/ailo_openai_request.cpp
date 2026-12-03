@@ -955,6 +955,17 @@ class decoder {
         expect(k, kind::string);
         text_limit(v, 256, false);
         out.record_archive_checkpoint = v;
+      } else if (field == "ailo_deleted_result_calls" &&
+                 !std::strcmp(selected_items, "__header__")) {
+        if (p.size() == 1)
+          expect(k, kind::array);
+        else {
+          expect(k, kind::string);
+          if (p.size() != 2)
+            invalid("Invalid archived tool call ID");
+          text_limit(v, 256, true);
+          out.record_deleted_result_calls.insert(v);
+        }
       } else if (field == "ailo_removed_items" &&
                  !std::strcmp(selected_items, "__header__")) {
         if (p.size() == 1) {

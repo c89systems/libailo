@@ -897,6 +897,16 @@ void import_checkpoint_conversation(const std::string &path,
   const auto automatic_append =
       "{\"items\":[" + encode_token(saved_window.items.front()) + "]}";
   CHECK(handle("DELETE", control_path, {}) == AILO_OK);
+  for (const char *text : {"After control deletion.", "Continue."}) {
+    CHECK(handle("POST", "/v1/responses",
+                 "{\"conversation\":\"" + reimport_id + "\",\"input\":\"" +
+                     text + R"(","store":true,"max_output_tokens":2})") ==
+          AILO_OK);
+  }
+  const auto after_control = std::string("/v1/responses/") + info.id;
+  CHECK(handle("GET", after_control + "/input_items?limit=100", {}) ==
+            AILO_OK &&
+        seen.bytes.find(R"("type":"compaction")") != std::string::npos);
   CHECK(handle("POST", reimport_items, automatic_append) == AILO_OK);
   CHECK(handle("DELETE", reimport_items + "/" + last_id, {}) == AILO_OK);
   for (const char *text : {"Continue.", "Continue again."}) {
@@ -941,6 +951,86 @@ void import_checkpoint_conversation(const std::string &path,
   CHECK(handle("GET", ordinary_response + "/input_items", {}) == AILO_OK &&
         seen.bytes.find("plain_result") == std::string::npos &&
         seen.bytes.find("Another note.") != std::string::npos);
+
+  CHECK(
+      handle(
+          "POST", "/v1/conversations",
+          R"({"items":[{"role":"user","content":"Use the tool."},{"id":"kept_call","type":"function_call","call_id":"call_kept","name":"lookup","arguments":"{}"}]})") ==
+      AILO_OK);
+  const std::string removed_result_id = info.id;
+  const auto deleted_result_items =
+      "/v1/conversations/" + removed_result_id + "/items";
+  CHECK(handle("POST", deleted_result_items,
+               R"({"items":[{"role":"user","content":"Continue."}]})") ==
+            AILO_INVALID_ARGUMENT &&
+        !info.stored && !info.started);
+  CHECK(
+      handle(
+          "POST", deleted_result_items,
+          R"({"items":[{"id":"deleted_result","type":"function_call_output","call_id":"call_kept","output":"erase this"}]})") ==
+      AILO_OK);
+  CHECK(handle("DELETE", deleted_result_items + "/deleted_result", {}) ==
+        AILO_OK);
+  CHECK(handle("GET", deleted_result_items + "/kept_call", {}) == AILO_OK);
+  receiver = create(path, profile, owner, tool_template);
+  CHECK(handle("POST", deleted_result_items,
+               R"({"items":[{"role":"user","content":"Continue."}]})") ==
+        AILO_OK);
+  CHECK(
+      handle(
+          "POST", "/v1/responses",
+          "{\"conversation\":\"" + removed_result_id +
+              R"(","input":"Continue again.","store":true,"max_output_tokens":2})") ==
+      AILO_OK);
+  const auto after_result_delete = std::string("/v1/responses/") + info.id;
+  CHECK(handle("GET", after_result_delete + "/input_items", {}) == AILO_OK &&
+        seen.bytes.find("kept_call") == std::string::npos &&
+        seen.bytes.find("erase this") == std::string::npos);
+
+  receiver = use_store("standalone-orphan");
+  auto &standalone_state = *static_cast<state *>(receiver->state);
+  identify_cache(standalone_state, true);
+  const std::string bound_rows =
+      R"({"input":[{"role":"user","content":"Use the tool."},{"type":"function_call","id":"bound_call","call_id":"call_bound","name":"lookup","arguments":"{}"},{"type":"function_call_output","id":"bound_result","call_id":"call_bound","output":"bound archive result"}]})";
+  openai_request bound(openai_protocol::responses, bound_rows.data(),
+                       bound_rows.size(), standalone_state.id);
+  compaction_payload payload;
+  payload.summary =
+      R"({"facts":[{"source":0,"kind":"message","role":"user","id":"","call_id":"","name":"","category":"finding","text":"Earlier note."}]})";
+  payload.cut = 0;
+  payload.source_items = bound.items.size() + 1;
+  payload.removed_items = 1;
+  for (const auto &row : bound.items)
+    payload.retained.push_back(fingerprint(row));
+  const auto native = standalone_state.compactor->seal(
+      payload, standalone_state.conversation_identity);
+  ailo_item native_token{};
+  native_token.kind = AILO_ITEM_COMPACTION;
+  native_token.id = native.id.c_str();
+  native_token.encrypted_content = native.encrypted_content.c_str();
+  bound.items.insert(bound.items.begin(), native_token);
+  const auto portable = api_compacted_window(standalone_state, bound.items, 0);
+  std::string import_rows = "{\"items\":[";
+  const auto views = portable.views();
+  for (size_t i = 0; i < views.size(); ++i) {
+    if (i)
+      import_rows += ',';
+    import_rows += encode_token(views[i]);
+  }
+  CHECK(handle("POST", "/v1/conversations", import_rows + "]}") == AILO_OK);
+  const std::string bound_id = info.id;
+  const auto bound_items = "/v1/conversations/" + bound_id + "/items";
+  CHECK(handle("DELETE", bound_items + "/bound_call", {}) == AILO_OK);
+  CHECK(handle("GET", bound_items + "/bound_result", {}) == AILO_OK);
+  CHECK(
+      handle(
+          "POST", "/v1/responses",
+          "{\"conversation\":\"" + bound_id +
+              R"(","input":"Continue.","store":true,"max_output_tokens":2})") ==
+      AILO_OK);
+  const auto bound_response = std::string("/v1/responses/") + info.id;
+  CHECK(handle("GET", bound_response + "/input_items", {}) == AILO_OK &&
+        seen.bytes.find("bound_result") == std::string::npos);
 
   receiver = use_store("removed");
   CHECK(

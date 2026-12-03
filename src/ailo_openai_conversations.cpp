@@ -77,6 +77,9 @@ void incoming(const openai_request &request, conversation_snapshot &snapshot,
     }
     if (!ids.insert(item.id).second)
       throw failure(AILO_INVALID_ARGUMENT, "Duplicate conversation input ID");
+    if (item.kind == AILO_ITEM_FUNCTION_CALL && item.call_id &&
+        snapshot.deleted_result_calls.count(item.call_id))
+      throw failure(AILO_INVALID_ARGUMENT, "Function call IDs must be unique");
     if (replayable && item.kind == AILO_ITEM_COMPACTION)
       snapshot.archive_checkpoint = item.id;
     add(snapshot.incoming, item);
@@ -229,6 +232,7 @@ load_conversation(openai_state &owner, const char *id,
   s->record_identity = std::move(state.record_identity);
   s->archive_checkpoint = std::move(state.record_archive_checkpoint);
   s->removed_items = std::move(state.record_removed_items);
+  s->deleted_result_calls = std::move(state.record_deleted_result_calls);
   if (!s->revision || s->revision == std::numeric_limits<uint64_t>::max())
     throw failure(AILO_OUT_OF_RANGE,
                   "Invalid or exhausted conversation revision");
@@ -270,8 +274,9 @@ std::string read_replay_page(openai_state &owner,
 }
 transcript read_replay_archive(state &, const conversation_snapshot &, size_t);
 
-std::string removed_fingerprint(state &self, const conversation_snapshot &s,
-                                const char *id) {
+std::shared_ptr<const owned_item>
+canonical_deleted_item(state &self, const conversation_snapshot &s,
+                       const char *id) {
   std::string bytes;
   try {
     bytes = read_replay_page(*self.openai, s, 1, nullptr, id);
@@ -287,10 +292,7 @@ std::string removed_fingerprint(state &self, const conversation_snapshot &s,
   if (item.items.size() != 1 || !item.items.front().id ||
       std::strcmp(item.items.front().id, id))
     throw failure(AILO_IO_FAILED, "Invalid archived conversation item");
-  const auto &view = item.items.front();
-  if (view.kind == AILO_ITEM_COMPACTION || view.encrypted_content)
-    return {};
-  return conversation_item_fingerprint(view);
+  return item.input.items.front();
 }
 } // namespace
 void api_write_conversation_replay_state(wire_json &out,
@@ -298,6 +300,13 @@ void api_write_conversation_replay_state(wire_json &out,
   if (s.archive_checkpoint) {
     out.key("ailo_archive_checkpoint");
     out.string(*s.archive_checkpoint);
+  }
+  if (!s.deleted_result_calls.empty()) {
+    out.key("ailo_deleted_result_calls");
+    out.array();
+    for (const auto &call : s.deleted_result_calls)
+      out.string(call);
+    out.end_array();
   }
   if (s.removed_items.empty())
     return;
@@ -667,26 +676,27 @@ void validate_history(state &self, const conversation_snapshot &snapshot,
         std::exception_ptr invalid_history;
         for (;;) {
           std::string last;
-          query_history(owner, snapshot,
-                        after.empty() ? nullptr : after.c_str(), page, false,
-                        [&](const auto &item) {
-                          archived_checkpoint |= item.type == "compaction";
-                          if (!archived_checkpoint && !invalid_history) {
-                            try {
-                              // A result admitted by the repository can lose
-                              // its call through an explicit archive deletion.
-                              if (item.type != "function_call_output" ||
-                                  history.has_call(item.call_id))
-                                validate(item);
-                            } catch (const failure &problem) {
-                              if (problem.status != AILO_INVALID_ARGUMENT)
-                                throw;
-                              // A later checkpoint may supersede these rows.
-                              invalid_history = std::current_exception();
-                            }
-                          }
-                          last = item.id;
-                        });
+          query_history(
+              owner, snapshot, after.empty() ? nullptr : after.c_str(), page,
+              false, [&](const auto &item) {
+                archived_checkpoint |= item.type == "compaction";
+                if (!archived_checkpoint && !invalid_history) {
+                  try {
+                    // A result admitted by the repository can lose
+                    // its call through an explicit archive deletion.
+                    if (!snapshot.deleted_result_calls.count(item.call_id) &&
+                        (item.type != "function_call_output" ||
+                         history.has_call(item.call_id)))
+                      validate(item);
+                  } catch (const failure &problem) {
+                    if (problem.status != AILO_INVALID_ARGUMENT)
+                      throw;
+                    // A later checkpoint may supersede these rows.
+                    invalid_history = std::current_exception();
+                  }
+                }
+                last = item.id;
+              });
           if (archived_checkpoint || last.empty())
             break;
           if (last == after)
@@ -703,7 +713,8 @@ void validate_history(state &self, const conversation_snapshot &snapshot,
                                 empty.size(), self.id, "input");
           bind(replay, std::move(archive));
           api_expand_compaction(self, replay, false, &snapshot.removed_items,
-                                replay.items.size());
+                                replay.items.size(), {},
+                                &snapshot.deleted_result_calls);
           history = {};
           for (const auto &item : replay.items)
             if (item.id && ids.count(item.id))
@@ -772,7 +783,8 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     if (imported_checkpoint)
       api_require_replay_storage(self, true);
     replaced_window =
-        api_expand_compaction(self, request, false, &s->removed_items);
+        api_expand_compaction(self, request, false, &s->removed_items, 0, {},
+                              &s->deleted_result_calls);
     if (appending && imported_checkpoint && !replaced_window) {
       // This complete standalone window was authenticated at its supplied
       // offsets. Any archived canonical prefix would shift its bound positions.
@@ -793,6 +805,7 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     s->record_identity.clear();
     s->archive_checkpoint.reset();
     s->removed_items.clear();
+    s->deleted_result_calls.clear();
   }
   std::string surviving_checkpoint;
   if (action == AILO_CONVERSATION_DELETE_ITEM && !s->deleted) {
@@ -804,8 +817,19 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     surviving_checkpoint = *s->archive_checkpoint;
     if (surviving_checkpoint.empty())
       s->removed_items.clear();
-    else
-      s->removed_items[item_id].insert(removed_fingerprint(self, *s, item_id));
+    if (const auto stored = canonical_deleted_item(self, *s, item_id)) {
+      const auto item = stored->view();
+      if (item.kind == AILO_ITEM_FUNCTION_RESULT && item.call_id)
+        s->deleted_result_calls.insert(item.call_id);
+      if (item.kind == AILO_ITEM_FUNCTION_CALL && item.call_id &&
+          surviving_checkpoint.empty())
+        s->deleted_result_calls.erase(item.call_id);
+      if (!surviving_checkpoint.empty())
+        s->removed_items[item_id].insert(
+            item.kind == AILO_ITEM_COMPACTION || item.encrypted_content
+                ? std::string()
+                : conversation_item_fingerprint(item));
+    }
   }
   std::unique_ptr<openai_request> saved_input;
   std::unique_ptr<openai_request> saved_output;

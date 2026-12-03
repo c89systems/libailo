@@ -52,6 +52,7 @@ struct openai_request {
   std::string record_id, after;
   std::optional<std::string> record_archive_checkpoint;
   removed_conversation_items record_removed_items;
+  std::set<std::string, std::less<>> record_deleted_result_calls;
   size_t page_limit = 20;
   bool descending = true;
   bool capture_wire = false;
