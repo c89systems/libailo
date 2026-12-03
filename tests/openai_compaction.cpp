@@ -2,6 +2,7 @@
 #include "ailo_compaction_internal.hpp"
 #include "ailo_openai_internal.hpp"
 #include "ailo_store_internal.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -657,6 +658,30 @@ void import_checkpoint_conversation(const std::string &path,
   });
   api_canonical_item(writer, checkpoint);
   writer.finish();
+  {
+    auto &self = *static_cast<state *>(receiver->state);
+    const auto json = "{\"input\":[" + encoded + "]}";
+    openai_request replacement(openai_protocol::responses, json.data(),
+                               json.size(), self.id);
+    const removed_conversation_items different{
+        {"embedded_call", std::string(64, '0')}};
+    CHECK(api_expand_compaction(self, replacement, true, &different));
+    CHECK(std::any_of(replacement.items.begin(), replacement.items.end(),
+                      [](const auto &item) {
+                        return item.id &&
+                               std::strcmp(item.id, "embedded_call") == 0;
+                      }));
+    openai_request unknown(openai_protocol::responses, json.data(), json.size(),
+                           self.id);
+    const removed_conversation_items unbound{{"embedded_call", {}}};
+    try {
+      api_expand_compaction(self, unknown, true, &unbound);
+      CHECK(false);
+    } catch (const failure &problem) {
+      CHECK(problem.status == AILO_INVALID_ARGUMENT &&
+            std::strstr(problem.what(), "comparable fingerprint"));
+    }
+  }
   output seen;
   ailo_api_info info{};
   const auto import = [&](const char *id) {
@@ -728,7 +753,7 @@ void import_checkpoint_conversation(const std::string &path,
   CHECK(
       handle(
           "POST", "/v1/conversations",
-          R"({"items":[{"role":"user","content":"Old tool."},{"type":"function_call","id":"old_item","call_id":"call_pending","name":"lookup","arguments":"{}"},{"type":"function_call_output","id":"old_result","call_id":"call_pending","output":"old result"}]})") ==
+          R"({"items":[{"role":"user","content":"Old tool."},{"type":"function_call","id":"embedded_call","call_id":"call_pending","name":"lookup","arguments":"{\"old\":true}"},{"type":"function_call_output","id":"old_result","call_id":"call_pending","output":"old result"}]})") ==
       AILO_OK);
   const std::string path_items =
       std::string("/v1/conversations/") + info.id + "/items";
@@ -787,7 +812,7 @@ void import_checkpoint_conversation(const std::string &path,
   CHECK(handle("POST", path_items, "{\"items\":[" + encoded + "]}") == AILO_OK);
   CHECK(handle("GET", path_items + "/old_result", {}) == AILO_OK &&
         seen.bytes.find("old result") != std::string::npos);
-  CHECK(handle("DELETE", path_items + "/old_item", {}) == AILO_OK);
+  CHECK(handle("DELETE", path_items + "/embedded_call", {}) == AILO_OK);
   CHECK(
       handle(
           "POST", path_items,
@@ -840,6 +865,33 @@ void import_checkpoint_conversation(const std::string &path,
         seen.bytes.find("archived_output") == std::string::npos);
   CHECK(handle("DELETE", removed_items + "/archive_anchor", {}) == AILO_OK);
   reject_removed_result();
+
+  receiver = use_store("removed-suffix");
+  CHECK(import("call_pending") == AILO_OK);
+  const std::string suffix_id = info.id;
+  const auto suffix_items = "/v1/conversations/" + suffix_id + "/items";
+  CHECK(
+      handle(
+          "POST", suffix_items,
+          R"({"items":[{"id":"suffix_call","type":"function_call","call_id":"call_suffix","name":"lookup","arguments":"{}"},{"id":"suffix_result","type":"function_call_output","call_id":"call_suffix","output":"removed call's result"}]})") ==
+      AILO_OK);
+  CHECK(handle("DELETE", suffix_items + "/suffix_call", {}) == AILO_OK);
+  CHECK(handle("GET", suffix_items + "/suffix_result", {}) == AILO_OK);
+  CHECK(
+      handle(
+          "POST", suffix_items,
+          R"({"items":[{"type":"function_call_output","call_id":"call_suffix","output":"stale result"}]})") ==
+          AILO_INVALID_ARGUMENT &&
+      !info.stored && !info.started);
+  for (const char *text : {"Continue.", "Continue again."}) {
+    CHECK(handle("POST", "/v1/responses",
+                 "{\"conversation\":\"" + suffix_id + "\",\"input\":\"" + text +
+                     R"(","store":true,"max_output_tokens":2})") == AILO_OK);
+  }
+  const auto suffix_response = std::string("/v1/responses/") + info.id;
+  CHECK(handle("GET", suffix_response + "/input_items", {}) == AILO_OK &&
+        seen.bytes.find("call_pending") != std::string::npos &&
+        seen.bytes.find("suffix_result") == std::string::npos);
 
   receiver = use_store("large");
   CHECK(

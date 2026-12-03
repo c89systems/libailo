@@ -395,8 +395,11 @@ posts an automatic replacement lists its new input in the response's input
 items. Earlier archive rows remain available through the conversation listing.
 The encrypted conversation state remembers deleted item IDs while an imported
 window remains in the archive. Replay skips those items and any archived tool
-result whose call was removed from the window. It drops older semantic summaries
-that may contain text from the deleted items.
+result whose call was removed from the window or its suffix. An item with the
+same ID and a different fingerprint remains in a replacement window. An
+automatic replacement that reuses a deleted ID is rejected if the deleted item
+has no comparable fingerprint. Replay drops older summaries that may contain
+deleted text.
 Standalone archive replay verifies the surviving bound items in their original
 order. Automatic replacements count only their effective window and suffix
 against the replay budget.
@@ -440,10 +443,14 @@ parent conversation, optionally one item or a cursor page. It uses ordinary
 `has_more`; internal limit zero requests ascending canonical history, excluding
 null canonical rows. Item IDs are namespace-wide unique and parent association
 must also be checked. Providers must reject expired parents before opening the
-reader and keep admitted snapshots stable through cleanup. The per-transaction
-byte allowance covers all sections together; total archive capacity is the provider's admission
-policy. The built-in provider creates its configured state root and encryption
-key on first use; a custom provider retains its own construction policy.
+reader and keep admitted snapshots stable through cleanup. The provider
+preserves the stored field order, with `type` before `encrypted_content`
+as documented by `ailo_conversation_query` in `include/ailo/openai.h`. The
+item filter uses that order to stream encrypted content according to the item
+type. The per-transaction byte allowance covers all sections together. The
+provider sets total archive capacity through its admission policy. The built-in
+provider creates its configured state root and encryption key on first use.
+A custom provider retains its own construction policy.
 
 ## Standalone Responses compaction
 

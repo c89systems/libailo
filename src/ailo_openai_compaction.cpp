@@ -215,12 +215,28 @@ bool api_expand_compaction(state &self, openai_request &request,
   // An automatic checkpoint of a small window may carry only original items.
   if (cut == count && !decoded.record_automatic)
     invalid();
+  const bool archived = position < archived_end;
+  const bool has_removals = removed && !removed->empty();
+  const auto matches_removed = [&](const ailo_item &item) {
+    if (!has_removals || !item.id)
+      return false;
+    const auto entry = removed->find(item.id);
+    if (entry == removed->end())
+      return false;
+    if (!entry->second.empty())
+      return !item.encrypted_content && item.kind != AILO_ITEM_COMPACTION &&
+             entry->second == conversation_item_fingerprint(item);
+    if (decoded.record_automatic && !archived)
+      throw failure(AILO_INVALID_ARGUMENT,
+                    "Replacement reuses a deleted item ID without a "
+                    "comparable fingerprint");
+    return true;
+  };
   size_t suffix = position + 1;
   std::vector<bool> omitted(count);
   if (!decoded.record_automatic) {
     (void)token_position(request.items, false);
-    const bool archive =
-        archived_end > position && removed && !removed->empty();
+    const bool archive = archived && has_removals;
     const size_t end = archive ? archived_end : request.items.size();
     std::map<std::string_view, size_t> anonymous_deletions;
     if (archive) {
@@ -242,7 +258,7 @@ bool api_expand_compaction(state &self, openai_request &request,
           invalid();
         continue;
       }
-      if (archive && expected.id && removed->count(expected.id)) {
+      if (archive && matches_removed(expected)) {
         omitted[i] = true;
         continue;
       }
@@ -268,7 +284,7 @@ bool api_expand_compaction(state &self, openai_request &request,
     }
     suffix = offset;
   }
-  const bool keep_summary = !removed || removed->empty();
+  const bool keep_summary = !has_removals;
   sealed_summary native;
   if (cut < count) {
     auto payload = self.compactor->open(decoded.items[cut].id,
@@ -296,9 +312,16 @@ bool api_expand_compaction(state &self, openai_request &request,
     }
   }
   transcript expanded;
-  std::set<std::string_view> removed_calls;
+  std::set<std::string_view> removed_calls, archived_calls;
+  const bool filter_archived_results = archived && has_removals;
+  const auto append = [&](const ailo_item &item) {
+    if (filter_archived_results && item.kind == AILO_ITEM_FUNCTION_CALL &&
+        item.call_id)
+      archived_calls.insert(item.call_id);
+    add(expanded, item);
+  };
   const auto restore = [&](const ailo_item &item, bool deleted = false) {
-    if (deleted || (removed && item.id && removed->count(item.id))) {
+    if (deleted || matches_removed(item)) {
       if (item.kind == AILO_ITEM_FUNCTION_CALL && item.call_id)
         removed_calls.insert(item.call_id);
       return;
@@ -308,7 +331,7 @@ bool api_expand_compaction(state &self, openai_request &request,
       return;
     if (item.kind == AILO_ITEM_FUNCTION_CALL && item.call_id)
       removed_calls.erase(item.call_id);
-    add(expanded, item);
+    append(item);
   };
   for (size_t i = 0; i < prefix; ++i)
     add(expanded, request.items[i]);
@@ -330,16 +353,14 @@ bool api_expand_compaction(state &self, openai_request &request,
   }
   for (size_t i = suffix; i < request.items.size(); ++i) {
     const auto &item = request.items[i];
-    // Archive replay may omit a call restored from the checkpoint. Honor
-    // that deletion in the archived suffix and validate fresh input normally.
-    if (i < archived_end && item.call_id && !removed_calls.empty()) {
-      if (item.kind == AILO_ITEM_FUNCTION_RESULT &&
-          removed_calls.count(item.call_id))
-        continue;
-      if (item.kind == AILO_ITEM_FUNCTION_CALL)
-        removed_calls.erase(item.call_id);
-    }
-    add(expanded, item);
+    // The repository admitted these results with a call. A deletion can remove
+    // that call from the opaque window or from its archived suffix. Validate
+    // fresh input normally, including any result whose call is now missing.
+    if (filter_archived_results && i < archived_end && item.call_id &&
+        item.kind == AILO_ITEM_FUNCTION_RESULT &&
+        !archived_calls.count(item.call_id))
+      continue;
+    append(item);
   }
   bind_request(request, std::move(expanded));
   return decoded.record_automatic;

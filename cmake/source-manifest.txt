@@ -257,6 +257,7 @@ docs/dependency-versions.md
 docs/c89-boundary.md
 docs/client.md
 docs/openai.md
+docs/review-exceptions.md
 docs/facade-bindings.md
 docs/facade-coverage.json
 docs/gpu-userspace-dependencies.md
