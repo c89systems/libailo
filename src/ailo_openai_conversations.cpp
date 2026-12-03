@@ -491,22 +491,21 @@ void query_history(openai_state &owner, const conversation_snapshot &snapshot,
   });
 }
 
-transcript read_replay_archive(state &self, const conversation_snapshot &s,
-                               size_t available) {
-  auto &owner = *self.openai;
+std::string find_archive_checkpoint(openai_state &owner,
+                                    const conversation_snapshot &s,
+                                    size_t limit,
+                                    const char *except = nullptr) {
   std::string cursor, checkpoint;
   size_t inspected = 0;
   struct reached_checkpoint {};
-  // Only a checkpoint within the replayable suffix can replace older rows.
-  // Start at the tail and inspect IDs/types before materializing any context.
-  while (inspected < available && checkpoint.empty()) {
+  while (inspected < limit && checkpoint.empty()) {
     std::string last;
-    const size_t page = std::min(size_t(64), available - inspected);
+    const size_t page = std::min(size_t(64), limit - inspected);
     try {
       query_history(owner, s, cursor.empty() ? nullptr : cursor.c_str(), page,
                     true, [&](const auto &item) {
-                      if (inspected++ < available &&
-                          item.type == "compaction") {
+                      if (inspected++ < limit && item.type == "compaction" &&
+                          (!except || item.id != except)) {
                         checkpoint = item.id;
                         throw reached_checkpoint{};
                       }
@@ -521,6 +520,14 @@ transcript read_replay_archive(state &self, const conversation_snapshot &s,
       throw failure(AILO_IO_FAILED, "Conversation cursor did not advance");
     cursor = std::move(last);
   }
+  return checkpoint;
+}
+
+transcript read_replay_archive(state &self, const conversation_snapshot &s,
+                               size_t available) {
+  auto &owner = *self.openai;
+  // Only a checkpoint within the replayable suffix can replace older rows.
+  const auto checkpoint = find_archive_checkpoint(owner, s, available);
   transcript rebuilt;
   const char *after = nullptr;
   if (!checkpoint.empty()) {
@@ -734,9 +741,15 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     s->metadata.clear();
     s->removed_items.clear();
   }
-  if (action == AILO_CONVERSATION_DELETE_ITEM && !s->deleted)
-    s->removed_items.insert_or_assign(item_id,
-                                      removed_fingerprint(self, *s, item_id));
+  if (action == AILO_CONVERSATION_DELETE_ITEM && !s->deleted) {
+    // Ordinary archives already reflect item deletion. Only an opaque
+    // checkpoint still in the archive can restore a deleted source item.
+    if (find_archive_checkpoint(owner, *s, SIZE_MAX, item_id).empty())
+      s->removed_items.clear();
+    else
+      s->removed_items.insert_or_assign(item_id,
+                                        removed_fingerprint(self, *s, item_id));
+  }
   std::unique_ptr<openai_request> saved_input;
   std::unique_ptr<openai_request> saved_output;
   if (action == AILO_CONVERSATION_UPDATE ||

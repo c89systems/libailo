@@ -306,6 +306,8 @@ bool api_expand_compaction(state &self, openai_request &request,
     if (item.kind == AILO_ITEM_FUNCTION_RESULT && item.call_id &&
         removed_calls.count(item.call_id))
       return;
+    if (item.kind == AILO_ITEM_FUNCTION_CALL && item.call_id)
+      removed_calls.erase(item.call_id);
     add(expanded, item);
   };
   for (size_t i = 0; i < prefix; ++i)
@@ -326,8 +328,19 @@ bool api_expand_compaction(state &self, openai_request &request,
     for (const auto &i : output.items)
       restore(i);
   }
-  for (size_t i = suffix; i < request.items.size(); ++i)
-    add(expanded, request.items[i]);
+  for (size_t i = suffix; i < request.items.size(); ++i) {
+    const auto &item = request.items[i];
+    // Archive replay may omit a call restored from the checkpoint. Honor
+    // that deletion in the archived suffix and validate fresh input normally.
+    if (i < archived_end && item.call_id && !removed_calls.empty()) {
+      if (item.kind == AILO_ITEM_FUNCTION_RESULT &&
+          removed_calls.count(item.call_id))
+        continue;
+      if (item.kind == AILO_ITEM_FUNCTION_CALL)
+        removed_calls.erase(item.call_id);
+    }
+    add(expanded, item);
+  }
   bind_request(request, std::move(expanded));
   return decoded.record_automatic;
 }

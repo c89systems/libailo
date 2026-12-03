@@ -393,9 +393,10 @@ replayable input. An imported automatic window becomes the active checkpoint
 while earlier rows remain readable in the archive. A Responses request that
 posts an automatic replacement lists its new input in the response's input
 items. Earlier archive rows remain available through the conversation listing.
-The encrypted conversation state remembers deleted item IDs. Replay of an
-imported window skips those items and restores the remaining inputs and outputs.
-It drops older semantic summaries that may contain text from the deleted items.
+The encrypted conversation state remembers deleted item IDs while an imported
+window remains in the archive. Replay skips those items and any archived tool
+result whose call was removed from the window. It drops older semantic summaries
+that may contain text from the deleted items.
 Standalone archive replay verifies the surviving bound items in their original
 order. Automatic replacements count only their effective window and suffix
 against the replay budget.

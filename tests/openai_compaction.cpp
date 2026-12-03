@@ -696,7 +696,6 @@ void import_checkpoint_conversation(const std::string &path,
                 R"(","input":"Continue.","store":false,"max_output_tokens":2})",
             seen, info) == AILO_OK);
 
-  receiver = use_store("superseded");
   const auto handle = [&](const char *method, const std::string &target,
                           const std::string &json) {
     seen = {};
@@ -704,6 +703,28 @@ void import_checkpoint_conversation(const std::string &path,
                               json.empty() ? nullptr : json.data(), json.size(),
                               output::send, &seen, &info, &error);
   };
+  const auto default_record_limit = profile.max_record_bytes;
+  profile.max_record_bytes = 4096;
+  receiver = use_store("ordinary-deletions");
+  CHECK(handle("POST", "/v1/conversations", "{}") == AILO_OK);
+  const auto ordinary_path = std::string("/v1/conversations/") + info.id;
+  const auto ordinary_items = ordinary_path + "/items";
+  std::vector<std::string> ids;
+  for (size_t i = 0; i < 20; ++i) {
+    ids.push_back("item_" + std::string(220, 'a') + std::to_string(i));
+    CHECK(handle("POST", ordinary_items,
+                 "{\"items\":[{\"id\":\"" + ids.back() +
+                     R"(","role":"user","content":"Saved note."}]})") ==
+          AILO_OK);
+  }
+  for (const auto &id : ids) {
+    CHECK(handle("DELETE", ordinary_items + "/" + id, {}) == AILO_OK);
+    CHECK(handle("GET", ordinary_items + "/" + id, {}) == AILO_NOT_FOUND);
+  }
+  CHECK(handle("GET", ordinary_items, {}) == AILO_OK &&
+        storage::parse(seen.bytes, 4096).at("data").elements.empty());
+  profile.max_record_bytes = default_record_limit;
+  receiver = use_store("superseded");
   CHECK(
       handle(
           "POST", "/v1/conversations",
@@ -784,8 +805,15 @@ void import_checkpoint_conversation(const std::string &path,
   const auto removed_items = removed_path + "/items";
   CHECK(handle("POST", removed_items, "{\"items\":[" + encoded + "]}") ==
         AILO_OK);
+  CHECK(
+      handle(
+          "POST", removed_items,
+          R"({"items":[{"id":"archived_output","type":"function_call_output","call_id":"call_pending","output":"archived result"}]})") ==
+      AILO_OK);
   CHECK(handle("DELETE", removed_items + "/embedded_call", {}) == AILO_OK);
   CHECK(handle("GET", removed_items + "/embedded_call", {}) == AILO_NOT_FOUND);
+  CHECK(handle("GET", removed_items + "/archived_output", {}) == AILO_OK &&
+        seen.bytes.find("archived result") != std::string::npos);
   receiver = create(path, profile, owner, tool_template);
   CHECK(handle("POST", removed_path,
                R"({"metadata":{"round":"after-delete"}})") == AILO_OK);
@@ -808,7 +836,8 @@ void import_checkpoint_conversation(const std::string &path,
   CHECK(handle("GET", "/v1/responses/" + retained_id + "/input_items", {}) ==
             AILO_OK &&
         seen.bytes.find("embedded_user") != std::string::npos &&
-        seen.bytes.find("embedded_call") == std::string::npos);
+        seen.bytes.find("embedded_call") == std::string::npos &&
+        seen.bytes.find("archived_output") == std::string::npos);
   CHECK(handle("DELETE", removed_items + "/archive_anchor", {}) == AILO_OK);
   reject_removed_result();
 
