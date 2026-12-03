@@ -586,6 +586,28 @@ bool has_archived_call_for_result(openai_state &owner,
               .empty();
 }
 
+void release_unarchived_calls(openai_state &owner,
+                              conversation_snapshot &snapshot) {
+  decltype(snapshot.deleted_result_calls) retained;
+  std::string cursor;
+  while (retained.size() < snapshot.deleted_result_calls.size()) {
+    std::string last;
+    query_history(owner, snapshot, cursor.empty() ? nullptr : cursor.c_str(),
+                  64, true, [&](const auto &item) {
+                    if (item.type == "function_call" &&
+                        snapshot.deleted_result_calls.count(item.call_id))
+                      retained.insert(item.call_id);
+                    last = item.id;
+                  });
+    if (last.empty())
+      break;
+    if (last == cursor)
+      throw failure(AILO_IO_FAILED, "Conversation cursor did not advance");
+    cursor = std::move(last);
+  }
+  snapshot.deleted_result_calls = std::move(retained);
+}
+
 std::shared_ptr<const owned_item>
 read_archived_checkpoint(state &self, const conversation_snapshot &s,
                          const std::string &id) {
@@ -848,9 +870,12 @@ void manage(state &self, ailo_conversation_action action, const char *id,
   if (action == AILO_CONVERSATION_DELETE_ITEM && !s->deleted) {
     if (const auto stored = canonical_deleted_item(self, *s, item_id)) {
       // Only a surviving opaque window can restore a removed source row.
-      if (!s->archive_checkpoint || *s->archive_checkpoint == item_id)
+      if (!s->archive_checkpoint || *s->archive_checkpoint == item_id) {
         s->archive_checkpoint =
             find_archive_checkpoint(owner, *s, SIZE_MAX, item_id);
+        if (s->archive_checkpoint->empty())
+          release_unarchived_calls(owner, *s);
+      }
       surviving_checkpoint = *s->archive_checkpoint;
       if (surviving_checkpoint.empty())
         s->removed_items.clear();

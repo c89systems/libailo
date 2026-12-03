@@ -1281,13 +1281,14 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
       if (request.automatic_compaction || request.compaction_trigger)
         call.self.ensure_replay_compactor();
       if (!replaced_window) {
-        const auto *removed =
-            conversation && (posted_checkpoint || conversation->rebuild)
-                ? &conversation->removed_items
-                : nullptr;
+        // A saved checkpoint was built from already filtered history.
+        const bool apply_deletions =
+            conversation && (posted_checkpoint || conversation->rebuild);
         replaced_window = api_expand_compaction(
-            call.self, request, false, removed, archived_end, index_archive,
-            conversation ? &conversation->deleted_result_calls : nullptr);
+            call.self, request, false,
+            apply_deletions ? &conversation->removed_items : nullptr,
+            archived_end, index_archive,
+            apply_deletions ? &conversation->deleted_result_calls : nullptr);
       }
       if (conversation && replaced_window)
         conversation->replacement_checkpoint = true;

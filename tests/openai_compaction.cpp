@@ -1057,6 +1057,61 @@ void import_checkpoint_conversation(const std::string &path,
         seen.bytes.find("kept_call") == std::string::npos &&
         seen.bytes.find("erase this") == std::string::npos);
 
+  receiver = use_store("summary-after-result-deletion");
+  CHECK(
+      handle(
+          "POST", "/v1/conversations",
+          R"({"items":[{"role":"user","content":"Use the tool."},{"id":"summary_call","type":"function_call","call_id":"call_summary","name":"lookup","arguments":"{}"},{"id":"summary_result","type":"function_call_output","call_id":"call_summary","output":"discard this"}]})") ==
+      AILO_OK);
+  const std::string summary_conversation = info.id;
+  CHECK(handle("DELETE",
+               "/v1/conversations/" + summary_conversation +
+                   "/items/summary_result",
+               {}) == AILO_OK);
+  history summary_history;
+  auto summary_request = request(summary_history.items, nullptr, true);
+  summary_request.resize(summary_request.size() - 2);
+  summary_request += R"(,{"type":"compaction_trigger"}],"conversation":")" +
+                     summary_conversation + R"(","store":true})";
+  CHECK(handle("POST", "/v1/responses", summary_request) == AILO_OK &&
+        info.run.usage.compaction_passes > 0);
+  const std::string summary_response = info.id;
+  const auto replay_tokens = [&](const char *name, const std::string &value) {
+    CHECK(
+        handle(
+            "POST", "/v1/responses",
+            "{\"" + std::string(name) + "\":\"" + value +
+                R"(","input":"Continue","store":false,"max_output_tokens":2,"temperature":0})") ==
+        AILO_OK);
+    return info.run.usage.prompt_tokens.lo;
+  };
+  const auto saved_tokens =
+      replay_tokens("previous_response_id", summary_response);
+  CHECK(saved_tokens > 0 &&
+        replay_tokens("conversation", summary_conversation) == saved_tokens);
+
+  receiver = use_store("last-imported-checkpoint");
+  CHECK(
+      handle(
+          "POST", "/v1/conversations",
+          "{\"items\":[" + encoded +
+              R"(,{"id":"obsolete_output","type":"function_call_output","call_id":"call_pending","output":"old result"}]})") ==
+      AILO_OK);
+  const auto last_checkpoint_items =
+      std::string("/v1/conversations/") + info.id + "/items";
+  CHECK(handle("DELETE", last_checkpoint_items + "/obsolete_output", {}) ==
+        AILO_OK);
+  CHECK(handle("DELETE", last_checkpoint_items + "/" + checkpoint.id, {}) ==
+        AILO_OK);
+  receiver = create(path, profile, owner, tool_template);
+  CHECK(handle("GET", last_checkpoint_items, {}) == AILO_OK &&
+        seen.bytes.find(R"("data":[])") != std::string::npos);
+  CHECK(
+      handle(
+          "POST", last_checkpoint_items,
+          R"({"items":[{"id":"embedded_user","role":"user","content":"Use another tool."},{"id":"embedded_call","type":"function_call","call_id":"call_pending","name":"lookup","arguments":"{}"}]})") ==
+      AILO_OK);
+
   receiver = use_store("standalone-orphan");
   auto &standalone_state = *static_cast<state *>(receiver->state);
   identify_cache(standalone_state, true);

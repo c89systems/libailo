@@ -353,7 +353,8 @@ Default Pouch expires conversations and their item archives after 90 days of
 inactivity, renewed only by a newly committed nonempty append. Reads, metadata
 edits, item deletions, empty appends and failed/aborted writes do not renew it.
 Expired parents reject retrieval, item queries and mutations with HTTP 404;
-an already-open snapshot remains readable through cleanup. Explicit deletion
+cleanup removes the conversation, its item archive and its deletion markers.
+An already-open snapshot remains readable through cleanup. Explicit deletion
 retains the surviving item archive without automatic expiry. Custom repositories
 own their lifetime policy; response-record expiry is independent. See
 [persistence](persistence.md) for cleanup and existing-deadline semantics.
@@ -383,7 +384,7 @@ updates and new responses. A minimal tombstone clears root metadata/context and
 preserves the parent identity needed to retrieve or explicitly delete surviving
 items. Empty appends preserve a valid inference checkpoint. Ordinary items
 extend a compacted checkpoint up to its replay limit. An append beyond that limit
-or an item deletion invalidates the checkpoint, so the next response
+or a canonical item deletion invalidates the checkpoint, so the next response
 reconstructs context from the remaining canonical item rows. Original
 history survives automatic compaction. Generated compaction control items are omitted
 from reconstruction so deleted history cannot reappear through an old checkpoint.
@@ -409,10 +410,12 @@ opaque checkpoint and omits the same archived tool results as inference.
 Standalone archive replay verifies the surviving bound items in order and carries
 their assigned archive IDs into resealed checkpoints. Ordinary archive replay
 also skips results whose calls were deleted. If a result is deleted, its
-completed call is skipped during replay. Surviving rows remain available through
-the conversation item API. Deleting a wire-only row preserves existing replay
-summaries. Automatic replacements count only their effective window and suffix
-against the replay budget.
+completed call is skipped during replay. After the last imported checkpoint is
+deleted, call IDs whose archived calls are gone are available for reuse. A new
+summary built from the remaining history replays normally. Surviving rows
+remain available through the conversation item API. Deleting a wire-only row
+preserves existing replay summaries. Automatic replacements count only their
+effective window and suffix against the replay budget.
 
 The bounded inference checkpoint is distinct from the full durable item archive.
 Context decoding uses the same 64 MiB and 4096 item and part limits as retained
