@@ -844,16 +844,16 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     s->deleted_result_calls.clear();
   }
   std::string surviving_checkpoint;
+  bool preserve_checkpoint_on_delete = false;
   if (action == AILO_CONVERSATION_DELETE_ITEM && !s->deleted) {
-    // Ordinary archives already reflect item deletion. Only an opaque
-    // checkpoint still in the archive can restore a deleted source item.
-    if (!s->archive_checkpoint || *s->archive_checkpoint == item_id)
-      s->archive_checkpoint =
-          find_archive_checkpoint(owner, *s, SIZE_MAX, item_id);
-    surviving_checkpoint = *s->archive_checkpoint;
-    if (surviving_checkpoint.empty())
-      s->removed_items.clear();
     if (const auto stored = canonical_deleted_item(self, *s, item_id)) {
+      // Only a surviving opaque window can restore a removed source row.
+      if (!s->archive_checkpoint || *s->archive_checkpoint == item_id)
+        s->archive_checkpoint =
+            find_archive_checkpoint(owner, *s, SIZE_MAX, item_id);
+      surviving_checkpoint = *s->archive_checkpoint;
+      if (surviving_checkpoint.empty())
+        s->removed_items.clear();
       const auto item = stored->view();
       if (item.kind == AILO_ITEM_FUNCTION_RESULT && item.call_id &&
           (!surviving_checkpoint.empty() ||
@@ -867,11 +867,13 @@ void manage(state &self, ailo_conversation_action action, const char *id,
             item.kind == AILO_ITEM_COMPACTION || item.encrypted_content
                 ? std::string()
                 : conversation_item_fingerprint(item));
-    }
+    } else
+      // A wire-only row never contributed to the saved inference context.
+      preserve_checkpoint_on_delete = !s->rebuild;
   }
   std::unique_ptr<openai_request> saved_input;
   std::unique_ptr<openai_request> saved_output;
-  if (action == AILO_CONVERSATION_UPDATE ||
+  if (action == AILO_CONVERSATION_UPDATE || preserve_checkpoint_on_delete ||
       (appending && !imported_checkpoint &&
        (request.items.empty() || !s->rebuild))) {
     saved_input = std::make_unique<openai_request>(
@@ -904,7 +906,8 @@ void manage(state &self, ailo_conversation_action action, const char *id,
   if (appending && imported_checkpoint)
     s->rebuild = false;
   else if ((appending && !saved_input) ||
-           action == AILO_CONVERSATION_DELETE_ITEM)
+           (action == AILO_CONVERSATION_DELETE_ITEM &&
+            !preserve_checkpoint_on_delete))
     s->rebuild = true;
   const std::vector<ailo_item> empty;
   const auto reserve = [&] {
@@ -946,7 +949,8 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     if (action == AILO_CONVERSATION_DELETE_ITEM) {
       // Reclaim space only when every surviving window proves which deleted
       // IDs it can restore. Retry against the same conversation revision.
-      if (!prune_unreferenced_deletions(self, *s, surviving_checkpoint,
+      if (preserve_checkpoint_on_delete ||
+          !prune_unreferenced_deletions(self, *s, surviving_checkpoint,
                                         item_id))
         throw;
     } else if (!keep_checkpoint || imported_checkpoint)

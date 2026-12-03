@@ -921,6 +921,51 @@ void import_checkpoint_conversation(const std::string &path,
         seen.bytes.find(last_id) == std::string::npos &&
         seen.bytes.find(R"("text":"current")") == std::string::npos);
 
+  receiver = use_store("wire-only-native-checkpoint");
+  history native_source;
+  native_source.items.front().id = "original_long_item";
+  std::string wire_only_source;
+  wire_json wire_only_json([&](const void *bytes, size_t size) {
+    wire_only_source.append(static_cast<const char *>(bytes), size);
+  });
+  wire_only_json.object();
+  wire_only_json.key("items");
+  wire_only_json.array();
+  for (const auto &row : native_source.items)
+    api_canonical_item(wire_only_json, row);
+  wire_only_json.value(
+      R"({"id":"wire_only","type":"function_call","status":"incomplete","call_id":"abandoned","name":"lookup","arguments":"{"})");
+  wire_only_json.end_array();
+  wire_only_json.end_object();
+  wire_only_json.finish();
+  CHECK(handle("POST", "/v1/conversations", wire_only_source) == AILO_OK);
+  const std::string native_id = info.id;
+  const auto wire_only_item =
+      "/v1/conversations/" + native_id + "/items/wire_only";
+  const auto native_request = "{\"conversation\":\"" + native_id + "\",";
+  CHECK(
+      handle("POST", "/v1/responses",
+             native_request +
+                 R"("input":[{"type":"compaction_trigger"}],"store":false})") ==
+          AILO_OK &&
+      info.run.usage.compaction_passes > 0);
+  for (bool remove : {false, true}) {
+    if (remove) {
+      CHECK(handle("DELETE", wire_only_item, {}) == AILO_OK);
+      CHECK(handle("GET", wire_only_item, {}) == AILO_NOT_FOUND);
+    }
+    CHECK(
+        handle(
+            "POST", "/v1/responses",
+            native_request +
+                R"("input":"Continue.","store":true,"max_output_tokens":2})") ==
+        AILO_OK);
+    const auto response = std::string("/v1/responses/") + info.id;
+    CHECK(handle("GET", response + "/input_items?limit=100", {}) == AILO_OK &&
+          seen.bytes.find(R"("type":"compaction")") != std::string::npos &&
+          seen.bytes.find("original_long_item") == std::string::npos);
+  }
+
   receiver = use_store("ordinary-tool-deletion");
   CHECK(
       handle(
