@@ -874,6 +874,74 @@ void import_checkpoint_conversation(const std::string &path,
           R"({"items":[{"type":"function_call_output","call_id":"call_pending","output":"new result"}]})") ==
       AILO_OK);
 
+  receiver = use_store("standalone-reimport");
+  CHECK(handle("POST", "/v1/conversations", standalone_append) == AILO_OK);
+  const std::string reimport_id = info.id;
+  const auto reimport_items = "/v1/conversations/" + reimport_id + "/items";
+  CHECK(handle("GET", reimport_items + "?order=asc", {}) == AILO_OK &&
+        seen.bytes.find(R"("text":"current")") != std::string::npos);
+  const auto archived_rows = storage::parse(seen.bytes, 128 * 1024);
+  const auto last_id = archived_rows.at("data").elements.back().at("id").str();
+  CHECK(
+      handle(
+          "POST", "/v1/responses",
+          "{\"conversation\":\"" + reimport_id +
+              R"(","input":[{"type":"compaction_trigger"}],"store":false})") ==
+      AILO_OK);
+  openai_request saved_window(openai_protocol::responses, seen.bytes.data(),
+                              seen.bytes.size(), "local-model", "output");
+  CHECK(saved_window.items.size() == 1 &&
+        saved_window.items.front().kind == AILO_ITEM_COMPACTION);
+  const auto control_path =
+      reimport_items + "/" + saved_window.items.front().id;
+  const auto automatic_append =
+      "{\"items\":[" + encode_token(saved_window.items.front()) + "]}";
+  CHECK(handle("DELETE", control_path, {}) == AILO_OK);
+  CHECK(handle("POST", reimport_items, automatic_append) == AILO_OK);
+  CHECK(handle("DELETE", reimport_items + "/" + last_id, {}) == AILO_OK);
+  for (const char *text : {"Continue.", "Continue again."}) {
+    CHECK(handle("POST", "/v1/responses",
+                 "{\"conversation\":\"" + reimport_id + "\",\"input\":\"" +
+                     text + R"(","store":true,"max_output_tokens":2})") ==
+          AILO_OK);
+  }
+  const auto reimport_response = std::string("/v1/responses/") + info.id;
+  CHECK(handle("GET", reimport_response + "/input_items?limit=100", {}) ==
+            AILO_OK &&
+        seen.bytes.find(last_id) == std::string::npos &&
+        seen.bytes.find(R"("text":"current")") == std::string::npos);
+
+  receiver = use_store("ordinary-tool-deletion");
+  CHECK(
+      handle(
+          "POST", "/v1/conversations",
+          R"({"items":[{"role":"user","content":"Use the tool."},{"id":"plain_call","type":"function_call","call_id":"call_plain","name":"lookup","arguments":"{}"},{"id":"plain_result","type":"function_call_output","call_id":"call_plain","output":"archived result"}]})") ==
+      AILO_OK);
+  const std::string ordinary_tool_id = info.id;
+  const auto ordinary_tool_items =
+      "/v1/conversations/" + ordinary_tool_id + "/items";
+  CHECK(handle("DELETE", ordinary_tool_items + "/plain_call", {}) == AILO_OK);
+  CHECK(handle("GET", ordinary_tool_items + "/plain_result", {}) == AILO_OK);
+  CHECK(
+      handle(
+          "POST", ordinary_tool_items,
+          R"({"items":[{"type":"function_call_output","call_id":"call_plain","output":"stale output"}]})") ==
+          AILO_INVALID_ARGUMENT &&
+      !info.stored && !info.started && std::strstr(error.message, "orphaned"));
+  CHECK(handle("POST", ordinary_tool_items,
+               R"({"items":[{"role":"user","content":"Another note."}]})") ==
+        AILO_OK);
+  CHECK(
+      handle(
+          "POST", "/v1/responses",
+          "{\"conversation\":\"" + ordinary_tool_id +
+              R"(","input":"Continue.","store":true,"max_output_tokens":2})") ==
+      AILO_OK);
+  const auto ordinary_response = std::string("/v1/responses/") + info.id;
+  CHECK(handle("GET", ordinary_response + "/input_items", {}) == AILO_OK &&
+        seen.bytes.find("plain_result") == std::string::npos &&
+        seen.bytes.find("Another note.") != std::string::npos);
+
   receiver = use_store("removed");
   CHECK(
       handle(

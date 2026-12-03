@@ -35,6 +35,7 @@ class tool_history {
 
 public:
   size_t pending_count() const { return pending.size(); }
+  bool has_call(const std::string &id) const { return calls.count(id) != 0; }
   void message(bool assistant) const;
   void reasoning() const;
   void call(const std::string &id, const std::string &name);

@@ -65,6 +65,19 @@ size_t token_position(const std::vector<ailo_item> &items, bool required) {
     invalid();
   return position;
 }
+class archived_tool_calls {
+  std::set<std::string_view> calls;
+
+public:
+  void retain(const ailo_item &item) {
+    if (item.kind == AILO_ITEM_FUNCTION_CALL && item.call_id)
+      calls.insert(item.call_id);
+  }
+  bool orphan(const ailo_item &item) const {
+    return item.kind == AILO_ITEM_FUNCTION_RESULT && item.call_id &&
+           !calls.count(item.call_id);
+  }
+};
 void bind_request(openai_request &request, transcript &&input) {
   request.input = std::move(input);
   request.items = request.input.views();
@@ -245,8 +258,23 @@ bool api_expand_compaction(state &self, openai_request &request,
     if (request.items[i].kind == AILO_ITEM_COMPACTION)
       position = i;
   if (position == request.items.size()) {
+    std::vector<size_t> omitted;
+    archived_tool_calls calls;
+    for (size_t i = request.instruction_items; i < archived_end; ++i) {
+      if (calls.orphan(request.items[i]))
+        omitted.push_back(i);
+      else
+        calls.retain(request.items[i]);
+    }
     if (index_archive)
-      index_archive({});
+      index_archive(omitted);
+    if (!omitted.empty()) {
+      transcript surviving;
+      for (size_t i = 0; i < request.items.size(); ++i)
+        if (!std::binary_search(omitted.begin(), omitted.end(), i))
+          add(surviving, request.items[i]);
+      bind_request(request, std::move(surviving));
+    }
     return false;
   }
   api_plaintext plain;
@@ -284,7 +312,9 @@ bool api_expand_compaction(state &self, openai_request &request,
   };
   size_t suffix = position + 1;
   std::vector<bool> omitted(count);
+  std::vector<const char *> assigned;
   if (!decoded.record_automatic) {
+    assigned.resize(count);
     (void)token_position(request.items, false);
     const bool archive = archived && has_removals;
     const size_t end = archive ? archived_end : request.items.size();
@@ -315,10 +345,13 @@ bool api_expand_compaction(state &self, openai_request &request,
         continue;
       }
       if (offset < end && offset != position) {
-        auto supplied = request.items[offset];
+        const auto &stored = request.items[offset];
+        auto supplied = stored;
         if (!expected.id)
           supplied.id = nullptr; // The archive assigns IDs to anonymous items.
         if (fingerprint(expected) == fingerprint(supplied)) {
+          if (!expected.id)
+            assigned[i] = stored.id;
           ++offset;
           continue;
         }
@@ -351,6 +384,16 @@ bool api_expand_compaction(state &self, openai_request &request,
             AILO_OUT_OF_RANGE,
             "Responses instruction prefix exceeds its compaction item budget");
       shift_sources(*payload, prefix, false, self.compactor->max_item_bytes);
+      // The portable token authenticated anonymous items. The resealed
+      // checkpoint binds those same items to their assigned archive IDs.
+      for (size_t i = 0; i < assigned.size(); ++i) {
+        const size_t retained_index = i - (i > cut);
+        if (assigned[i] && retained_index < payload->retained.size()) {
+          auto item = decoded.items[i];
+          item.id = assigned[i];
+          payload->retained[retained_index] = fingerprint(item);
+        }
+      }
       std::vector<compaction_digest> retained;
       for (size_t i = 0; i < prefix; ++i)
         retained.push_back(fingerprint(request.items[i]));
@@ -364,12 +407,12 @@ bool api_expand_compaction(state &self, openai_request &request,
     }
   }
   transcript expanded;
-  std::set<std::string_view> removed_calls, archived_calls;
+  std::set<std::string_view> removed_calls;
+  archived_tool_calls archived_calls;
   const bool filter_archived_results = archived;
   const auto append = [&](const ailo_item &item) {
-    if (filter_archived_results && item.kind == AILO_ITEM_FUNCTION_CALL &&
-        item.call_id)
-      archived_calls.insert(item.call_id);
+    if (filter_archived_results)
+      archived_calls.retain(item);
     add(expanded, item);
   };
   const auto restore = [&](const ailo_item &item, bool deleted = false) {
@@ -394,7 +437,8 @@ bool api_expand_compaction(state &self, openai_request &request,
         continue;
       item.id = native.id.c_str();
       item.encrypted_content = native.encrypted_content.c_str();
-    }
+    } else if (!assigned.empty() && assigned[i])
+      item.id = assigned[i];
     restore(item, omitted[i]);
   }
   if (decoded.record_automatic) {
@@ -409,9 +453,8 @@ bool api_expand_compaction(state &self, openai_request &request,
     // The repository admitted these results with a call. A deletion can remove
     // that call from the opaque window or from its archived suffix. Validate
     // fresh input normally, including any result whose call is now missing.
-    if (filter_archived_results && i < archived_end && item.call_id &&
-        item.kind == AILO_ITEM_FUNCTION_RESULT &&
-        !archived_calls.count(item.call_id)) {
+    if (filter_archived_results && i < archived_end &&
+        archived_calls.orphan(item)) {
       if (index_archive)
         omitted_archive.push_back(i);
       continue;

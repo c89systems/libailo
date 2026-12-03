@@ -673,7 +673,11 @@ void validate_history(state &self, const conversation_snapshot &snapshot,
                           archived_checkpoint |= item.type == "compaction";
                           if (!archived_checkpoint && !invalid_history) {
                             try {
-                              validate(item);
+                              // A result admitted by the repository can lose
+                              // its call through an explicit archive deletion.
+                              if (item.type != "function_call_output" ||
+                                  history.has_call(item.call_id))
+                                validate(item);
                             } catch (const failure &problem) {
                               if (problem.status != AILO_INVALID_ARGUMENT)
                                 throw;

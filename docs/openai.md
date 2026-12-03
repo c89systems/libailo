@@ -406,9 +406,11 @@ automatic replacement that reuses a deleted ID is rejected if the deleted item
 has no comparable fingerprint. Replay drops older summaries that may contain
 deleted text. The response input page for that reconstruction retains the
 opaque checkpoint and omits the same archived tool results as inference.
-Standalone archive replay verifies the surviving bound items in their original
-order. Automatic replacements count only their effective window and suffix
-against the replay budget.
+Standalone archive replay verifies the surviving bound items in order and carries
+their assigned archive IDs into resealed checkpoints. Ordinary archive replay
+also skips results whose calls were deleted. The original result remains
+available through the conversation item API. Automatic replacements count only
+their effective window and suffix against the replay budget.
 
 The bounded inference checkpoint is distinct from the full durable item archive.
 Context decoding uses the same 64 MiB and 4096 item and part limits as retained
