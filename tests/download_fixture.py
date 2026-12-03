@@ -35,6 +35,8 @@ class Origin(BaseHTTPRequestHandler):
                               self.path, self.headers.get('Authorization', '-')))
         if name == 'redirect.gguf':
             return self.redirect('/cdn/model.gguf')
+        if name == 'artifact-redirect.txt':
+            return self.redirect('/cdn/artifact.txt', b'Redirect response.' * 8)
         if name == 'cross.gguf':
             return self.redirect('https://localhost:%d/cdn/model.gguf' % other.server_port)
         if name == 'http.gguf':
@@ -80,11 +82,13 @@ class Origin(BaseHTTPRequestHandler):
             pass
         self.close_connection = True
 
-    def redirect(self, location):
+    def redirect(self, location, body=b''):
         self.send_response(302)
         self.send_header('Location', location)
-        self.send_header('Content-Length', '0')
+        self.send_header('Content-Length', str(len(body)))
         self.end_headers()
+        if body:
+            self.wfile.write(body)
 
     def log_message(self, *args):
         pass

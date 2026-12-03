@@ -64,6 +64,30 @@ std::string https_origin(const std::string &url) {
          url_part(u.get(), CURLUPART_PORT, CURLU_DEFAULT_PORT);
 }
 
+std::string redirect_url(CURL *curl, const std::string &current) {
+  // The parsed header is available even when we stop before the body ends.
+  curl_header *location = nullptr;
+  const auto status =
+      curl_easy_header(curl, "Location", 0, CURLH_HEADER, -1, &location);
+  if (status == CURLHE_OUT_OF_MEMORY)
+    throw std::bad_alloc();
+  if (status != CURLHE_OK || !*location->value)
+    throw failure(AILO_DOWNLOAD_FAILED, "Model redirect destination missing");
+  std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> u(curl_url(),
+                                                        curl_url_cleanup);
+  if (!u)
+    throw std::bad_alloc();
+  const char *urls[] = {current.c_str(), location->value};
+  for (const char *url : urls) {
+    const auto code = curl_url_set(u.get(), CURLUPART_URL, url, 0);
+    if (code == CURLUE_OUT_OF_MEMORY)
+      throw std::bad_alloc();
+    if (code != CURLUE_OK)
+      throw failure(AILO_DOWNLOAD_FAILED, "Invalid model redirect URL");
+  }
+  return url_part(u.get(), CURLUPART_URL);
+}
+
 template <typename Value>
 void option(CURL *curl, CURLoption name, Value value) {
   CURLcode code = curl_easy_setopt(curl, name, value);
@@ -83,6 +107,7 @@ struct transfer {
   uint64_t received = 0;
   ailo_status status = AILO_OK;
   const char *message = "";
+  bool discarded_body = false;
   void fail(ailo_status code, const char *text) noexcept {
     status = code;
     message = text;
@@ -102,8 +127,12 @@ size_t write_bytes(char *data, size_t size, size_t count,
     t.fail(AILO_DOWNLOAD_FAILED, "Cannot inspect model HTTP response");
     return 0;
   }
-  if (http != 200)
-    return bytes; // Redirect/error bodies never become model data.
+  if (http != 200) {
+    // Close this transfer at the first non-artifact body chunk. Redirect
+    // documents and error bodies have no reason to share the artifact limit.
+    t.discarded_body = bytes != 0;
+    return 0;
+  }
   if (t.received > t.settings.max_bytes ||
       bytes > t.settings.max_bytes - t.received) {
     t.fail(AILO_DOWNLOAD_FAILED, "Downloaded model exceeds its size limit");
@@ -138,15 +167,21 @@ int progress(void *opaque, curl_off_t total, curl_off_t received, curl_off_t,
   auto &t = *static_cast<transfer *>(opaque);
   if (t.status != AILO_OK)
     return 1;
-  if (total > 0 && static_cast<uint64_t>(total) > t.settings.max_bytes) {
+  long http = 0;
+  if (curl_easy_getinfo(t.curl, CURLINFO_RESPONSE_CODE, &http) != CURLE_OK) {
+    t.fail(AILO_DOWNLOAD_FAILED, "Cannot inspect model HTTP response");
+    return 1;
+  }
+  if (http == 200 && total > 0 &&
+      static_cast<uint64_t>(total) > t.settings.max_bytes) {
     t.fail(AILO_DOWNLOAD_FAILED,
            "Advertised model length exceeds its size limit");
     return 1;
   }
   try {
     notify(t.settings, t.shard,
-           received < 0 ? 0 : static_cast<uint64_t>(received),
-           total < 0 ? 0 : static_cast<uint64_t>(total));
+           http != 200 || received < 0 ? 0 : static_cast<uint64_t>(received),
+           http != 200 || total < 0 ? 0 : static_cast<uint64_t>(total));
     return 0;
   } catch (const failure &e) {
     t.fail(e.status, "Model acquisition cancelled");
@@ -229,10 +264,6 @@ static void download_resource(int destination, const plan &p, unsigned shard,
       option(curl.get(), CURLOPT_NOSIGNAL, 1L);
       option(curl.get(), CURLOPT_BUFFERSIZE, 65536L);
       option(curl.get(), CURLOPT_HTTP_CONTENT_DECODING, 0L);
-      option(curl.get(), CURLOPT_MAXFILESIZE_LARGE,
-             static_cast<curl_off_t>(std::min(
-                 p.max_bytes, static_cast<uint64_t>(
-                                  std::numeric_limits<curl_off_t>::max()))));
       option(curl.get(), CURLOPT_WRITEFUNCTION, write_bytes);
       option(curl.get(), CURLOPT_WRITEDATA, &t);
       option(curl.get(), CURLOPT_NOPROGRESS, 0L);
@@ -255,17 +286,14 @@ static void download_resource(int destination, const plan &p, unsigned shard,
       if (curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &last_http) !=
           CURLE_OK)
         throw failure(AILO_DOWNLOAD_FAILED, "Cannot inspect final HTTP status");
+      if (last_code == CURLE_WRITE_ERROR && t.discarded_body)
+        last_code = CURLE_OK;
       if (last_code != CURLE_OK)
         break;
       if (last_http >= 300 && last_http <= 399) {
-        char *next = nullptr;
-        if (redirect == 5 ||
-            curl_easy_getinfo(curl.get(), CURLINFO_REDIRECT_URL, &next) !=
-                CURLE_OK ||
-            !next)
-          throw failure(AILO_DOWNLOAD_FAILED,
-                        "Model redirect limit exceeded or destination missing");
-        url = next; // Resolve relative redirects through libcurl's URL API.
+        if (redirect == 5)
+          throw failure(AILO_DOWNLOAD_FAILED, "Model redirect limit exceeded");
+        url = redirect_url(curl.get(), url);
         continue;
       }
       if (last_http == 200) {

@@ -133,6 +133,17 @@ cmp "$artifact" "$work/expected"
 filename=other/artifact.txt mode=artifact-normal hashes=$zeros run download_failed
 [[ ! -e "$path" ]]
 
+case_begin artifact_redirect
+hashes=$(sha256sum "$suite/artifact/expected"); hashes=${hashes%% *}
+filename=artifact-redirect.txt mode=artifact-normal limit=16 run ok
+cmp "$path" "$suite/artifact/expected"
+
+case_begin artifact_redirect_size
+hashes=$(sha256sum "$suite/artifact/expected"); hashes=${hashes%% *}
+filename=artifact-redirect.txt mode=artifact-normal limit=15 run download_failed
+tail -1 "$suite/requests" | rg -q '/cdn/artifact\.txt'
+[[ ! -e "$path" ]]
+
 case_begin identities
 filename='nested/a space%?#.gguf' revision=refs/pr/1 run ok
 cached=$path
