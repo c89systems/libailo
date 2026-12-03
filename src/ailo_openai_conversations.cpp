@@ -518,27 +518,32 @@ void query_history(openai_state &owner, const conversation_snapshot &snapshot,
   });
 }
 
-std::string find_archive_checkpoint(openai_state &owner,
-                                    const conversation_snapshot &s,
-                                    size_t limit, const char *except = nullptr,
-                                    const char *before = nullptr) {
-  std::string cursor = before ? before : "", checkpoint;
+enum class archive_search { skip, found, stop };
+
+template <class Select>
+std::string find_archive_item(openai_state &owner,
+                              const conversation_snapshot &s, size_t limit,
+                              const char *before, Select select) {
+  std::string cursor = before ? before : "", match;
   size_t inspected = 0;
-  struct reached_checkpoint {};
-  while (inspected < limit && checkpoint.empty()) {
+  struct search_complete {};
+  while (inspected < limit) {
     std::string last;
     const size_t page = std::min(size_t(64), limit - inspected);
     try {
       query_history(owner, s, cursor.empty() ? nullptr : cursor.c_str(), page,
                     true, [&](const auto &item) {
-                      if (inspected++ < limit && item.type == "compaction" &&
-                          (!except || item.id != except)) {
-                        checkpoint = item.id;
-                        throw reached_checkpoint{};
+                      if (inspected++ < limit) {
+                        const auto decision = select(item);
+                        if (decision != archive_search::skip) {
+                          if (decision == archive_search::found)
+                            match = item.id;
+                          throw search_complete{};
+                        }
                       }
                       last = item.id;
                     });
-    } catch (const reached_checkpoint &) {
+    } catch (const search_complete &) {
       break;
     }
     if (last.empty())
@@ -547,7 +552,38 @@ std::string find_archive_checkpoint(openai_state &owner,
       throw failure(AILO_IO_FAILED, "Conversation cursor did not advance");
     cursor = std::move(last);
   }
-  return checkpoint;
+  return match;
+}
+
+std::string find_archive_checkpoint(openai_state &owner,
+                                    const conversation_snapshot &s,
+                                    size_t limit, const char *except = nullptr,
+                                    const char *before = nullptr) {
+  return find_archive_item(owner, s, limit, before, [&](const auto &item) {
+    return item.type == "compaction" && (!except || item.id != except)
+               ? archive_search::found
+               : archive_search::skip;
+  });
+}
+
+bool has_archived_call_for_result(openai_state &owner,
+                                  const conversation_snapshot &s,
+                                  const char *result_id, const char *call_id) {
+  // Search before the result. A later call may already have reused the same
+  // call ID after the original call was deleted.
+  return !find_archive_item(
+              owner, s, SIZE_MAX, result_id,
+              [&](const auto &item) {
+                if (item.type == "function_call" && item.call_id == call_id)
+                  return archive_search::found;
+                if ((item.type == "message" && item.role != "assistant") ||
+                    item.type == "reasoning" ||
+                    (item.type == "function_call_output" &&
+                     item.call_id == call_id))
+                  return archive_search::stop;
+                return archive_search::skip;
+              })
+              .empty();
 }
 
 std::shared_ptr<const owned_item>
@@ -819,7 +855,9 @@ void manage(state &self, ailo_conversation_action action, const char *id,
       s->removed_items.clear();
     if (const auto stored = canonical_deleted_item(self, *s, item_id)) {
       const auto item = stored->view();
-      if (item.kind == AILO_ITEM_FUNCTION_RESULT && item.call_id)
+      if (item.kind == AILO_ITEM_FUNCTION_RESULT && item.call_id &&
+          (!surviving_checkpoint.empty() ||
+           has_archived_call_for_result(owner, *s, item_id, item.call_id)))
         s->deleted_result_calls.insert(item.call_id);
       if (item.kind == AILO_ITEM_FUNCTION_CALL && item.call_id &&
           surviving_checkpoint.empty())

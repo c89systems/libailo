@@ -951,6 +951,31 @@ void import_checkpoint_conversation(const std::string &path,
   CHECK(handle("GET", ordinary_response + "/input_items", {}) == AILO_OK &&
         seen.bytes.find("plain_result") == std::string::npos &&
         seen.bytes.find("Another note.") != std::string::npos);
+  CHECK(handle("DELETE", ordinary_tool_items + "/plain_result", {}) == AILO_OK);
+  receiver = create(path, profile, owner, tool_template);
+  CHECK(
+      handle(
+          "POST", ordinary_tool_items,
+          R"({"items":[{"id":"plain_call","type":"function_call","call_id":"call_plain","name":"lookup","arguments":"{}"},{"id":"plain_result","type":"function_call_output","call_id":"call_plain","output":"new result"}]})") ==
+      AILO_OK);
+  CHECK(handle("GET", ordinary_tool_items + "/plain_result", {}) == AILO_OK &&
+        seen.bytes.find("new result") != std::string::npos);
+  CHECK(handle("DELETE", ordinary_tool_items + "/plain_call", {}) == AILO_OK);
+  CHECK(
+      handle(
+          "POST", ordinary_tool_items,
+          R"({"items":[{"id":"plain_call","type":"function_call","call_id":"call_plain","name":"lookup","arguments":"{}"}]})") ==
+      AILO_OK);
+  CHECK(handle("DELETE", ordinary_tool_items + "/plain_result", {}) == AILO_OK);
+  CHECK(handle("POST", ordinary_tool_items,
+               R"({"items":[{"role":"user","content":"Continue."}]})") ==
+            AILO_INVALID_ARGUMENT &&
+        !info.stored && !info.started);
+  CHECK(
+      handle(
+          "POST", ordinary_tool_items,
+          R"({"items":[{"id":"plain_result","type":"function_call_output","call_id":"call_plain","output":"newer result"}]})") ==
+      AILO_OK);
 
   CHECK(
       handle(
