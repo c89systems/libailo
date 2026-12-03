@@ -197,19 +197,26 @@ bool api_compaction_replaces_history(state &self, const ailo_item &item) {
 bool api_expand_compaction(state &self, openai_request &request,
                            bool automatic_only,
                            const removed_conversation_items *removed,
-                           size_t archived_end) {
+                           size_t archived_end,
+                           const archive_input_index &index_archive) {
   size_t position = request.items.size();
   for (size_t i = 0; i < request.items.size(); ++i)
     if (request.items[i].kind == AILO_ITEM_COMPACTION)
       position = i;
-  if (position == request.items.size())
+  if (position == request.items.size()) {
+    if (index_archive)
+      index_archive({});
     return false;
+  }
   api_plaintext plain;
   open_checkpoint(self, request.items[position], plain);
   openai_request decoded(openai_protocol::responses, plain.bytes.data(),
                          plain.bytes.size(), self.id, "input");
-  if (automatic_only && !decoded.record_automatic)
+  if (automatic_only && !decoded.record_automatic) {
+    if (index_archive)
+      index_archive({});
     return false;
+  }
   const size_t cut = token_position(decoded.items, false),
                count = decoded.items.size(), prefix = request.instruction_items;
   // An automatic checkpoint of a small window may carry only original items.
@@ -351,6 +358,7 @@ bool api_expand_compaction(state &self, openai_request &request,
     for (const auto &i : output.items)
       restore(i);
   }
+  std::vector<size_t> omitted_archive;
   for (size_t i = suffix; i < request.items.size(); ++i) {
     const auto &item = request.items[i];
     // The repository admitted these results with a call. A deletion can remove
@@ -358,10 +366,17 @@ bool api_expand_compaction(state &self, openai_request &request,
     // fresh input normally, including any result whose call is now missing.
     if (filter_archived_results && i < archived_end && item.call_id &&
         item.kind == AILO_ITEM_FUNCTION_RESULT &&
-        !archived_calls.count(item.call_id))
+        !archived_calls.count(item.call_id)) {
+      if (index_archive)
+        omitted_archive.push_back(i);
       continue;
+    }
     append(item);
   }
+  // Index the wire checkpoint and surviving archive rows before replacing the
+  // request with the authenticated contents of the checkpoint.
+  if (index_archive)
+    index_archive(omitted_archive);
   bind_request(request, std::move(expanded));
   return decoded.record_automatic;
 }

@@ -856,13 +856,16 @@ void import_checkpoint_conversation(const std::string &path,
                  "{\"conversation\":\"" + removed_id + "\",\"input\":\"" +
                      text + R"(","store":true,"max_output_tokens":2})") ==
           AILO_OK);
+    const auto response = std::string("/v1/responses/") + info.id;
+    CHECK(handle("GET", response + "/input_items", {}) == AILO_OK &&
+          seen.bytes.find("embedded_call") == std::string::npos &&
+          seen.bytes.find("archived_output") == std::string::npos);
+    if (std::strcmp(text, "Continue.") == 0) {
+      CHECK(seen.bytes.find(R"("type":"compaction")") != std::string::npos &&
+            seen.bytes.find("embedded_user") == std::string::npos);
+    } else
+      CHECK(seen.bytes.find("embedded_user") != std::string::npos);
   }
-  const std::string retained_id = info.id;
-  CHECK(handle("GET", "/v1/responses/" + retained_id + "/input_items", {}) ==
-            AILO_OK &&
-        seen.bytes.find("embedded_user") != std::string::npos &&
-        seen.bytes.find("embedded_call") == std::string::npos &&
-        seen.bytes.find("archived_output") == std::string::npos);
   CHECK(handle("DELETE", removed_items + "/archive_anchor", {}) == AILO_OK);
   reject_removed_result();
 
@@ -887,11 +890,11 @@ void import_checkpoint_conversation(const std::string &path,
     CHECK(handle("POST", "/v1/responses",
                  "{\"conversation\":\"" + suffix_id + "\",\"input\":\"" + text +
                      R"(","store":true,"max_output_tokens":2})") == AILO_OK);
+    const auto response = std::string("/v1/responses/") + info.id;
+    CHECK(handle("GET", response + "/input_items", {}) == AILO_OK &&
+          seen.bytes.find("call_pending") != std::string::npos &&
+          seen.bytes.find("suffix_result") == std::string::npos);
   }
-  const auto suffix_response = std::string("/v1/responses/") + info.id;
-  CHECK(handle("GET", suffix_response + "/input_items", {}) == AILO_OK &&
-        seen.bytes.find("call_pending") != std::string::npos &&
-        seen.bytes.find("suffix_result") == std::string::npos);
 
   receiver = use_store("large");
   CHECK(

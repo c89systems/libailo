@@ -399,7 +399,8 @@ result whose call was removed from the window or its suffix. An item with the
 same ID and a different fingerprint remains in a replacement window. An
 automatic replacement that reuses a deleted ID is rejected if the deleted item
 has no comparable fingerprint. Replay drops older summaries that may contain
-deleted text.
+deleted text. The response input page for that reconstruction retains the
+opaque checkpoint and omits the same archived tool results as inference.
 Standalone archive replay verifies the surviving bound items in their original
 order. Automatic replacements count only their effective window and suffix
 against the replay budget.

@@ -38,13 +38,15 @@ void read_conversation_snapshot(openai_state &, const char *, byte_sink state,
 void api_canonical_item(wire_json &, const ailo_item &,
                         const char *status = nullptr);
 void api_prior_input(state &, openai_request &);
+using archive_input_index = std::function<void(const std::vector<size_t> &)>;
 // True when the authenticated window supersedes earlier conversation items.
 // With automatic_only, leave standalone windows untouched until history is
 // bound.
 bool api_expand_compaction(state &, openai_request &,
                            bool automatic_only = false,
                            const removed_conversation_items * = nullptr,
-                           size_t archived_end = 0);
+                           size_t archived_end = 0,
+                           const archive_input_index & = {});
 bool api_compaction_replaces_history(state &, const ailo_item &);
 void api_expand_reasoning(state &, openai_request &);
 void api_prepare_reasoning(state &, const openai_request &, bool store,
@@ -107,7 +109,8 @@ inline bool api_input_replayable(const openai_request &request, size_t index) {
          request.wire_status[raw] != "incomplete";
 }
 void api_response_input_page(state &, openai_request &, record_transaction &,
-                             const conversation_snapshot *, bool posted_only);
+                             const conversation_snapshot *, bool posted_only,
+                             const std::vector<size_t> &omitted);
 void api_input_wire(wire_json &, const openai_request &, const ailo_item &,
                     const std::string &, bool has_status);
 } // namespace client

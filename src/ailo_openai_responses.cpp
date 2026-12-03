@@ -1019,10 +1019,10 @@ public:
     info.run.usage.compaction_passes = compact.summary_passes;
     completed();
   }
-  void input_page(bool posted_only) {
+  void input_page(bool posted_only, const std::vector<size_t> &omitted = {}) {
     if (store)
-      api_response_input_page(self, request, *record, conversation,
-                              posted_only);
+      api_response_input_page(self, request, *record, conversation, posted_only,
+                              omitted);
   }
   void preflight_retained_media(bool checkpoint_fixed) {
     if (!record)
@@ -1264,7 +1264,16 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
       if (conversation && !replaced_window)
         api_replay_conversation(call.self, request, *conversation);
       prior_input(call.self, request);
-      output.input_page(replaced_window);
+      const size_t archived_end =
+          conversation && !posted_checkpoint ? conversation->archived_end : 0;
+      archive_input_index index_archive;
+      if (plan.store_response && archived_end &&
+          !conversation->removed_items.empty())
+        index_archive = [&](const auto &omitted) {
+          output.input_page(false, omitted);
+        };
+      else
+        output.input_page(replaced_window);
       if (!posted_checkpoint && (plan.store_response || conversation) &&
           (has_checkpoint(request.items) || request.automatic_compaction ||
            request.compaction_trigger))
@@ -1276,10 +1285,8 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
             conversation && (posted_checkpoint || conversation->rebuild)
                 ? &conversation->removed_items
                 : nullptr;
-        const size_t archived_end =
-            conversation && !posted_checkpoint ? conversation->archived_end : 0;
-        replaced_window = api_expand_compaction(call.self, request, false,
-                                                removed, archived_end);
+        replaced_window = api_expand_compaction(
+            call.self, request, false, removed, archived_end, index_archive);
       }
       if (conversation && replaced_window)
         conversation->replacement_checkpoint = true;

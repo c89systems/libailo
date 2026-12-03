@@ -343,7 +343,8 @@ void api_input_wire(wire_json &out, const openai_request &request,
 void api_response_input_page(state &self, openai_request &request,
                              record_transaction &tx,
                              const conversation_snapshot *conversation,
-                             bool posted_only) {
+                             bool posted_only,
+                             const std::vector<size_t> &omitted) {
   openai_request original(openai_protocol::responses, request.raw_json,
                           request.raw_size, self.id, nullptr, true);
   size_t count = 0;
@@ -383,7 +384,8 @@ void api_response_input_page(state &self, openai_request &request,
       api_canonical_item(out, item, status ? status : "completed");
   };
   for (size_t n = request.instruction_items; n < first; ++n)
-    emit(request.items[n], SIZE_MAX);
+    if (!std::binary_search(omitted.begin(), omitted.end(), n))
+      emit(request.items[n], SIZE_MAX);
   size_t native = first;
   for (size_t i = original.instruction_items; i < original.items.size(); ++i) {
     const size_t raw = i - original.instruction_items;
