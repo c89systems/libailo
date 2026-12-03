@@ -6,7 +6,6 @@
 #include "ailo_wire_json_internal.hpp"
 #include <functional>
 #include <lonejson.h>
-#include <set>
 
 namespace ailo {
 namespace client {
@@ -52,7 +51,7 @@ bool api_compaction_replaces_history(state &, const ailo_item &);
 bool api_compaction_referenced_ids(state &, const ailo_item &,
                                    const std::string &model_identity,
                                    const removed_conversation_items &,
-                                   std::set<std::string_view> &);
+                                   removed_conversation_items &);
 void api_expand_reasoning(state &, openai_request &);
 void api_prepare_reasoning(state &, const openai_request &, bool store,
                            bool forever = false);
@@ -89,6 +88,8 @@ struct conversation_snapshot {
   uint64_t created = 0, revision = 0;
   bool deleted = false, rebuild = false, replacement_checkpoint = false;
   size_t archived_end = 0;
+  // An absent hint needs discovery. An empty ID records an ordinary archive.
+  std::optional<std::string> archive_checkpoint;
   removed_conversation_items removed_items;
   std::map<std::string, std::string> metadata;
   std::string state_json, record_identity;
@@ -101,8 +102,8 @@ api_read_conversation_input(state &, const openai_request &);
 void api_replay_conversation(state &, openai_request &, conversation_snapshot &,
                              bool posted_only = false);
 void api_conversation_header(wire_json &, const conversation_snapshot &);
-void api_write_removed_conversation_items(wire_json &,
-                                          const conversation_snapshot &);
+void api_write_conversation_replay_state(wire_json &,
+                                         const conversation_snapshot &);
 void api_conversation_items(wire_json &, const conversation_snapshot &,
                             const std::vector<ailo_item> &canonical);
 void api_project_items(const openai_request &, const char *, byte_sink, size_t,

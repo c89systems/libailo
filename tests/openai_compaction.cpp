@@ -309,7 +309,7 @@ void media_provenance_after_rebase(ailo_client *client) {
                                            self.conversation_identity);
   verify_compaction_binding(*opened, rebased.items.data(), rebased.items.size(),
                             1);
-  const removed_conversation_items removed{{"photo", {}}};
+  const removed_conversation_items removed{{"photo", {""}}};
   openai_request filtered(openai_protocol::responses, replay.data(),
                           replay.size(), self.id);
   CHECK(!api_expand_compaction(self, filtered, false, &removed));
@@ -653,19 +653,23 @@ void import_checkpoint_conversation(const std::string &path,
     return create(path, profile, owner, tool_template);
   };
   auto receiver = use_store("initial");
-  std::string encoded;
-  wire_json writer([&](const void *bytes, size_t size) {
-    encoded.append(static_cast<const char *>(bytes), size);
-  });
-  api_canonical_item(writer, checkpoint);
-  writer.finish();
+  const auto encode_token = [](const ailo_item &token) {
+    std::string encoded;
+    wire_json writer([&](const void *bytes, size_t size) {
+      encoded.append(static_cast<const char *>(bytes), size);
+    });
+    api_canonical_item(writer, token);
+    writer.finish();
+    return encoded;
+  };
+  const auto encoded = encode_token(checkpoint);
   {
     auto &self = *static_cast<state *>(receiver->state);
     const auto json = "{\"input\":[" + encoded + "]}";
     openai_request replacement(openai_protocol::responses, json.data(),
                                json.size(), self.id);
     const removed_conversation_items different{
-        {"embedded_call", std::string(64, '0')}};
+        {"embedded_call", {std::string(64, '0')}}};
     CHECK(api_expand_compaction(self, replacement, true, &different));
     CHECK(std::any_of(replacement.items.begin(), replacement.items.end(),
                       [](const auto &item) {
@@ -674,7 +678,7 @@ void import_checkpoint_conversation(const std::string &path,
                       }));
     openai_request unknown(openai_protocol::responses, json.data(), json.size(),
                            self.id);
-    const removed_conversation_items unbound{{"embedded_call", {}}};
+    const removed_conversation_items unbound{{"embedded_call", {""}}};
     try {
       api_expand_compaction(self, unknown, true, &unbound);
       CHECK(false);
@@ -752,7 +756,21 @@ void import_checkpoint_conversation(const std::string &path,
       CHECK(handle("GET", items + "/" + id, {}) == AILO_NOT_FOUND);
     }
   };
-  delete_notes(ordinary_items, append_notes(ordinary_items));
+  const auto ordinary_ids = append_notes(ordinary_items);
+  static decltype(ailo_record_repository::query) query;
+  static size_t archive_queries;
+  auto &repository = static_cast<state *>(receiver->state)->openai->repository;
+  query = repository.query;
+  archive_queries = 0;
+  repository.query = [](void *user, const ailo_conversation_query *request,
+                        void **handle, ailo_error *problem) {
+    if (request->canonical && !request->item_id)
+      ++archive_queries;
+    return query(user, request, handle, problem);
+  };
+  delete_notes(ordinary_items, ordinary_ids);
+  CHECK(archive_queries == 0);
+  repository.query = query;
   CHECK(handle("GET", ordinary_items, {}) == AILO_OK &&
         storage::parse(seen.bytes, 4096).at("data").elements.empty());
 
@@ -887,6 +905,36 @@ void import_checkpoint_conversation(const std::string &path,
             AILO_INVALID_ARGUMENT &&
         !info.stored && !info.started);
   };
+  reject_removed_result();
+  CHECK(
+      handle(
+          "POST", removed_items,
+          R"({"items":[{"type":"function_call","id":"embedded_call","call_id":"call_new","name":"lookup","arguments":"{}"}]})") ==
+      AILO_OK);
+  CHECK(handle("GET", removed_items + "/embedded_call", {}) == AILO_OK &&
+        seen.bytes.find("call_new") != std::string::npos);
+  const std::string new_window =
+      R"({"input":[{"role":"user","content":"Use the new call."},{"type":"function_call","id":"embedded_call","call_id":"call_new","name":"lookup","arguments":"{}"}]})";
+  auto &self = *static_cast<state *>(receiver->state);
+  openai_request new_input(openai_protocol::responses, new_window.data(),
+                           new_window.size(), self.id);
+  const auto newer = api_automatic_window(self, new_input.items, 0, {}, {});
+  ailo_item new_token{};
+  new_token.kind = AILO_ITEM_COMPACTION;
+  new_token.id = newer.id.c_str();
+  new_token.encrypted_content = newer.encrypted_content.c_str();
+  CHECK(handle("POST", removed_items,
+               "{\"items\":[" + encode_token(new_token) + "]}") == AILO_OK);
+  CHECK(handle("DELETE", removed_items + "/embedded_call", {}) == AILO_OK);
+  receiver = create(path, profile, owner, tool_template);
+  CHECK(handle("GET", removed_items + "/embedded_call", {}) == AILO_NOT_FOUND);
+  CHECK(
+      handle(
+          "POST", removed_items,
+          R"({"items":[{"type":"function_call_output","call_id":"call_new","output":"stale newer result"}]})") ==
+          AILO_INVALID_ARGUMENT &&
+      !info.stored && !info.started && std::strstr(error.message, "orphaned"));
+  CHECK(handle("DELETE", removed_items + "/" + newer.id, {}) == AILO_OK);
   reject_removed_result();
   for (const char *text : {"Continue.", "Continue again."}) {
     CHECK(handle("POST", "/v1/responses",

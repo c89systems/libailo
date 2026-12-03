@@ -77,6 +77,8 @@ void incoming(const openai_request &request, conversation_snapshot &snapshot,
     }
     if (!ids.insert(item.id).second)
       throw failure(AILO_INVALID_ARGUMENT, "Duplicate conversation input ID");
+    if (replayable && item.kind == AILO_ITEM_COMPACTION)
+      snapshot.archive_checkpoint = item.id;
     add(snapshot.incoming, item);
     const size_t row = i - request.instruction_items;
     const bool captured = row < request.wire_items.size();
@@ -167,7 +169,7 @@ void write_state(state &self, record_transaction &tx, openai_state &owner,
   for (const auto &i : has_compaction ? portable.views() : items)
     api_canonical_item(out, i);
   out.end_array();
-  api_write_removed_conversation_items(out, s);
+  api_write_conversation_replay_state(out, s);
   out.key("output");
   out.array();
   out.end_array();
@@ -196,7 +198,7 @@ void write_saved_state(record_transaction &tx, openai_state &owner,
   for (const auto &i : input.items)
     api_canonical_item(saved, i);
   saved.end_array();
-  api_write_removed_conversation_items(saved, s);
+  api_write_conversation_replay_state(saved, s);
   saved.key("output");
   saved.array();
   for (const auto &i : output.items)
@@ -225,6 +227,7 @@ load_conversation(openai_state &owner, const char *id,
   s->deleted = state.record_deleted;
   s->rebuild = state.record_rebuild;
   s->record_identity = std::move(state.record_identity);
+  s->archive_checkpoint = std::move(state.record_archive_checkpoint);
   s->removed_items = std::move(state.record_removed_items);
   if (!s->revision || s->revision == std::numeric_limits<uint64_t>::max())
     throw failure(AILO_OUT_OF_RANGE,
@@ -290,15 +293,26 @@ std::string removed_fingerprint(state &self, const conversation_snapshot &s,
   return conversation_item_fingerprint(view);
 }
 } // namespace
-void api_write_removed_conversation_items(wire_json &out,
-                                          const conversation_snapshot &s) {
+void api_write_conversation_replay_state(wire_json &out,
+                                         const conversation_snapshot &s) {
+  if (s.archive_checkpoint) {
+    out.key("ailo_archive_checkpoint");
+    out.string(*s.archive_checkpoint);
+  }
   if (s.removed_items.empty())
     return;
   out.key("ailo_removed_items");
   out.object();
   for (const auto &item : s.removed_items) {
     out.key(item.first);
-    out.string(item.second);
+    if (item.second.size() == 1) {
+      out.string(*item.second.begin());
+    } else {
+      out.array();
+      for (const auto &fingerprint : item.second)
+        out.string(fingerprint);
+      out.end_array();
+    }
   }
   out.end_object();
 }
@@ -548,22 +562,17 @@ bool prune_unreferenced_deletions(state &self, conversation_snapshot &s,
   if (identity.empty() || checkpoint.empty())
     return false;
   auto &owner = *self.openai;
-  std::set<std::string_view> referenced;
+  removed_conversation_items referenced;
   do {
     const auto token = read_archived_checkpoint(self, s, checkpoint);
     if (!api_compaction_referenced_ids(self, token->view(), identity,
                                        s.removed_items, referenced) ||
-        referenced.size() == s.removed_items.size())
+        referenced == s.removed_items)
       return false;
     checkpoint = find_archive_checkpoint(owner, s, SIZE_MAX, deleted_id,
                                          checkpoint.c_str());
   } while (!checkpoint.empty());
-  for (auto it = s.removed_items.begin(); it != s.removed_items.end();) {
-    if (referenced.count(it->first))
-      ++it;
-    else
-      it = s.removed_items.erase(it);
-  }
+  s.removed_items = std::move(referenced);
   return true;
 }
 
@@ -717,6 +726,7 @@ void manage(state &self, ailo_conversation_action action, const char *id,
   if (action == AILO_CONVERSATION_CREATE) {
     required(owner, "new");
     s = std::make_unique<conversation_snapshot>();
+    s->archive_checkpoint.emplace();
     api_identity(info, "conv_");
     s->id = info.id;
     s->created = api_now();
@@ -777,19 +787,21 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     s->deleted = true;
     s->metadata.clear();
     s->record_identity.clear();
+    s->archive_checkpoint.reset();
     s->removed_items.clear();
   }
   std::string surviving_checkpoint;
   if (action == AILO_CONVERSATION_DELETE_ITEM && !s->deleted) {
     // Ordinary archives already reflect item deletion. Only an opaque
     // checkpoint still in the archive can restore a deleted source item.
-    surviving_checkpoint =
-        find_archive_checkpoint(owner, *s, SIZE_MAX, item_id);
+    if (!s->archive_checkpoint || *s->archive_checkpoint == item_id)
+      s->archive_checkpoint =
+          find_archive_checkpoint(owner, *s, SIZE_MAX, item_id);
+    surviving_checkpoint = *s->archive_checkpoint;
     if (surviving_checkpoint.empty())
       s->removed_items.clear();
     else
-      s->removed_items.insert_or_assign(item_id,
-                                        removed_fingerprint(self, *s, item_id));
+      s->removed_items[item_id].insert(removed_fingerprint(self, *s, item_id));
   }
   std::unique_ptr<openai_request> saved_input;
   std::unique_ptr<openai_request> saved_output;

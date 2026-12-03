@@ -394,12 +394,14 @@ while earlier rows remain readable in the archive. A Responses request that
 posts an automatic replacement lists its new input in the response's input
 items. Earlier archive rows remain available through the conversation listing.
 The encrypted conversation state remembers deleted item IDs while an imported
-window remains in the archive. Replay skips those items and any archived tool
+window remains in the archive. A new item can reuse a deleted item's ID. Replay
+tracks the deleted versions by fingerprint, so deleting the new item also
+preserves the earlier deletion. Replay skips those items and any archived tool
 result whose call was removed from the window or its suffix. If the record
 budget fills, deletion can reclaim markers that no surviving authenticated
 automatic window references. A standalone window or an opaque semantic summary
-can require keeping those markers. An item with the
-same ID and a different fingerprint remains in a replacement window. An
+can require keeping those markers. An item with the same ID and a different
+fingerprint remains in a replacement window. An
 automatic replacement that reuses a deleted ID is rejected if the deleted item
 has no comparable fingerprint. Replay drops older summaries that may contain
 deleted text. The response input page for that reconstruction retains the

@@ -197,7 +197,7 @@ bool api_compaction_replaces_history(state &self, const ailo_item &item) {
 bool api_compaction_referenced_ids(state &self, const ailo_item &item,
                                    const std::string &model_identity,
                                    const removed_conversation_items &removed,
-                                   std::set<std::string_view> &referenced) {
+                                   removed_conversation_items &referenced) {
   api_plaintext plain;
   try {
     api_open_item(self, api_item_purpose::compaction, item.id,
@@ -221,8 +221,15 @@ bool api_compaction_referenced_ids(state &self, const ailo_item &item,
       if (!row.id)
         continue;
       const auto entry = removed.find(row.id);
-      if (entry != removed.end())
-        referenced.insert(entry->first);
+      if (entry == removed.end())
+        continue;
+      if (entry->second.count(""))
+        referenced[entry->first].insert("");
+      if (!row.encrypted_content) {
+        const auto fingerprint = conversation_item_fingerprint(row);
+        if (entry->second.count(fingerprint))
+          referenced[entry->first].insert(fingerprint);
+      }
     }
   }
   return true;
@@ -264,9 +271,11 @@ bool api_expand_compaction(state &self, openai_request &request,
     const auto entry = removed->find(item.id);
     if (entry == removed->end())
       return false;
-    if (!entry->second.empty())
-      return !item.encrypted_content && item.kind != AILO_ITEM_COMPACTION &&
-             entry->second == conversation_item_fingerprint(item);
+    if (!item.encrypted_content && item.kind != AILO_ITEM_COMPACTION &&
+        entry->second.count(conversation_item_fingerprint(item)))
+      return true;
+    if (!entry->second.count(""))
+      return false;
     if (decoded.record_automatic && !archived)
       throw failure(AILO_INVALID_ARGUMENT,
                     "Replacement reuses a deleted item ID without a "
@@ -286,8 +295,10 @@ bool api_expand_compaction(state &self, openai_request &request,
         if (item.id)
           named.insert(item.id);
       for (const auto &item : *removed)
-        if (!item.second.empty() && !named.count(item.first))
-          ++anonymous_deletions[item.second];
+        if (!named.count(item.first))
+          for (const auto &fingerprint : item.second)
+            if (!fingerprint.empty())
+              ++anonymous_deletions[fingerprint];
     }
     // Match surviving archive rows in order. Only a recorded deletion may
     // account for an absent row, and freshly posted windows match in full.

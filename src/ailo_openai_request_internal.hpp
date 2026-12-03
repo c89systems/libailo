@@ -2,13 +2,15 @@
 #define AILO_OPENAI_REQUEST_INTERNAL_HPP
 #include "ailo_continuation_internal.hpp"
 #include <map>
+#include <optional>
+#include <set>
 
 namespace ailo {
 namespace client {
 inline constexpr size_t openai_item_limit = 4096;
 inline constexpr size_t openai_replay_limit = 64 * 1024 * 1024;
 using removed_conversation_items =
-    std::map<std::string, std::string, std::less<>>;
+    std::map<std::string, std::set<std::string>, std::less<>>;
 enum class openai_protocol {
   chat,
   responses,
@@ -48,6 +50,7 @@ struct openai_request {
        include_reasoning = false;
   uint64_t record_revision = 0, record_created = 0;
   std::string record_id, after;
+  std::optional<std::string> record_archive_checkpoint;
   removed_conversation_items record_removed_items;
   size_t page_limit = 20;
   bool descending = true;

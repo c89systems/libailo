@@ -950,19 +950,24 @@ class decoder {
         expect(k, kind::boolean);
         (field == "ailo_deleted" ? out.record_deleted : out.record_rebuild) =
             v == "1";
+      } else if (p.size() == 1 && field == "ailo_archive_checkpoint" &&
+                 !std::strcmp(selected_items, "__header__")) {
+        expect(k, kind::string);
+        text_limit(v, 256, false);
+        out.record_archive_checkpoint = v;
       } else if (field == "ailo_removed_items" &&
                  !std::strcmp(selected_items, "__header__")) {
-        if (p.size() == 1)
+        if (p.size() == 1) {
           expect(k, kind::object);
-        else {
+        } else if (p.size() != 2 || k != kind::array) {
           expect(k, kind::string);
           text_limit(p[1], 256, true);
-          if (p.size() != 2 ||
+          if (p.size() > 3 ||
               (!v.empty() &&
                (v.size() != 64 ||
                 v.find_first_not_of("0123456789abcdef") != std::string::npos)))
             invalid("Invalid removed conversation item fingerprint");
-          out.record_removed_items.emplace(p[1], v);
+          out.record_removed_items[p[1]].insert(v);
         }
       } else if (p.size() == 1 && field == "id") {
         expect(k, kind::string);

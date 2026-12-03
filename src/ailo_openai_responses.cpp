@@ -799,7 +799,7 @@ class response_writer {
     }
     input.end_array();
     if (conversation_state)
-      api_write_removed_conversation_items(input, *conversation);
+      api_write_conversation_replay_state(input, *conversation);
     input.key("output");
     input.array();
     // Keep unfinished calls in the public output only. Their arguments may
