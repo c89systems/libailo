@@ -194,6 +194,40 @@ bool api_compaction_replaces_history(state &self, const ailo_item &item) {
   return header.record_automatic;
 }
 
+bool api_compaction_referenced_ids(state &self, const ailo_item &item,
+                                   const std::string &model_identity,
+                                   const removed_conversation_items &removed,
+                                   std::set<std::string_view> &referenced) {
+  api_plaintext plain;
+  try {
+    api_open_item(self, api_item_purpose::compaction, item.id,
+                  item.encrypted_content, plain, &model_identity);
+  } catch (const failure &problem) {
+    if (problem.status != AILO_INVALID_ARGUMENT)
+      throw;
+    return false;
+  }
+  openai_request input(openai_protocol::responses, plain.bytes.data(),
+                       plain.bytes.size(), self.id, "input");
+  if (!input.record_automatic)
+    return false;
+  openai_request output(openai_protocol::responses, plain.bytes.data(),
+                        plain.bytes.size(), self.id, "output");
+  for (const auto *window : {&input.items, &output.items}) {
+    for (const auto &row : *window) {
+      // An embedded summary may carry deleted text with no matching row ID.
+      if (row.kind == AILO_ITEM_COMPACTION)
+        return false;
+      if (!row.id)
+        continue;
+      const auto entry = removed.find(row.id);
+      if (entry != removed.end())
+        referenced.insert(entry->first);
+    }
+  }
+  return true;
+}
+
 bool api_expand_compaction(state &self, openai_request &request,
                            bool automatic_only,
                            const removed_conversation_items *removed,
@@ -320,7 +354,7 @@ bool api_expand_compaction(state &self, openai_request &request,
   }
   transcript expanded;
   std::set<std::string_view> removed_calls, archived_calls;
-  const bool filter_archived_results = archived && has_removals;
+  const bool filter_archived_results = archived;
   const auto append = [&](const ailo_item &item) {
     if (filter_archived_results && item.kind == AILO_ITEM_FUNCTION_CALL &&
         item.call_id)

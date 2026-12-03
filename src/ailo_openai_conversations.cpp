@@ -151,9 +151,12 @@ void write_state(state &self, record_transaction &tx, openai_state &owner,
   const bool has_compaction = compacted(items);
   if (has_compaction)
     portable = api_compacted_window(self, items, 0);
-  if (has_compaction || replaced_window) {
+  const auto &identity = has_compaction || replaced_window
+                             ? self.conversation_identity
+                             : s.record_identity;
+  if (!identity.empty()) {
     out.key("ailo_model_identity");
-    out.string(self.conversation_identity);
+    out.string(identity);
   }
   if (replaced_window) {
     out.key("ailo_automatic");
@@ -221,6 +224,7 @@ load_conversation(openai_state &owner, const char *id,
   s->revision = state.record_revision;
   s->deleted = state.record_deleted;
   s->rebuild = state.record_rebuild;
+  s->record_identity = std::move(state.record_identity);
   s->removed_items = std::move(state.record_removed_items);
   if (!s->revision || s->revision == std::numeric_limits<uint64_t>::max())
     throw failure(AILO_OUT_OF_RANGE,
@@ -493,9 +497,9 @@ void query_history(openai_state &owner, const conversation_snapshot &snapshot,
 
 std::string find_archive_checkpoint(openai_state &owner,
                                     const conversation_snapshot &s,
-                                    size_t limit,
-                                    const char *except = nullptr) {
-  std::string cursor, checkpoint;
+                                    size_t limit, const char *except = nullptr,
+                                    const char *before = nullptr) {
+  std::string cursor = before ? before : "", checkpoint;
   size_t inspected = 0;
   struct reached_checkpoint {};
   while (inspected < limit && checkpoint.empty()) {
@@ -523,6 +527,46 @@ std::string find_archive_checkpoint(openai_state &owner,
   return checkpoint;
 }
 
+std::shared_ptr<const owned_item>
+read_archived_checkpoint(state &self, const conversation_snapshot &s,
+                         const std::string &id) {
+  const auto bytes = read_replay_page(*self.openai, s, 1, nullptr, id.c_str());
+  openai_request token(openai_protocol::responses, bytes.data(), bytes.size(),
+                       self.id, "input");
+  if (token.items.size() != 1 ||
+      token.items.front().kind != AILO_ITEM_COMPACTION ||
+      !token.items.front().id || id != token.items.front().id)
+    throw failure(AILO_IO_FAILED, "Invalid archived compaction item");
+  return token.input.items.front();
+}
+
+bool prune_unreferenced_deletions(state &self, conversation_snapshot &s,
+                                  std::string checkpoint,
+                                  const char *deleted_id) {
+  const auto &identity = s.record_identity.empty() ? self.conversation_identity
+                                                   : s.record_identity;
+  if (identity.empty() || checkpoint.empty())
+    return false;
+  auto &owner = *self.openai;
+  std::set<std::string_view> referenced;
+  do {
+    const auto token = read_archived_checkpoint(self, s, checkpoint);
+    if (!api_compaction_referenced_ids(self, token->view(), identity,
+                                       s.removed_items, referenced) ||
+        referenced.size() == s.removed_items.size())
+      return false;
+    checkpoint = find_archive_checkpoint(owner, s, SIZE_MAX, deleted_id,
+                                         checkpoint.c_str());
+  } while (!checkpoint.empty());
+  for (auto it = s.removed_items.begin(); it != s.removed_items.end();) {
+    if (referenced.count(it->first))
+      ++it;
+    else
+      it = s.removed_items.erase(it);
+  }
+  return true;
+}
+
 transcript read_replay_archive(state &self, const conversation_snapshot &s,
                                size_t available) {
   auto &owner = *self.openai;
@@ -531,16 +575,9 @@ transcript read_replay_archive(state &self, const conversation_snapshot &s,
   transcript rebuilt;
   const char *after = nullptr;
   if (!checkpoint.empty()) {
-    const auto bytes =
-        read_replay_page(owner, s, 1, nullptr, checkpoint.c_str());
-    openai_request token(openai_protocol::responses, bytes.data(), bytes.size(),
-                         self.id, "input");
-    if (token.items.size() != 1 ||
-        token.items.front().kind != AILO_ITEM_COMPACTION ||
-        !token.items.front().id || checkpoint != token.items.front().id)
-      throw failure(AILO_IO_FAILED, "Invalid archived compaction item");
-    if (api_compaction_replaces_history(self, token.items.front())) {
-      add(rebuilt, token.items.front());
+    const auto token = read_archived_checkpoint(self, s, checkpoint);
+    if (api_compaction_replaces_history(self, token->view())) {
+      add(rebuilt, token->view());
       after = checkpoint.c_str();
       --available;
     }
@@ -739,12 +776,16 @@ void manage(state &self, ailo_conversation_action action, const char *id,
   if (action == AILO_CONVERSATION_DELETE) {
     s->deleted = true;
     s->metadata.clear();
+    s->record_identity.clear();
     s->removed_items.clear();
   }
+  std::string surviving_checkpoint;
   if (action == AILO_CONVERSATION_DELETE_ITEM && !s->deleted) {
     // Ordinary archives already reflect item deletion. Only an opaque
     // checkpoint still in the archive can restore a deleted source item.
-    if (find_archive_checkpoint(owner, *s, SIZE_MAX, item_id).empty())
+    surviving_checkpoint =
+        find_archive_checkpoint(owner, *s, SIZE_MAX, item_id);
+    if (surviving_checkpoint.empty())
       s->removed_items.clear();
     else
       s->removed_items.insert_or_assign(item_id,
@@ -821,12 +862,18 @@ void manage(state &self, ailo_conversation_action action, const char *id,
   try {
     stage(*tx, keep_checkpoint);
   } catch (const failure &problem) {
-    if (!keep_checkpoint || imported_checkpoint ||
-        problem.status != AILO_OUT_OF_RANGE)
+    if (problem.status != AILO_OUT_OF_RANGE)
       throw;
-    // Abort the failed transaction. Retry against the same revision
-    // with an empty checkpoint, streaming the archive directly to its sink.
     tx.reset();
+    if (action == AILO_CONVERSATION_DELETE_ITEM) {
+      // Reclaim space only when every surviving window proves which deleted
+      // IDs it can restore. Retry against the same conversation revision.
+      if (!prune_unreferenced_deletions(self, *s, surviving_checkpoint,
+                                        item_id))
+        throw;
+    } else if (!keep_checkpoint || imported_checkpoint)
+      throw;
+    // Retry with an empty checkpoint, streaming the archive to its sink.
     s->rebuild = true;
     tx = reserve();
     stage(*tx, false);

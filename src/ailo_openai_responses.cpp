@@ -1267,8 +1267,7 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
       const size_t archived_end =
           conversation && !posted_checkpoint ? conversation->archived_end : 0;
       archive_input_index index_archive;
-      if (plan.store_response && archived_end &&
-          !conversation->removed_items.empty())
+      if (plan.store_response && archived_end)
         index_archive = [&](const auto &omitted) {
           output.input_page(false, omitted);
         };

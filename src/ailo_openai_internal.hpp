@@ -6,6 +6,7 @@
 #include "ailo_wire_json_internal.hpp"
 #include <functional>
 #include <lonejson.h>
+#include <set>
 
 namespace ailo {
 namespace client {
@@ -48,6 +49,10 @@ bool api_expand_compaction(state &, openai_request &,
                            size_t archived_end = 0,
                            const archive_input_index & = {});
 bool api_compaction_replaces_history(state &, const ailo_item &);
+bool api_compaction_referenced_ids(state &, const ailo_item &,
+                                   const std::string &model_identity,
+                                   const removed_conversation_items &,
+                                   std::set<std::string_view> &);
 void api_expand_reasoning(state &, openai_request &);
 void api_prepare_reasoning(state &, const openai_request &, bool store,
                            bool forever = false);
@@ -86,7 +91,7 @@ struct conversation_snapshot {
   size_t archived_end = 0;
   removed_conversation_items removed_items;
   std::map<std::string, std::string> metadata;
-  std::string state_json;
+  std::string state_json, record_identity;
   transcript incoming;
   std::vector<wire_item> wire_items;
   std::vector<const char *> input_ids;

@@ -45,8 +45,8 @@ key_owner keys(const std::string &key, unsigned ttl = 0,
   return {result, ailo_compactor_destroy};
 }
 client_owner create(const std::string &path, const ailo_openai_config &profile,
-                    ailo_compactor *owner = nullptr,
-                    const char *source = plain) {
+                    ailo_compactor *owner = nullptr, const char *source = plain,
+                    bool lazy = false) {
   auto config = ailo_client_default_config();
   config.source.local_path = path.c_str();
   config.backend = AILO_BACKEND_CPU;
@@ -55,6 +55,7 @@ client_owner create(const std::string &path, const ailo_openai_config &profile,
   config.chat_template = source;
   config.openai = &profile;
   config.compactor = owner;
+  config.lazy = lazy;
   ailo_client *result = nullptr;
   CHECK(ailo_client_new(&config, &result, &error) == AILO_OK);
   return {result, ailo_client_destroy};
@@ -734,20 +735,56 @@ void import_checkpoint_conversation(const std::string &path,
   CHECK(handle("POST", "/v1/conversations", "{}") == AILO_OK);
   const auto ordinary_path = std::string("/v1/conversations/") + info.id;
   const auto ordinary_items = ordinary_path + "/items";
-  std::vector<std::string> ids;
-  for (size_t i = 0; i < 20; ++i) {
-    ids.push_back("item_" + std::string(220, 'a') + std::to_string(i));
-    CHECK(handle("POST", ordinary_items,
-                 "{\"items\":[{\"id\":\"" + ids.back() +
-                     R"(","role":"user","content":"Saved note."}]})") ==
-          AILO_OK);
-  }
-  for (const auto &id : ids) {
-    CHECK(handle("DELETE", ordinary_items + "/" + id, {}) == AILO_OK);
-    CHECK(handle("GET", ordinary_items + "/" + id, {}) == AILO_NOT_FOUND);
-  }
+  const auto append_notes = [&](const std::string &items) {
+    std::vector<std::string> ids;
+    for (size_t i = 0; i < 20; ++i) {
+      ids.push_back("item_" + std::string(220, 'a') + std::to_string(i));
+      CHECK(handle("POST", items,
+                   "{\"items\":[{\"id\":\"" + ids.back() +
+                       R"(","role":"user","content":"Saved note."}]})") ==
+            AILO_OK);
+    }
+    return ids;
+  };
+  const auto delete_notes = [&](const std::string &items, const auto &ids) {
+    for (const auto &id : ids) {
+      CHECK(handle("DELETE", items + "/" + id, {}) == AILO_OK);
+      CHECK(handle("GET", items + "/" + id, {}) == AILO_NOT_FOUND);
+    }
+  };
+  delete_notes(ordinary_items, append_notes(ordinary_items));
   CHECK(handle("GET", ordinary_items, {}) == AILO_OK &&
         storage::parse(seen.bytes, 4096).at("data").elements.empty());
+
+  receiver = use_store("imported-deletion-quota");
+  CHECK(
+      handle(
+          "POST", "/v1/conversations",
+          R"({"items":[{"role":"user","content":"Original note."},{"type":"function_call","id":"embedded_call","call_id":"call_pending","name":"lookup","arguments":"{}"}]})") ==
+      AILO_OK);
+  const auto imported_id = std::string(info.id);
+  const auto imported_items = "/v1/conversations/" + imported_id + "/items";
+  CHECK(handle("POST", imported_items, "{\"items\":[" + encoded + "]}") ==
+        AILO_OK);
+  CHECK(handle("DELETE", imported_items + "/embedded_call", {}) == AILO_OK);
+  const auto later_ids = append_notes(imported_items);
+  receiver = create(path, profile, owner, tool_template, true);
+  delete_notes(imported_items, later_ids);
+  CHECK(!static_cast<state *>(receiver->state)->model);
+  CHECK(handle("GET", imported_items + "/" + checkpoint.id, {}) == AILO_OK);
+  CHECK(
+      handle(
+          "POST", imported_items,
+          R"({"items":[{"type":"function_call_output","call_id":"call_pending","output":"stale output"}]})") ==
+          AILO_INVALID_ARGUMENT &&
+      !info.stored && !info.started && std::strstr(error.message, "orphaned"));
+  CHECK(
+      handle(
+          "POST", "/v1/responses",
+          "{\"conversation\":\"" + imported_id +
+              R"(","input":"Continue.","store":false,"max_output_tokens":2})") ==
+      AILO_OK);
+
   profile.max_record_bytes = default_record_limit;
   receiver = use_store("superseded");
   CHECK(

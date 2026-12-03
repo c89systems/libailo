@@ -52,10 +52,11 @@ struct secret {
   compaction_digest bytes{};
   ~secret() { OPENSSL_cleanse(bytes.data(), bytes.size()); }
 };
-std::string aad(state &self, const std::string &id, const char *purpose) {
+std::string aad(state &self, const std::string &id, const char *purpose,
+                const std::string &model_identity) {
   std::string value(purpose);
   const std::string *fields[] = {&self.openai->policy.namespace_id,
-                                 &self.conversation_identity, &id};
+                                 &model_identity, &id};
   for (const auto *s : fields) {
     unsigned char size[8];
     put(size, s->size());
@@ -127,10 +128,10 @@ std::vector<unsigned char> decode(state &self, const std::string &text) {
 void cipher(state &self, bool encrypt, const compaction_secret &key,
             std::vector<unsigned char> &envelope, const std::string &id,
             const void *source, void *destination, size_t size,
-            const char *purpose) {
+            const char *purpose, const std::string &model_identity) {
   secret derived;
   derive(key, derived, purpose);
-  const auto associated = aad(self, id, purpose);
+  const auto associated = aad(self, id, purpose, model_identity);
   std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> ctx(
       EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
   if (!ctx)
@@ -202,15 +203,18 @@ std::string api_seal_item(state &self, api_item_purpose purpose,
   put(envelope.data() + 60, ttl ? issued + ttl : 0);
   put(envelope.data() + 68, plain.bytes.size());
   cipher(self, true, key, envelope, id, plain.bytes.data(),
-         envelope.data() + header_size, plain.bytes.size(), domain(purpose));
+         envelope.data() + header_size, plain.bytes.size(), domain(purpose),
+         self.conversation_identity);
   return encode(envelope);
 }
 void api_open_item(state &self, api_item_purpose purpose, const char *id,
-                   const char *encrypted, api_plaintext &plain) {
+                   const char *encrypted, api_plaintext &plain,
+                   const std::string *model_identity) {
   if (!id || !encrypted)
     invalid();
   self.ensure_replay_compactor();
-  identify_cache(self, true);
+  if (!model_identity)
+    identify_cache(self, true);
   auto envelope = decode(self, encrypted);
   if (std::memcmp(envelope.data(), "AILOAPI1", 8) ||
       get(envelope.data() + 68) != envelope.size() - header_size)
@@ -223,7 +227,8 @@ void api_open_item(state &self, api_item_purpose purpose, const char *id,
     invalid();
   plain.bytes.resize(envelope.size() - header_size);
   cipher(self, false, *key, envelope, id, envelope.data() + header_size,
-         plain.bytes.data(), plain.bytes.size(), domain(purpose));
+         plain.bytes.data(), plain.bytes.size(), domain(purpose),
+         model_identity ? *model_identity : self.conversation_identity);
   const auto issued = get(envelope.data() + 52),
              expires = get(envelope.data() + 60), now = api_now();
   if (issued > now || (expires && (expires <= issued || expires <= now)))
