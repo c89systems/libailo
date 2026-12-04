@@ -48,6 +48,20 @@ name="libailo-$version-$target.tar.gz"
 artifacts=("$name")
 stale_source=$name
 if [[ ${#mode[@]} -gt 0 ]]; then
+  configure=(env SOURCE_DATE_EPOCH=0 cmake -S "$root" -B "$work/isa" -G Ninja
+    "-DCMAKE_TOOLCHAIN_FILE=$root/cmake/AiloToolchain.cmake"
+    "-DAILO_DEPENDENCY_LOCK=$root/cmake/server-dependencies.json"
+    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DAILO_TARGET_ID=x86_64-linux-musl
+    -DAILO_BUILD_TESTS=OFF -DAILO_VULKAN=OFF)
+  for server_enabled in ON OFF; do
+    "${configure[@]}" -DAILO_BUILD_SERVER="$server_enabled" >"$work/configure.log" 2>&1 ||
+      { cat "$work/configure.log"; exit 1; }
+    jq -e --arg enabled "$server_enabled" '
+      [.[] | select(.file | endswith("/ggml-cpu/arch/x86/quants.c"))] as $units |
+      ($units | length) == 1 and
+      (($units[0].command | contains(" -mavx2 ")) == ($enabled == "ON"))
+    ' "$work/isa/compile_commands.json" >/dev/null
+  done
   server="ailo-$version-x86_64-linux-musl.tar.gz"
   server_dir=${server%.tar.gz}
   artifacts=("$server" "$name")
