@@ -1169,55 +1169,74 @@ void marker_deadline(const fs::path &work, const char *model) {
 
 void native_marker_deadline(const fs::path &work) {
   constexpr uint64_t ttl = 90 * 24 * 60 * 60;
-  const auto deadline = api_now() + 30;
-  std::atomic<uint64_t> time{deadline - ttl};
-  auto config = ailo_openai_default_config();
-  const auto root = (work / "native-marker-deadline").string();
-  const auto key = (work / "native-marker-deadline-key/pouch.key").string();
-  config.state_directory = root.c_str();
-  config.encryption_key_file = key.c_str();
-  auto clock = [&] { return time.load(); };
-  {
-    repository r(config, clock);
-    auto t = r.conversation("idle");
-    r.state(t, 1);
-    r.write(t, AILO_RECORD_OUTPUT, "{}");
-    r.commit(t);
-    CHECK(r.expiry("idle") == deadline);
-    const ailo_record_metadata response{
-        "tenant", "native-late", AILO_RECORD_RESPONSE, {}, {}, 2 * 1024 * 1024};
+  const auto start = api_now();
+  const auto deadline = start + 30;
+  for (const bool expired : {false, true}) {
+    struct reset_wall_clock {
+      ~reset_wall_clock() { pouch_wall_clock = 0; }
+    } reset;
+    pouch_wall_clock = static_cast<time_t>(start);
+    std::atomic<uint64_t> time{deadline - ttl};
+    auto config = ailo_openai_default_config();
+    const auto dir = work / (expired ? "native-expired" : "native-before");
+    const auto root = (dir / "state").string();
+    const auto key = (dir / "key/pouch.key").string();
+    config.state_directory = root.c_str();
+    config.encryption_key_file = key.c_str();
+    auto clock = [&] { return time.load(); };
+    const std::string body = R"({"id":"native-response"})";
+    {
+      repository r(config, clock);
+      auto t = r.conversation("idle");
+      r.state(t, 1);
+      r.write(t, AILO_RECORD_OUTPUT, "{}");
+      r.commit(t);
+      CHECK(r.expiry("idle") == deadline);
+      const ailo_record_metadata response{
+          "tenant", "native-response", AILO_RECORD_RESPONSE, {},
+          {},       2 * 1024 * 1024};
+      time = deadline - 1;
+      t = r.conversation("idle", 1, &response);
+      r.state(t, 2);
+      r.write(t, AILO_RECORD_OUTPUT, body);
+      r.write(
+          t, AILO_RECORD_CONVERSATION_ITEMS,
+          R"([{"id":"native-item","wire":{"type":"message","id":"native-item"},"canonical":null}])");
+      // Move Pouch's clock after libailo passes its last check before release.
+      // The 60-second lease is still live in both cases.
+      before_marker_release = [&] {
+        const auto vote_time = expired ? deadline : deadline - 1;
+        time = vote_time;
+        pouch_wall_clock = static_cast<time_t>(vote_time);
+      };
+      const auto status = r.api.commit(r.api.user_data, t, nullptr);
+      CHECK(!before_marker_release);
+      if (status != AILO_OK)
+        r.api.abort(r.api.user_data, t);
+      CHECK(status == (expired ? AILO_NOT_FOUND : AILO_OK));
+      if (expired)
+        CHECK(r.missing("idle", AILO_RECORD_CONVERSATION));
+    }
+    // Reopen before expiry so the old version can be inspected.
     time = deadline - 1;
-    t = r.conversation("idle", 1, &response);
-    r.state(t, 2);
-    r.write(t, AILO_RECORD_OUTPUT, R"({"id":"native-late"})");
-    r.write(
-        t, AILO_RECORD_CONVERSATION_ITEMS,
-        R"([{"id":"native-late-item","wire":{"type":"message","id":"native-late-item"},"canonical":null}])");
-    // Let libailo pass its last check before release. At the same instant,
-    // Pouch must still see a live lease but reject the expired transaction.
-    before_marker_release = [&] {
-      time = deadline;
-      pouch_wall_clock = static_cast<time_t>(deadline);
-    };
-    const auto status = r.api.commit(r.api.user_data, t, nullptr);
-    pouch_wall_clock = 0;
-    CHECK(!before_marker_release);
-    if (status != AILO_OK)
-      r.api.abort(r.api.user_data, t);
-    CHECK(status == AILO_NOT_FOUND);
-    CHECK(r.missing("idle", AILO_RECORD_CONVERSATION));
-    CHECK(r.missing("native-late"));
+    pouch_wall_clock = static_cast<time_t>(deadline - 1);
+    repository r(config, clock);
+    CHECK(r.expiry("idle") == (expired ? deadline : deadline - 1 + ttl));
+    if (expired) {
+      CHECK(r.missing("native-response"));
+    } else {
+      const auto response = r.open("native-response");
+      CHECK(r.read(response) == body);
+      r.close(response);
+    }
+    ailo_conversation_query query{"tenant", "idle", nullptr, nullptr, 0, 0, 0};
+    void *page = nullptr;
+    CHECK(r.api.query(r.api.user_data, &query, &page, nullptr) == AILO_OK);
+    const auto items = r.read(page);
+    CHECK(items ==
+          (expired ? "[]" : R"([{"type":"message","id":"native-item"}])"));
+    r.close(page);
   }
-  // Reopen before expiry so the old version can be inspected. Neither the
-  // response nor the append may have been published by the aborted marker.
-  time = deadline - 1;
-  repository r(config, clock);
-  CHECK(r.expiry("idle") == deadline && r.missing("native-late"));
-  ailo_conversation_query query{"tenant", "idle", nullptr, nullptr, 0, 0, 0};
-  void *page = nullptr;
-  CHECK(r.api.query(r.api.user_data, &query, &page, nullptr) == AILO_OK);
-  CHECK(r.read(page) == "[]");
-  r.close(page);
 }
 
 void archive_reuse_at_expiry(const fs::path &work) {
