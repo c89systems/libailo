@@ -143,9 +143,18 @@ ailo_status speak(const ailo_tts_model *model, std::string_view text,
   const std::unique_ptr<audio_encoder, decltype(&encoder_close)> encoder(
       raw_encoder, encoder_close);
 
+  struct pcm_output {
+    audio_encoder *encoder;
+    bool received = false;
+  } pcm{encoder.get()};
+  const auto deliver_pcm = [](void *user, const float *samples, size_t count) {
+    auto &output = *static_cast<pcm_output *>(user);
+    output.received |= count != 0;
+    return encoder_push(output.encoder, samples, count);
+  };
   ailo_tts_stream *raw_stream = nullptr;
-  status = ailo_tts_stream_open(model, &config, encoder_push, encoder.get(),
-                                &raw_stream, error);
+  status = ailo_tts_stream_open(model, &config, deliver_pcm, &pcm, &raw_stream,
+                                error);
   if (status != AILO_OK)
     return status;
   const std::unique_ptr<ailo_tts_stream, decltype(&ailo_tts_stream_close)>
@@ -160,6 +169,10 @@ ailo_status speak(const ailo_tts_model *model, std::string_view text,
       return status;
     return ailo_error_set(error, codec_error, encoder_diagnostic.message);
   }
+  // Finishing an encoder can emit a container header even with no PCM.
+  if (!pcm.received)
+    return ailo_error_set(error, AILO_INVALID_ARGUMENT,
+                          "Speech input produced no audio for this voice");
   status = encoder_finish(encoder.get(), error);
   return status == AILO_OK ? out.finish(error) : status;
 }

@@ -300,6 +300,20 @@ static void trained(ailo_tts_http_handler *handler) {
     free(events.data);
     free(audio.data);
   }
+  for (i = 0; i < sizeof(formats) / sizeof(formats[0]); ++i) {
+    const char *stream_formats[] = {"audio", "sse"};
+    size_t mode;
+    for (mode = 0; mode < sizeof(stream_formats) / sizeof(stream_formats[0]);
+         ++mode) {
+      CHECK(snprintf(body, sizeof(body),
+                     "{\"input\":\"\\u4f60\\u597d\",\"model\":\"tts-1\","
+                     "\"voice\":\"alloy\",\"response_format\":\"%s\","
+                     "\"stream_format\":\"%s\"}",
+                     formats[i].format, stream_formats[mode]) > 0);
+      invalid_request(handler, "POST", AILO_TTS_HTTP_PATH, body,
+                      "application/json", 400, AILO_INVALID_ARGUMENT);
+    }
+  }
   failed.status = 200;
   failed.content_type = "audio/mpeg";
   failed.reject_write = 1;
