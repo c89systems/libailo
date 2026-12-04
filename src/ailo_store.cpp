@@ -426,8 +426,15 @@ void store::put(const std::string &key, std::string_view text, const char *ns,
       const std::unique_ptr<lc_error, decltype(&lc_error_cleanup)> cleanup(
           &error, lc_error_cleanup);
       std::string message = unknown_write;
-      if (observed != LC_OK && !absent && error.message && *error.message)
+      if (observed != LC_OK && !absent && error.message && *error.message) {
         message += std::string(" (") + error.message + ")";
+      } else if (release_failure) {
+        try {
+          std::rethrow_exception(release_failure);
+        } catch (const std::exception &cause) {
+          message += std::string(" (") + cause.what() + ")";
+        }
+      }
       throw failure(AILO_IO_FAILED, message);
     }
     lc_error_cleanup(&error);

@@ -33,7 +33,8 @@ enum class release_fault {
   none,
   fail_before_commit,
   rollback,
-  fail_after_commit
+  fail_after_commit,
+  unresolved
 };
 thread_local release_fault marker_release_fault = release_fault::none;
 thread_local unsigned payload_leases = 0;
@@ -106,6 +107,13 @@ int acquire(lc_client *c, const lc_acquire_req *r, lc_lease **out,
       marker_release = (*out)->release;
       (*out)->release = [](lc_lease *lease, const lc_release_req *req,
                            lc_error *error) {
+        if (marker_release_fault == release_fault::unresolved) {
+          if (req && req->rollback)
+            marker_release_fault = release_fault::none;
+          return lc_error_set(error, LC_ERR_TRANSPORT, 0,
+                              "injected unresolved Pouch release", nullptr,
+                              nullptr, nullptr);
+        }
         if (req && req->rollback)
           return marker_release(lease, req, error);
         const auto mode =
@@ -927,12 +935,14 @@ void marker_deadline(const fs::path &work, const char *model) {
     failed_release,
     successful_rollback,
     recovered_release,
-    failed_observation
+    failed_observation,
+    unresolved_release
   };
   for (const auto when :
        {expiry, acquired_and_cancelled, clock_and_cancelled,
         expired_after_stage, cancelled_after_stage, failed_release,
-        successful_rollback, recovered_release, failed_observation}) {
+        successful_rollback, recovered_release, failed_observation,
+        unresolved_release}) {
     ailo_client *raw = nullptr;
     CHECK(ailo_client_new(&client_config, &raw, nullptr) == AILO_OK);
     const std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> client(
@@ -945,10 +955,11 @@ void marker_deadline(const fs::path &work, const char *model) {
       return time.load();
     };
     auto config = ailo_openai_default_config();
-    const char *directories[] = {
-        "expire-at-marker",   "cancel-at-marker",   "cancel-during-clock",
-        "expire-after-stage", "cancel-after-stage", "release-failure",
-        "release-rollback",   "release-recovered",  "observation-failed"};
+    const char *directories[] = {"expire-at-marker",    "cancel-at-marker",
+                                 "cancel-during-clock", "expire-after-stage",
+                                 "cancel-after-stage",  "release-failure",
+                                 "release-rollback",    "release-recovered",
+                                 "observation-failed",  "unresolved-release"};
     const auto directory = work / directories[when];
     const auto root = (directory / "store").string();
     const auto key = (directory / "key/pouch.key").string();
@@ -963,7 +974,9 @@ void marker_deadline(const fs::path &work, const char *model) {
       r.commit(t);
       void *pinned = nullptr;
       std::array<unsigned char, 32> replay_key{};
-      if (when == failed_observation) {
+      const bool unconfirmed =
+          when == failed_observation || when == unresolved_release;
+      if (unconfirmed) {
         pinned = r.open("idle", AILO_RECORD_CONVERSATION);
         repository_replay_key(r.owner, replay_key);
       }
@@ -994,10 +1007,12 @@ void marker_deadline(const fs::path &work, const char *model) {
         marker_release_fault = release_fault::fail_after_commit;
       if (when == failed_observation)
         fail_marker_observation = true;
+      if (when == unresolved_release)
+        marker_release_fault = release_fault::unresolved;
       const ailo_status expected[] = {
-          AILO_NOT_FOUND, AILO_CANCELLED, AILO_CANCELLED,
-          AILO_NOT_FOUND, AILO_CANCELLED, AILO_IO_FAILED,
-          AILO_IO_FAILED, AILO_OK,        AILO_IO_FAILED};
+          AILO_NOT_FOUND, AILO_CANCELLED, AILO_CANCELLED, AILO_NOT_FOUND,
+          AILO_CANCELLED, AILO_IO_FAILED, AILO_IO_FAILED, AILO_OK,
+          AILO_IO_FAILED, AILO_IO_FAILED};
       const auto *request = static_cast<ailo::client::state *>(client->state);
       ailo_error diagnostic{};
       CHECK(commit_local_repository(t, request, &diagnostic) == expected[when]);
@@ -1007,10 +1022,12 @@ void marker_deadline(const fs::path &work, const char *model) {
             unobservable_marker.empty() && !fail_marker_observation);
       if (expected[when] != AILO_OK)
         r.api.abort(r.api.user_data, t);
-      if (when == failed_observation) {
+      if (unconfirmed) {
         const std::string_view message = diagnostic.message;
         CHECK(message.find("Reopen the store") != std::string_view::npos);
-        CHECK(message.find("injected Pouch observation failure") !=
+        CHECK(message.find(when == failed_observation
+                               ? "injected Pouch observation failure"
+                               : "injected unresolved Pouch release") !=
               std::string_view::npos);
         void *out = nullptr;
         ailo_u64 expiry{};
@@ -1038,6 +1055,8 @@ void marker_deadline(const fs::path &work, const char *model) {
         r.close(pinned);
       }
     }
+    if (when == unresolved_release)
+      continue; // The fixture deliberately leaves a native lease unresolved.
     // Reopen before collection can remove the failed transaction's aliases.
     // A published marker would expose the response and renew the parent.
     repository r(config, clock);
