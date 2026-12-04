@@ -1210,16 +1210,19 @@ void native_marker_deadline(const fs::path &work) {
         pouch_wall_clock = static_cast<time_t>(vote_time);
       };
       const auto status = r.api.commit(r.api.user_data, t, nullptr);
+      const bool hidden =
+          expired && r.missing("idle", AILO_RECORD_CONVERSATION);
+      // Rewind with the failed transaction still reserved so that background
+      // expiry cannot retire the old descriptor we will inspect after reopen.
+      time = deadline - 1;
+      pouch_wall_clock = static_cast<time_t>(deadline - 1);
       CHECK(!before_marker_release);
       if (status != AILO_OK)
         r.api.abort(r.api.user_data, t);
       CHECK(status == (expired ? AILO_NOT_FOUND : AILO_OK));
       if (expired)
-        CHECK(r.missing("idle", AILO_RECORD_CONVERSATION));
+        CHECK(hidden);
     }
-    // Reopen before expiry so the old version can be inspected.
-    time = deadline - 1;
-    pouch_wall_clock = static_cast<time_t>(deadline - 1);
     repository r(config, clock);
     CHECK(r.expiry("idle") == (expired ? deadline : deadline - 1 + ttl));
     if (expired) {
