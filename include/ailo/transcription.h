@@ -23,6 +23,7 @@ typedef struct ailo_transcription_event {
   size_t text_size;
   unsigned speaker;
   unsigned flags;
+  ailo_speech_timestamp timestamp;
 } ailo_transcription_event;
 
 /* Events and UTF-8 bytes are borrowed during the call. Append TEXT with a

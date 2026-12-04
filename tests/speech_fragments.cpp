@@ -89,6 +89,12 @@ struct session {
     CHECK(handle->receive(handle, AILO_AUDIO_WS_BINARY, opus.data(), length,
                           &error) == AILO_OK);
   }
+  ailo_status clock() {
+    constexpr char message[] =
+        R"({"type":"AudioClock","epoch_ms":100000,"pre_skip_ms":1})";
+    return handle->receive(handle, AILO_AUDIO_WS_TEXT, message,
+                           sizeof(message) - 1, &error);
+  }
   void finish() {
     constexpr char close[] = "{\"type\":\"CloseStream\"}";
     CHECK(handle->receive(handle, AILO_AUDIO_WS_TEXT, close, sizeof(close) - 1,
@@ -165,6 +171,11 @@ extern "C" ailo_status __wrap_ailo_speech_stream_finish(ailo_speech_stream *,
   return AILO_OK;
 }
 extern "C" void __wrap_ailo_speech_stream_close(ailo_speech_stream *) {}
+extern "C" void __wrap_ailo_speech_stream_enable_timing(ailo_speech_stream *) {}
+extern "C" uint64_t
+__wrap_ailo_speech_stream_sample_at(const ailo_speech_stream *, size_t offset) {
+  return uint64_t(offset) * (AILO_SPEECH_SAMPLE_RATE / 1000);
+}
 extern "C" ailo_status __wrap_ailo_speech_punctuation_open(
     const char *, const char *, ailo_speech_punctuation **out, ailo_error *) {
   *out = reinterpret_cast<ailo_speech_punctuation *>(&scripted);
@@ -181,13 +192,23 @@ int main(int argc, char **argv) {
     scripted.interim = {{"你好世界"}, {"你好世界你好"}};
     scripted.final = {"你好世界你好"};
     session listen(argv[1], false, punctuate);
+    if (punctuate) {
+      CHECK(listen.clock() == AILO_OK);
+      CHECK(listen.clock() == AILO_INVALID_ARGUMENT);
+    }
     listen.packet();
     CHECK(listen.output.events.size() == 2 &&
           listen.output.saw(1, "\"text\":\"你好世\"") &&
+          listen.output.saw(1, punctuate ? "\"timestamp_ms\":100000"
+                                         : "\"timestamp_ms\":0") &&
+          listen.output.saw(1, punctuate ? "\"timestamp_clock\":\"unix\""
+                                         : "\"timestamp_clock\":\"audio\"") &&
           !listen.output.saw(1, "join_previous"));
     listen.packet();
     CHECK(listen.output.events.size() == 3 &&
           listen.output.saw(2, "\"text\":\"界你\"") &&
+          listen.output.saw(2, punctuate ? "\"timestamp_ms\":100008"
+                                         : "\"timestamp_ms\":9") &&
           listen.output.saw(2, "\"join_previous\":true"));
     listen.finish();
     CHECK(listen.output.events.size() == 5 &&

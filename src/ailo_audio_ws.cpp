@@ -86,6 +86,8 @@ struct session {
   std::atomic<bool> busy{false};
   bool ended = false;
   uint64_t sequence = 0;
+  uint64_t audio_epoch = 0, audio_delay_ms = 0;
+  bool audio_clock_set = false, audio_started = false;
   ailo_status callback_error = AILO_OK;
 
   int send(ailo_audio_ws_kind kind, const void *data, size_t size) {
@@ -111,6 +113,7 @@ struct session {
   void speak_command(const value &, const std::string &);
   ailo_status listen_packet(const void *, size_t, ailo_error *);
   void listen_command(const std::string &);
+  void set_audio_clock(const value &);
   void finish_socket() {
     ended = true;
     delivered(wire.close(wire.user));
@@ -152,6 +155,9 @@ void session::metadata() {
   if (speak.model) {
     writer.key("model_name");
     writer.string(speak.model_name ? speak.model_name : "kokoro");
+  } else {
+    writer.key("timestamp_unit");
+    writer.string("ms");
   }
   sent(json(writer));
 }
@@ -213,6 +219,12 @@ int session::transcript(void *user, const ailo_transcription_event *event) {
     }
     writer.key("turn_id");
     writer.number(ailo::detail::to_native(event->turn_id));
+    const auto offset = ailo::detail::to_native(event->timestamp.milliseconds);
+    writer.key("timestamp_ms");
+    writer.number(self.audio_epoch + offset -
+                  std::min(offset, self.audio_delay_ms));
+    writer.key("timestamp_clock");
+    writer.string(self.audio_epoch ? "unix" : "audio");
     return self.json(writer);
   } catch (const failure &problem) {
     self.callback_error = problem.status;
@@ -272,7 +284,26 @@ ailo_status session::listen_packet(const void *data, size_t size,
   if (callback_error != AILO_OK)
     return ailo_error_set(error, callback_error,
                           "Encoding a transcription event failed");
+  audio_started |= status == AILO_OK;
   return status;
+}
+
+void session::set_audio_clock(const value &message) {
+  if (audio_started || audio_clock_set || message.fields.size() != 3)
+    reject("AudioClock is allowed once before the first Opus packet");
+  const auto epoch = message.fields.find("epoch_ms");
+  const auto delay = message.fields.find("pre_skip_ms");
+  if (epoch == message.fields.end() || delay == message.fields.end() ||
+      epoch->second.kind != value::number ||
+      delay->second.kind != value::number)
+    reject("AudioClock requires integer epoch_ms and pre_skip_ms values");
+  const auto start = epoch->second.integer();
+  const auto skip = delay->second.integer();
+  if (start > 253402300799999ULL || skip > 20)
+    reject("AudioClock values are outside the supported range");
+  audio_epoch = start;
+  audio_delay_ms = skip;
+  audio_clock_set = true;
 }
 
 void session::listen_command(const std::string &type) {
@@ -406,6 +437,8 @@ AILO_PUBLIC ailo_status ailo_audio_ws_receive(ailo_audio_ws *handle,
       throw failure(AILO_CANCELLED, "Audio WebSocket interrupted");
     if (state.speak.model) {
       state.speak_command(message, type);
+    } else if (type == "AudioClock") {
+      state.set_audio_clock(message);
     } else {
       if (message.fields.size() != 1)
         reject("Unexpected Listen control field");

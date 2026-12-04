@@ -1,6 +1,10 @@
+#include "ailo/speech.h"
+#include "ailo_error_internal.h"
 #include "ailo_image_decode_internal.hpp"
 #include "ailo_media_internal.hpp"
+#include "ailo_speech_text_internal.hpp"
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <cmath>
 #include <cstddef>
@@ -340,6 +344,74 @@ mtmd_bitmap *decode_audio(state &self, std::string_view encoded, int rate,
     if (!std::isfinite(value))
       throw failure(AILO_INVALID_ARGUMENT, "Audio contains non-finite samples");
   return mtmd_bitmap_init_from_audio(samples.size(), samples.data());
+}
+
+ailo_status
+decode_audio_file(const char *path,
+                  const std::function<ailo_status(const float *, size_t)> &sink,
+                  ailo_error *error) {
+  // This includes decoder workspace, resampling, and any container metadata
+  // retained by the codec. The decoded output is another 1.25 KiB.
+  constexpr size_t budget = 768 * 1024;
+  size_t reserved = 0;
+  const std::function<void(size_t)> reserve = [&](size_t n) {
+    if (n > budget - reserved)
+      throw failure(AILO_OUT_OF_RANGE,
+                    "Audio decoding exceeded its 768 KiB budget");
+    reserved += n;
+  };
+  try {
+    codec_memory memory{reserve, 0, 0, {}, false};
+    codec_scope scope(memory);
+    auto config =
+        ma_decoder_config_init(ma_format_f32, 1, AILO_SPEECH_SAMPLE_RATE);
+    config.allocationCallbacks.onMalloc = [](size_t n, void *) {
+      return codec_malloc(n);
+    };
+    config.allocationCallbacks.onRealloc = [](void *p, size_t n, void *) {
+      return codec_realloc(p, n);
+    };
+    config.allocationCallbacks.onFree = [](void *p, void *) { codec_free(p); };
+    ma_decoder decoder;
+    if (ma_decoder_init_file(path, &config, &decoder) != MA_SUCCESS) {
+      memory.check();
+      return ailo_error_set(error, AILO_IO_FAILED,
+                            "Cannot open or identify WAV, MP3 or FLAC audio");
+    }
+    struct close_decoder {
+      ma_decoder &decoder;
+      ~close_decoder() { ma_decoder_uninit(&decoder); }
+    } close{decoder};
+    std::array<float, AILO_SPEECH_SAMPLE_RATE / 50> pcm;
+    for (;;) {
+      ma_uint64 frames = 0;
+      const auto result =
+          ma_decoder_read_pcm_frames(&decoder, pcm.data(), pcm.size(), &frames);
+      memory.check();
+      if ((result != MA_SUCCESS && result != MA_AT_END) ||
+          frames > pcm.size() || (!frames && result == MA_SUCCESS))
+        return ailo_error_set(error, AILO_INVALID_ARGUMENT,
+                              "Invalid encoded audio");
+      if (frames) {
+        for (size_t i = 0; i < frames; ++i) {
+          if (!std::isfinite(pcm[i]))
+            return ailo_error_set(error, AILO_INVALID_ARGUMENT,
+                                  "Audio contains non-finite samples");
+          pcm[i] = std::clamp(pcm[i], -1.0f, 1.0f);
+        }
+        const auto status = sink(pcm.data(), static_cast<size_t>(frames));
+        if (status != AILO_OK)
+          return status;
+      }
+      if (result == MA_AT_END)
+        return AILO_OK;
+    }
+  } catch (const failure &problem) {
+    return ailo_error_set(error, problem.status, problem.what());
+  } catch (const std::bad_alloc &) {
+    return ailo_error_set(error, AILO_NO_MEMORY,
+                          "Audio decoding allocation failed");
+  }
 }
 } // namespace client
 } // namespace ailo

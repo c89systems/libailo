@@ -4,6 +4,7 @@
 #include "ailo/speech_receiver.h"
 #include "ailo_audio_capture_internal.h"
 #include "ailo_error_internal.h"
+#include "ailo_integer_bridge.hpp"
 #include "ailo_model_defaults.hpp"
 #include "ailo_speech_punctuation_internal.hpp"
 #include "ailo_speech_text_internal.hpp"
@@ -73,12 +74,14 @@ size_t previous_text_boundary(std::string_view text, size_t end) {
 }
 
 struct receiver_state {
-  explicit receiver_state(ailo_speech_turn_sink sink, void *user)
-      : sink(sink), user(user) {}
+  receiver_state(ailo_speech_turn_sink sink, ailo_speech_fragment_sink timed,
+                 void *user)
+      : sink(sink), timed(timed), user(user) {}
   static int turn(void *, ailo_speech_event, unsigned, unsigned, const char *,
                   size_t);
   ailo_status push(const float *, size_t, ailo_error *);
   ailo_status complete(ailo_status, ailo_error *);
+  int emit(ailo_speech_event, unsigned, unsigned, const char *, size_t, size_t);
 
   std::unique_ptr<ailo_speech_stream, decltype(&ailo_speech_stream_close)>
       stream{nullptr, ailo_speech_stream_close};
@@ -88,7 +91,9 @@ struct receiver_state {
   std::unique_ptr<ailo_audio_capture, decltype(&ailo_audio_capture_close)>
       capture{nullptr, ailo_audio_capture_close};
   ailo_speech_turn_sink sink;
+  ailo_speech_fragment_sink timed;
   void *user;
+  uint64_t epoch = 0;
   std::atomic<bool> busy{false};
   bool ended = false;
   size_t committed_bytes = 0;
@@ -96,15 +101,34 @@ struct receiver_state {
   ailo_error callback_error{};
 };
 
+int receiver_state::emit(ailo_speech_event event, unsigned speaker,
+                         unsigned flags, const char *text, size_t size,
+                         size_t offset) {
+  if (!timed)
+    return sink(user, event, speaker, flags, text, size);
+  const auto ms = ailo_speech_stream_sample_at(stream.get(), offset) /
+                  (AILO_SPEECH_SAMPLE_RATE / 1000);
+  const ailo_speech_fragment fragment{
+      event,
+      speaker,
+      flags,
+      text,
+      size,
+      {ailo::detail::from_unsigned(epoch + ms),
+       epoch ? AILO_SPEECH_CLOCK_UNIX : AILO_SPEECH_CLOCK_AUDIO}};
+  return timed(user, &fragment);
+}
+
 struct formatted_turn {
   receiver_state &receiver;
   ailo_speech_event event;
   unsigned speaker, flags;
+  size_t offset;
   static int render(void *opaque, const void *text, size_t size) {
     auto &self = *static_cast<formatted_turn *>(opaque);
-    return self.receiver.sink(self.receiver.user, self.event, self.speaker,
-                              self.flags, static_cast<const char *>(text),
-                              size);
+    return self.receiver.emit(self.event, self.speaker, self.flags,
+                              static_cast<const char *>(text), size,
+                              self.offset);
   }
 };
 
@@ -123,7 +147,8 @@ int receiver_state::turn(void *opaque, ailo_speech_event event,
       return 1;
     self.last_speaker = speaker;
     self.last_flags = flags;
-    return self.sink(self.user, AILO_SPEECH_DELTA, speaker, flags, "", 0);
+    return self.emit(AILO_SPEECH_DELTA, speaker, flags, "", 0,
+                     self.committed_bytes);
   };
   if (event == AILO_SPEECH_INTERIM) {
     // Raw ASR snapshots extend within each turn, but the last word can
@@ -159,19 +184,18 @@ int receiver_state::turn(void *opaque, ailo_speech_event event,
   self.last_speaker = speaker;
   self.last_flags = flags;
   if (!emitted)
-    return self.sink(self.user, event, speaker, flags, "", 0);
+    return self.emit(event, speaker, flags, "", 0, previous);
   if (!format) {
     if (previous && begin == previous)
       flags |= AILO_SPEECH_TURN_CONTIGUOUS;
-    return self.sink(self.user, event, speaker, flags, text + begin,
-                     end - begin);
+    return self.emit(event, speaker, flags, text + begin, end - begin, begin);
   }
 
   // Reuse nearby committed words for classification without rendering them.
   size_t context = begin;
   for (size_t word = 0; word < punctuation_history_words; ++word)
     context = previous_word_end(input, context);
-  formatted_turn delivery{self, event, speaker, flags};
+  formatted_turn delivery{self, event, speaker, flags, begin};
   const auto status = ailo::speech::punctuate(
       self.formatter.get(), input.substr(context), begin - context,
       end - context, formatted_turn::render, &delivery, &self.callback_error);
@@ -190,6 +214,8 @@ ailo_status receiver_state::complete(ailo_status status, ailo_error *error) {
 
 ailo_status receiver_state::push(const float *pcm, size_t frames,
                                  ailo_error *error) {
+  if (timed && capture && !epoch && frames)
+    epoch = ailo_audio_capture_epoch_ms(capture.get());
   ailo_error_clear(&callback_error);
   return complete(ailo_speech_stream_push(stream.get(), pcm, frames, error),
                   error);
@@ -221,14 +247,15 @@ ailo_speech_receiver_config ailo_speech_receiver_default_config(void) {
   return config;
 }
 
-ailo_status ailo_speech_receiver_new(const ailo_speech_receiver_config *config,
-                                     ailo_speech_turn_sink sink, void *user,
-                                     ailo_speech_receiver **out,
-                                     ailo_error *error) {
+static ailo_status receiver_new(const ailo_speech_receiver_config *config,
+                                ailo_speech_turn_sink sink,
+                                ailo_speech_fragment_sink timed, void *user,
+                                ailo_speech_receiver **out, ailo_error *error) {
   ailo_error_clear(error);
   if (out)
     *out = nullptr;
-  if (!config || !out || !sink || config->input < AILO_SPEECH_INPUT_PCM ||
+  if (!config || !out || (!sink && !timed) ||
+      config->input < AILO_SPEECH_INPUT_PCM ||
       config->input > AILO_SPEECH_INPUT_PLAYBACK ||
       config->backend < AILO_BACKEND_AUTO ||
       config->backend > AILO_BACKEND_VULKAN || config->threads < 0 ||
@@ -275,7 +302,7 @@ ailo_status ailo_speech_receiver_new(const ailo_speech_receiver_config *config,
       return status;
     const std::unique_ptr<ailo_speech_model, decltype(&ailo_speech_model_close)>
         owner(model, ailo_speech_model_close);
-    auto state = std::make_unique<receiver_state>(sink, user);
+    auto state = std::make_unique<receiver_state>(sink, timed, user);
     if (punctuation) {
       ailo_speech_punctuation *formatter = nullptr;
       status = ailo_speech_punctuation_open(punctuation.get(), vocab.get(),
@@ -293,6 +320,8 @@ ailo_status ailo_speech_receiver_new(const ailo_speech_receiver_config *config,
     if (status != AILO_OK)
       return status;
     state->stream.reset(stream);
+    if (timed)
+      ailo_speech_stream_enable_timing(stream);
     if (config->input != AILO_SPEECH_INPUT_PCM) {
       ailo_audio_capture *capture = nullptr;
       status = config->input == AILO_SPEECH_INPUT_PLAYBACK
@@ -314,6 +343,20 @@ ailo_status ailo_speech_receiver_new(const ailo_speech_receiver_config *config,
     return ailo_error_set(error, AILO_INTERNAL_ERROR,
                           "Speech receiver setup failed");
   }
+}
+
+ailo_status ailo_speech_receiver_new(const ailo_speech_receiver_config *config,
+                                     ailo_speech_turn_sink sink, void *user,
+                                     ailo_speech_receiver **out,
+                                     ailo_error *error) {
+  return receiver_new(config, sink, nullptr, user, out, error);
+}
+
+ailo_status
+ailo_speech_receiver_new_timed(const ailo_speech_receiver_config *config,
+                               ailo_speech_fragment_sink sink, void *user,
+                               ailo_speech_receiver **out, ailo_error *error) {
+  return receiver_new(config, nullptr, sink, user, out, error);
 }
 
 ailo_status ailo_speech_receiver_push(ailo_speech_receiver *receiver,
@@ -377,4 +420,28 @@ void ailo_speech_receiver_destroy(ailo_speech_receiver *receiver) {
     delete static_cast<receiver_state *>(receiver->state);
     delete receiver;
   }
+}
+
+ailo_status
+ailo_speech_transcribe_file(const ailo_speech_receiver_config *config,
+                            const char *path, ailo_speech_fragment_sink sink,
+                            void *user, ailo_error *error) {
+  if (!config || config->input != AILO_SPEECH_INPUT_PCM || !path || !*path)
+    return ailo_error_set(
+        error, AILO_INVALID_ARGUMENT,
+        "File transcription requires a path and PCM configuration");
+  ailo_speech_receiver *raw = nullptr;
+  auto status = ailo_speech_receiver_new_timed(config, sink, user, &raw, error);
+  if (status != AILO_OK)
+    return status;
+  const std::unique_ptr<ailo_speech_receiver,
+                        decltype(&ailo_speech_receiver_destroy)>
+      receiver(raw, ailo_speech_receiver_destroy);
+  status = ailo::client::decode_audio_file(
+      path,
+      [&](const float *pcm, size_t frames) {
+        return receiver->push(receiver.get(), pcm, frames, error);
+      },
+      error);
+  return status == AILO_OK ? receiver->finish(receiver.get(), error) : status;
 }

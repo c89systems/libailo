@@ -12,8 +12,7 @@ struct transcription_state {
   transcription_state(ailo_transcription_sink sink, void *user, bool diarize)
       : sink(sink), user(user), diarize(diarize) {}
 
-  static int turn(void *, ailo_speech_event, unsigned, unsigned, const char *,
-                  size_t);
+  static int turn(void *, const ailo_speech_fragment *);
 
   std::unique_ptr<OpusDecoder, decltype(&opus_decoder_destroy)> decoder{
       nullptr, opus_decoder_destroy};
@@ -30,10 +29,10 @@ struct transcription_state {
   unsigned last_flags = 0;
 };
 
-int transcription_state::turn(void *opaque, ailo_speech_event kind,
-                              unsigned speaker, unsigned flags,
-                              const char *text, size_t size) {
+int transcription_state::turn(void *opaque,
+                              const ailo_speech_fragment *fragment) {
   auto &self = *static_cast<transcription_state *>(opaque);
+  const auto [kind, speaker, flags, text, size, timestamp] = *fragment;
   if (!size && !self.turn_open)
     return 1;
   const auto attribution = flags & AILO_SPEECH_TURN_OVERLAP;
@@ -44,7 +43,8 @@ int transcription_state::turn(void *opaque, ailo_speech_event kind,
                                          nullptr,
                                          0,
                                          speaker,
-                                         attribution};
+                                         attribution,
+                                         timestamp};
     const int accepted = self.sink(self.user, &event);
     if (accepted <= 0)
       return accepted;
@@ -57,7 +57,8 @@ int transcription_state::turn(void *opaque, ailo_speech_event kind,
                                          text,
                                          size,
                                          0,
-                                         flags & AILO_SPEECH_TURN_CONTIGUOUS};
+                                         flags & AILO_SPEECH_TURN_CONTIGUOUS,
+                                         timestamp};
     const int accepted = self.sink(self.user, &event);
     if (accepted <= 0)
       return accepted;
@@ -65,7 +66,7 @@ int transcription_state::turn(void *opaque, ailo_speech_event kind,
   }
   if (kind == AILO_SPEECH_FINAL) {
     const ailo_transcription_event event{
-        AILO_TRANSCRIPTION_TURN_END, self.turn_id, nullptr, 0, 0, 0};
+        AILO_TRANSCRIPTION_TURN_END, self.turn_id, nullptr, 0, 0, 0, timestamp};
     self.turn_open = false;
     if (++self.turn_id.lo == 0)
       ++self.turn_id.hi;
@@ -117,7 +118,7 @@ ailo_status ailo_transcription_new(const ailo_speech_receiver_config *config,
                                                       : AILO_INTERNAL_ERROR,
                             opus_strerror(result));
     ailo_speech_receiver *receiver = nullptr;
-    const auto status = ailo_speech_receiver_new(
+    const auto status = ailo_speech_receiver_new_timed(
         config, transcription_state::turn, state.get(), &receiver, error);
     if (status != AILO_OK)
       return status;

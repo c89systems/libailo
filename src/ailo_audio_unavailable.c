@@ -32,6 +32,10 @@ ailo_status ailo_audio_capture_read(ailo_audio_capture *capture, float *pcm,
 }
 
 void ailo_audio_capture_stop(ailo_audio_capture *capture) { (void)capture; }
+uint64_t ailo_audio_capture_epoch_ms(ailo_audio_capture *capture) {
+  (void)capture;
+  return 0;
+}
 void ailo_audio_capture_close(ailo_audio_capture *capture) { (void)capture; }
 
 ailo_status ailo_audio_playback_open(ailo_audio_playback **out,

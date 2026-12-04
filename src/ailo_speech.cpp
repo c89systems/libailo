@@ -6,6 +6,7 @@
 #include "ailo_gpu_internal.hpp"
 #include "ailo_model_defaults.hpp"
 #include "ailo_speech_diarization.hpp"
+#include "ailo_speech_text_internal.hpp"
 #include "backend.hpp"
 #include "ggml_graph.hpp"
 #include "mel.hpp"
@@ -115,9 +116,11 @@ struct speech_stream_state {
         sink_user(user), channels(frontend.n_mels()) {}
 
   void append(const std::vector<float> &frames, int columns);
-  ailo_status append_utterance(const std::vector<int32_t> &, ailo_error *);
+  ailo_status append_utterance(const std::vector<int32_t> &,
+                               const std::vector<uint64_t> &, ailo_error *);
   ailo_status cap_utterance(ailo_error *);
-  ailo_status emit_tokens(const std::vector<int32_t> &, ailo_error *);
+  ailo_status emit_tokens(const std::vector<int32_t> &,
+                          const std::vector<pk::TokenInfo> &, ailo_error *);
   ailo_status publish(ailo_speech_event, size_t, ailo_error *);
   ailo_status publish_turns(ailo_error *);
   ailo_status decode(bool finishing, ailo_error *);
@@ -137,6 +140,15 @@ struct speech_stream_state {
   // an operation. Event mode also keeps the bounded current text preview.
   std::vector<float> mel;
   std::string utterance;
+  // Byte offsets in the current bounded raw transcript, before punctuation.
+  struct text_time {
+    size_t byte;
+    uint64_t sample;
+  };
+  std::vector<text_time> text_times;
+  uint64_t sample_at(size_t byte) const;
+  uint64_t decoded_sample = 0;
+  bool timed_output = false;
   long long next_mel_sample = 0;
   unsigned speaker = 0;
   unsigned turn_flags = 0;
@@ -146,6 +158,13 @@ struct speech_stream_state {
   bool first_text = true;
   bool ended = false;
 };
+
+uint64_t speech_stream_state::sample_at(size_t byte) const {
+  const auto next = std::upper_bound(
+      text_times.begin(), text_times.end(), byte,
+      [](size_t offset, const text_time &mark) { return offset < mark.byte; });
+  return next == text_times.begin() ? decoded_sample : (next - 1)->sample;
+}
 
 static ailo_status sink_status(int accepted, ailo_error *error) {
   if (accepted == 0)
@@ -168,6 +187,21 @@ ailo_status speech_stream_state::publish(ailo_speech_event event, size_t length,
     size_t next = length;
     while (next < utterance.size() && utterance[next] == ' ')
       ++next;
+    if (!text_times.empty()) {
+      const auto cut =
+          std::upper_bound(text_times.begin(), text_times.end(), next,
+                           [](size_t offset, const text_time &mark) {
+                             return offset < mark.byte;
+                           });
+      if (next == utterance.size()) {
+        text_times.clear();
+      } else {
+        const auto first = cut == text_times.begin() ? cut : cut - 1;
+        text_times.erase(text_times.begin(), first);
+        for (auto &mark : text_times)
+          mark.byte -= std::min(mark.byte, next);
+      }
+    }
     utterance.erase(0, next);
     if (utterance.empty())
       turn_flags = 0;
@@ -177,10 +211,27 @@ ailo_status speech_stream_state::publish(ailo_speech_event event, size_t length,
 
 ailo_status
 speech_stream_state::append_utterance(const std::vector<int32_t> &ids,
+                                      const std::vector<uint64_t> &samples,
                                       ailo_error *error) {
   const auto &pieces = model->loader.config().tokenizer_pieces;
-  utterance += pk::detokenize(pieces, pk::strip_special_tokens(pieces, ids),
-                              utterance.empty());
+  if (!timed_output) {
+    utterance += pk::detokenize(pieces, pk::strip_special_tokens(pieces, ids),
+                                utterance.empty());
+  } else {
+    bool trim = utterance.empty();
+    for (size_t i = 0; i < ids.size(); ++i) {
+      const auto &piece = pieces[ids[i]];
+      if (piece.empty() || (piece.front() == '<' && piece.back() == '>') ||
+          (piece.front() == '[' && piece.back() == ']'))
+        continue;
+      const auto text = pk::detokenize(pieces, {ids[i]}, trim);
+      trim = false;
+      if (!text.empty()) {
+        text_times.push_back({utterance.size(), samples[i]});
+        utterance += text;
+      }
+    }
+  }
   return cap_utterance(error);
 }
 
@@ -204,8 +255,10 @@ ailo_status speech_stream_state::cap_utterance(ailo_error *error) {
   return AILO_OK;
 }
 
-ailo_status speech_stream_state::emit_tokens(const std::vector<int32_t> &ids,
-                                             ailo_error *error) {
+ailo_status
+speech_stream_state::emit_tokens(const std::vector<int32_t> &ids,
+                                 const std::vector<pk::TokenInfo> &timed,
+                                 ailo_error *error) {
   const auto &pieces = model->loader.config().tokenizer_pieces;
   if (!event_sink && !turn_sink) {
     const auto text = pk::detokenize(
@@ -216,8 +269,13 @@ ailo_status speech_stream_state::emit_tokens(const std::vector<int32_t> &ids,
     return sink_status(sink(sink_user, text.data(), text.size()), error);
   }
   std::vector<int32_t> pending;
+  std::vector<uint64_t> samples;
   pending.reserve(ids.size());
-  for (auto id : ids) {
+  const auto &config = model->loader.config();
+  const uint64_t stride =
+      uint64_t(config.hop_length) * config.subsampling_factor;
+  for (size_t i = 0; i < ids.size(); ++i) {
+    const auto id = ids[i];
     // The upstream session resets decoder state for both EOU and backchannel
     // tokens. Consume these in order so text in the same chunk keeps its
     // original utterance instead of following the boundary.
@@ -225,18 +283,22 @@ ailo_status speech_stream_state::emit_tokens(const std::vector<int32_t> &ids,
       continue;
     if (pieces[id] != "<EOU>" && pieces[id] != "<EOB>") {
       pending.push_back(id);
+      if (timed_output)
+        samples.push_back(decoded_sample +
+                          uint64_t(timed.at(i).frame) * stride);
       continue;
     }
-    auto status = append_utterance(pending, error);
+    auto status = append_utterance(pending, samples, error);
     if (status == AILO_OK)
       status = publish(AILO_SPEECH_FINAL, utterance.size(), error);
     if (status != AILO_OK)
       return status;
     pending.clear();
+    samples.clear();
   }
   if (pending.empty())
     return AILO_OK;
-  const auto status = append_utterance(pending, error);
+  const auto status = append_utterance(pending, samples, error);
   return status == AILO_OK
              ? publish(AILO_SPEECH_INTERIM, utterance.size(), error)
              : status;
@@ -257,6 +319,8 @@ ailo_status speech_stream_state::publish_turns(ailo_error *error) {
     turn_flags |= word.flags;
     if (!utterance.empty() && !word.joined)
       utterance += ' ';
+    if (timed_output)
+      text_times.push_back({utterance.size(), uint64_t(word.start)});
     utterance += word.text;
     const auto status = cap_utterance(error);
     if (status != AILO_OK)
@@ -281,7 +345,7 @@ void speech_stream_state::append(const std::vector<float> &frames,
   }
   mel.swap(next);
   width += columns;
-  if (diarization)
+  if (diarization || timed_output)
     next_mel_sample +=
         static_cast<long long>(columns) * model->loader.config().hop_length;
 }
@@ -307,9 +371,10 @@ ailo_status speech_stream_state::decode(bool finishing, ailo_error *error) {
     {
       std::lock_guard<std::mutex> lock(model->compute);
       const pk::BackendScope route(model->backend);
-      ids = recognizer.feed_mel_chunk(window, used, finishing && used == width,
-                                      diarization ? &timed : nullptr,
-                                      diarization ? &decoded_frames : nullptr);
+      ids = recognizer.feed_mel_chunk(
+          window, used, finishing && used == width,
+          diarization || timed_output ? &timed : nullptr,
+          diarization || timed_output ? &decoded_frames : nullptr);
     }
 
     overlap = std::min(used, recognizer.pre_encode_cache_size());
@@ -326,9 +391,14 @@ ailo_status speech_stream_state::decode(bool finishing, ailo_error *error) {
     if (diarization) {
       diarization->decode(timed, decoded_frames);
     } else {
-      const auto status = emit_tokens(ids, error);
+      const auto status = emit_tokens(ids, timed, error);
       if (status != AILO_OK)
         return status;
+    }
+    if (timed_output) {
+      const auto &config = model->loader.config();
+      decoded_sample += uint64_t(decoded_frames) * config.hop_length *
+                        config.subsampling_factor;
     }
   }
   if (diarization) {
@@ -372,6 +442,7 @@ ailo_status speech_stream_state::process(const float *pcm, size_t frames,
           mel.clear();
           width = overlap = 0;
           first_chunk = true;
+          decoded_sample = next_mel_sample;
           if (diarization)
             diarization->start_encoder(next_mel_sample);
         }
@@ -572,6 +643,16 @@ ailo_status ailo_speech_stream_open_turns(ailo_speech_model *model,
                           "Speech turns require valid stream options");
   }
   return open_stream(model, *config, nullptr, nullptr, sink, user, out, error);
+}
+
+void ailo_speech_stream_enable_timing(ailo_speech_stream *stream) {
+  static_cast<speech_stream_state *>(stream->state)->timed_output = true;
+}
+
+uint64_t ailo_speech_stream_sample_at(const ailo_speech_stream *stream,
+                                      size_t byte) {
+  return static_cast<const speech_stream_state *>(stream->state)
+      ->sample_at(byte);
 }
 
 ailo_status ailo_speech_stream_push(ailo_speech_stream *stream,

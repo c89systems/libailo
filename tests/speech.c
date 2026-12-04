@@ -591,13 +591,62 @@ struct trained_input {
   const char *vad;
   const char *diarization;
   unsigned expected_changes;
+  unsigned long minimum_file_timestamp;
   const char *punctuation_dir;
 };
+
+struct file_timing {
+  unsigned long first, last;
+  size_t fragments;
+  int accept;
+};
+
+static int file_fragment(void *opaque, const ailo_speech_fragment *fragment) {
+  struct file_timing *seen = opaque;
+  const ailo_speech_timestamp *stamp = &fragment->timestamp;
+  CHECK(stamp->clock == AILO_SPEECH_CLOCK_AUDIO && stamp->milliseconds.hi == 0);
+  if (fragment->size) {
+    CHECK(stamp->milliseconds.lo >= seen->last &&
+          stamp->milliseconds.lo < 60000);
+    seen->last = stamp->milliseconds.lo;
+    if (!seen->fragments)
+      seen->first = seen->last;
+    ++seen->fragments;
+    return seen->accept;
+  }
+  return 1;
+}
+
+static void trained_file(const char *model, const char *path,
+                         unsigned long minimum_timestamp) {
+  ailo_artifact_source source = {0};
+  ailo_speech_receiver_config config = {0};
+  struct file_timing seen = {0, 0, 0, 1};
+  ailo_error error;
+  ailo_status status;
+  source.local_path = model;
+  config.recognizer = &source;
+  config.offline = 1;
+  status =
+      ailo_speech_transcribe_file(&config, path, file_fragment, &seen, &error);
+  if (status != AILO_OK)
+    fprintf(stderr, "%s\n", error.message);
+  CHECK(status == AILO_OK && seen.fragments > 2 && seen.last > 1000 &&
+        seen.first >= minimum_timestamp);
+  seen.last = 0;
+  seen.fragments = 0;
+  seen.accept = 0;
+  CHECK(ailo_speech_transcribe_file(&config, path, file_fragment, &seen,
+                                    &error) == AILO_CANCELLED);
+  CHECK(seen.fragments == 1);
+}
 
 static void *train_worker(void *data) {
   const struct trained_input *input = data;
   if (strcmp(input->mode, "events") == 0)
     trained_events(input->path, input->pcm, input->backend);
+  else if (strcmp(input->mode, "file") == 0)
+    trained_file(input->path, input->pcm, input->minimum_file_timestamp);
   else if (input->punctuation_dir)
     trained_receiver(input->path, input->pcm, input->diarization, input->vad,
                      input->punctuation_dir);
@@ -642,9 +691,11 @@ int main(int argc, char **argv) {
            strcmp(argv[4], "--mix") == 0)
     drain_capture(argv[2], argv[3]);
   else if (argc == 4 ||
-           (argc == 5 && (strcmp(argv[4], "events") == 0 ||
-                          strcmp(argv[4], "punctuation") == 0)) ||
-           (argc == 6 && strcmp(argv[4], "vad") == 0) ||
+           (argc == 5 &&
+            (strcmp(argv[4], "events") == 0 || strcmp(argv[4], "file") == 0 ||
+             strcmp(argv[4], "punctuation") == 0)) ||
+           (argc == 6 &&
+            (strcmp(argv[4], "vad") == 0 || strcmp(argv[4], "file") == 0)) ||
            ((argc == 7 || argc == 8) && strcmp(argv[4], "turns") == 0) ||
            (argc == 8 && strcmp(argv[4], "receiver") == 0)) {
     struct trained_input input;
@@ -660,6 +711,9 @@ int main(int argc, char **argv) {
     input.expected_changes = argc == 8 && !input.punctuation_dir
                                  ? (unsigned)strtoul(argv[7], NULL, 10)
                                  : 4;
+    input.minimum_file_timestamp = argc == 6 && strcmp(input.mode, "file") == 0
+                                       ? strtoul(argv[5], NULL, 10)
+                                       : 0;
     input.backend = strcmp(argv[3], "vulkan") == 0 ? AILO_BACKEND_VULKAN
                                                    : AILO_BACKEND_AUTO;
     CHECK(pthread_attr_init(&attributes) == 0);

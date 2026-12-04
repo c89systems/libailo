@@ -12,7 +12,7 @@ extern "C" {
 #define AILO_LISTEN_WS_PATH "/v1/listen"
 #define AILO_AUDIO_WS_MAX_TEXT_BYTES 16384U
 #define AILO_AUDIO_WS_MAX_EVENT_BYTES                                          \
-  (6U * AILO_SPEECH_UTTERANCE_MAX_BYTES + 128U)
+  (6U * AILO_SPEECH_UTTERANCE_MAX_BYTES + 256U)
 
 typedef enum ailo_audio_ws_kind {
   AILO_AUDIO_WS_TEXT = 0,

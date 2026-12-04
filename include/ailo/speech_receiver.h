@@ -38,6 +38,30 @@ typedef struct ailo_speech_receiver_config {
   const ailo_artifact_source *punctuation_vocabulary; /**< GGUF vocabulary. */
 } ailo_speech_receiver_config;
 
+typedef enum ailo_speech_clock {
+  AILO_SPEECH_CLOCK_UNKNOWN = 0,
+  AILO_SPEECH_CLOCK_AUDIO,
+  AILO_SPEECH_CLOCK_UNIX
+} ailo_speech_clock;
+
+typedef struct ailo_speech_timestamp {
+  ailo_u64 milliseconds;
+  ailo_speech_clock clock;
+} ailo_speech_timestamp;
+
+typedef struct ailo_speech_fragment {
+  ailo_speech_event event;
+  unsigned speaker, flags;
+  const char *text;
+  size_t size;
+  ailo_speech_timestamp timestamp;
+} ailo_speech_fragment;
+
+/* The fragment and text are borrowed during the callback. Text timestamps
+ * locate the first audio represented by the fragment, in milliseconds on the
+ * input timeline. PCM starts at zero; PipeWire reports Unix time. */
+typedef int (*ailo_speech_fragment_sink)(void *, const ailo_speech_fragment *);
+
 typedef struct ailo_speech_receiver ailo_speech_receiver;
 /** An allocated receiver for one transcription. Use push for caller PCM and
  * poll for PipeWire capture. Poll consumes one available chunk or returns OK
@@ -70,6 +94,18 @@ ailo_speech_receiver_config ailo_speech_receiver_default_config(void);
 ailo_status ailo_speech_receiver_new(const ailo_speech_receiver_config *,
                                      ailo_speech_turn_sink, void *,
                                      ailo_speech_receiver **, ailo_error *);
+/* Same receiver and lifetime as ailo_speech_receiver_new, with timing. */
+ailo_status ailo_speech_receiver_new_timed(const ailo_speech_receiver_config *,
+                                           ailo_speech_fragment_sink, void *,
+                                           ailo_speech_receiver **,
+                                           ailo_error *);
+/* Decode a WAV, MP3 or FLAC file incrementally into a timed PCM receiver.
+ * Config must select PCM. Calls the sink on the caller's thread, and closes
+ * the file and receiver before returning. */
+ailo_status ailo_speech_transcribe_file(const ailo_speech_receiver_config *,
+                                        const char *path,
+                                        ailo_speech_fragment_sink, void *,
+                                        ailo_error *);
 ailo_status ailo_speech_receiver_push(ailo_speech_receiver *, const float *,
                                       size_t, ailo_error *);
 ailo_status ailo_speech_receiver_poll(ailo_speech_receiver *,

@@ -51,6 +51,13 @@ ailo_status ailo_remote_transcription_finish(ailo_remote_transcription *,
                                              ailo_error *);
 /* Discard pending audio and disconnect. NULL is accepted. */
 void ailo_remote_transcription_destroy(ailo_remote_transcription *);
+/* Decode a WAV, MP3 or FLAC file on the caller's thread and upload it
+ * incrementally. The sink receives events as they arrive, including during
+ * upload. Config must select PCM. */
+ailo_status
+ailo_remote_transcription_file(const ailo_remote_transcription_config *,
+                               const char *path, ailo_transcription_sink,
+                               void *, ailo_error *);
 
 #ifdef __cplusplus
 }

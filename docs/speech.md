@@ -22,6 +22,13 @@ audio per push. The session emits append-only text, speaker and overlap
 metadata, and turn boundaries as separate events. The caller supplies
 transport framing and calls `finish` to flush pending text.
 
+`ailo_speech_receiver_new_timed` returns structured C fragments. Each text
+fragment timestamps the first audio it represents. `AILO_SPEECH_CLOCK_AUDIO`
+counts milliseconds from the first input frame, including any leading silence.
+`AILO_SPEECH_CLOCK_UNIX` expresses PipeWire capture time in Unix epoch
+milliseconds. Capture derives a continuous clock from its first PCM buffer.
+Punctuation lookahead preserves the original audio offset.
+
 Bind `ailo_listen_ws_new` from `ailo/audio_ws.h` after upgrading
 `GET /v1/listen`. Send one raw mono Opus packet carrying 20 ms of audio
 per binary message. The handler sends JSON `Transcript` fragments,
@@ -31,6 +38,24 @@ Append transcript fragments with a space unless the fragment has
 Diarization reports `speaker`
 and `overlap` separately. `KeepAlive` leaves the stream open and
 `CloseStream` flushes pending text before normal closure.
+
+### File upload over Listen
+
+`ailo_speech_transcribe_file` transcribes a local WAV, MP3 or FLAC file.
+`ailo_remote_transcription_file` uses the same decoder, streams 20 ms Opus
+packets to Listen and calls the sink while the upload is active. The decoder
+uses a 768 KiB heap budget and a 20 ms PCM buffer. Files stay on the client.
+
+An authenticated WebSocket client waits for `Metadata`, then sends binary
+Opus packets while receiving JSON events. `Metadata.timestamp_unit` is `ms`.
+By default, events contain `timestamp_clock: "audio"` and an integer
+`timestamp_ms` relative to input start. Before the first packet, the client
+may send `{"type":"AudioClock","epoch_ms":0,"pre_skip_ms":6}` to account for
+Opus encoder delay. Set `epoch_ms` to the Unix time of the first captured
+frame for live input. In that case the server returns `timestamp_clock: "unix"`.
+End the upload with `CloseStream` and continue receiving until the server
+closes. `Transcript`, `Diarization` and `TurnEnd` retain their existing turn
+IDs and metadata.
 
 The receiver uses the shared model cache. `ailo/artifact.h` provides the same
 download and cache operations for other file formats, with SHA-256 required

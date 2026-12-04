@@ -7,6 +7,7 @@
 #include "ailo_curl_runtime_internal.hpp"
 #include "ailo_error_internal.h"
 #include "ailo_integer_bridge.hpp"
+#include "ailo_speech_text_internal.hpp"
 #include "ailo_store_internal.hpp"
 #include <opus.h>
 #include <poll.h>
@@ -92,6 +93,7 @@ struct receiver {
   clock_type::time_point keep_alive;
   std::atomic<bool> busy{false};
   bool ended = false, metadata = false, peer_closed = false, turn_open = false;
+  bool timed_server = false;
   bool close_sent = false, pong_pending = false;
   bool sent_audio = false;
   int lookahead = 0;
@@ -201,6 +203,9 @@ struct receiver {
             root.at("sample_rate").integer() != AILO_SPEECH_SAMPLE_RATE ||
             root.at("channels").integer() != 1)
           malformed();
+        const auto timestamp = root.fields.find("timestamp_unit");
+        timed_server =
+            timestamp != root.fields.end() && timestamp->second.str() == "ms";
         metadata = true;
         return;
       }
@@ -210,6 +215,14 @@ struct receiver {
         malformed();
       ailo_transcription_event event{};
       event.turn_id = ailo::detail::from_unsigned(id);
+      if (timed_server) {
+        const auto basis = root.at("timestamp_clock").str();
+        if (basis != "audio" && basis != "unix")
+          malformed();
+        event.timestamp = {
+            ailo::detail::from_unsigned(root.at("timestamp_ms").integer()),
+            basis == "unix" ? AILO_SPEECH_CLOCK_UNIX : AILO_SPEECH_CLOCK_AUDIO};
+      }
       if (type == "Transcript") {
         const auto &text = root.at("text");
         // Punctuation can expand the raw ASR fragment. Both peers already
@@ -375,6 +388,14 @@ struct receiver {
   }
 
   void encode() {
+    if (!sent_audio && timed_server) {
+      const auto epoch =
+          capture ? ailo_audio_capture_epoch_ms(capture.get()) : 0;
+      const auto delay = lookahead / (AILO_SPEECH_SAMPLE_RATE / 1000);
+      send("{\"type\":\"AudioClock\",\"epoch_ms\":" + std::to_string(epoch) +
+               ",\"pre_skip_ms\":" + std::to_string(delay) + "}",
+           CURLWS_TEXT);
+    }
     const auto size = opus_encode_float(encoder.get(), pcm.data(), pcm.size(),
                                         packet.data(), packet.size());
     if (size <= 0)
@@ -571,4 +592,27 @@ AILO_PUBLIC void
 ailo_remote_transcription_destroy(ailo_remote_transcription *shell) {
   if (shell)
     delete static_cast<receiver *>(shell->state);
+}
+
+AILO_PUBLIC ailo_status ailo_remote_transcription_file(
+    const ailo_remote_transcription_config *config, const char *path,
+    ailo_transcription_sink sink, void *user, ailo_error *error) {
+  if (!config || config->input != AILO_SPEECH_INPUT_PCM || !path || !*path)
+    return ailo_error_set(
+        error, AILO_INVALID_ARGUMENT,
+        "Remote file transcription requires a path and PCM configuration");
+  ailo_remote_transcription *raw = nullptr;
+  auto status = ailo_remote_transcription_new(config, sink, user, &raw, error);
+  if (status != AILO_OK)
+    return status;
+  const std::unique_ptr<ailo_remote_transcription,
+                        decltype(&ailo_remote_transcription_destroy)>
+      session(raw, ailo_remote_transcription_destroy);
+  status = ailo::client::decode_audio_file(
+      path,
+      [&](const float *pcm, size_t frames) {
+        return session->push(session.get(), pcm, frames, error);
+      },
+      error);
+  return status == AILO_OK ? session->finish(session.get(), error) : status;
 }

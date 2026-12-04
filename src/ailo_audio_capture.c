@@ -10,6 +10,7 @@
 #include <spa/param/audio/format-utils.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* Absorb transient inference stalls without delaying available input.
  * A sustained overload still reports an overrun to the reader. */
@@ -24,6 +25,7 @@ struct audio_capture_state {
   float pcm[CAPTURE_FRAMES];
   size_t read_at;
   size_t queued;
+  uint64_t epoch_ms;
   const char *failure;
   int running;
 };
@@ -85,6 +87,16 @@ static void capture_buffer(struct audio_capture_state *capture,
   }
   if (count == 0)
     return;
+  if (!capture->epoch_ms) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_REALTIME, &now) != 0) {
+      capture_fail(capture,
+                   "Could not read the wall clock for PipeWire capture");
+      return;
+    }
+    const uint64_t end = (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+    capture->epoch_ms = end - count * 1000 / AILO_SPEECH_SAMPLE_RATE;
+  }
   const size_t write_at = (capture->read_at + capture->queued) % CAPTURE_FRAMES;
   const size_t first = SPA_MIN(count, CAPTURE_FRAMES - write_at);
   if (silence) {
@@ -248,6 +260,14 @@ void ailo_audio_capture_stop(ailo_audio_capture *self) {
       capture->running = 0;
     }
   }
+}
+
+uint64_t ailo_audio_capture_epoch_ms(ailo_audio_capture *self) {
+  struct audio_capture_state *capture = self->state;
+  pw_thread_loop_lock(capture->loop);
+  const uint64_t epoch = capture->epoch_ms;
+  pw_thread_loop_unlock(capture->loop);
+  return epoch;
 }
 
 void ailo_audio_capture_close(ailo_audio_capture *self) {

@@ -19,6 +19,7 @@
 struct observations {
   ailo_transcription *session;
   unsigned turn, speakers, attributed;
+  unsigned long last_ms;
   size_t used, frames, first_text, text_events;
   char text[2048];
   int accept;
@@ -29,6 +30,8 @@ static int observe(void *opaque, const ailo_transcription_event *event) {
   ailo_error error;
   CHECK(event->turn_id.hi == 0 && event->turn_id.lo == state->turn);
   CHECK(ailo_transcription_finish(state->session, &error) == AILO_BUSY);
+  CHECK(event->timestamp.clock == AILO_SPEECH_CLOCK_AUDIO &&
+        !event->timestamp.milliseconds.hi);
   if (event->kind == AILO_TRANSCRIPTION_DIARIZATION) {
     CHECK(!event->text && !event->text_size);
     CHECK(event->speaker <= 8 && !(event->flags & ~AILO_SPEECH_TURN_OVERLAP));
@@ -36,6 +39,10 @@ static int observe(void *opaque, const ailo_transcription_event *event) {
       state->speakers |= 1U << (event->speaker - 1);
     state->attributed = 1;
   } else if (event->kind == AILO_TRANSCRIPTION_TEXT) {
+    CHECK(event->timestamp.milliseconds.lo >= state->last_ms);
+    CHECK(event->timestamp.milliseconds.lo <=
+          state->frames / (AILO_SPEECH_SAMPLE_RATE / 1000) + 100);
+    state->last_ms = event->timestamp.milliseconds.lo;
     CHECK(state->attributed && event->text && event->text_size);
     CHECK(!event->speaker && !event->flags);
     CHECK(!memchr(event->text, '\n', event->text_size));

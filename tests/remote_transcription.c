@@ -20,6 +20,7 @@ struct observations {
   ailo_remote_transcription *client;
   unsigned turn, speakers, fragments;
   size_t used;
+  int live_clock;
   char text[2048];
 };
 
@@ -30,6 +31,13 @@ static int observe(void *user, const ailo_transcription_event *event) {
   CHECK(ailo_remote_transcription_poll(out->client, 0, &error) == AILO_BUSY);
   CHECK(!event->turn_id.hi && event->turn_id.lo == out->turn);
   if (event->kind == AILO_TRANSCRIPTION_TEXT) {
+    if (out->live_clock) {
+      double ms = event->timestamp.milliseconds.hi * 4294967296.0 +
+                  event->timestamp.milliseconds.lo;
+      double now = (double)time(NULL) * 1000;
+      CHECK(event->timestamp.clock == AILO_SPEECH_CLOCK_UNIX);
+      CHECK(ms > now - 30000 && ms < now + 2000);
+    }
     CHECK(!event->speaker && !(event->flags & ~AILO_SPEECH_TURN_CONTIGUOUS) &&
           event->text_size &&
           out->used + event->text_size + 2 < sizeof(out->text));
@@ -77,6 +85,7 @@ static int drain_capture(int mix) {
                                       &error) == AILO_OK);
   out.client = client;
   out.turn = 1;
+  out.live_clock = 1;
   /* Do not poll before finishing. Only the device's queued audio can reach
    * the server. The fixture signals after playing an utterance into it. */
   while (!finish_requested)
@@ -306,6 +315,41 @@ static int finish_fragment(const char *url, const char *ca_file,
   return 0;
 }
 
+struct remote_file_result {
+  unsigned long last;
+  size_t fragments;
+};
+
+static int file_event(void *user, const ailo_transcription_event *event) {
+  struct remote_file_result *result = user;
+  ailo_error error = {0};
+  CHECK(event->timestamp.clock == AILO_SPEECH_CLOCK_AUDIO);
+  CHECK(event->timestamp.milliseconds.hi == 0);
+  if (event->kind == AILO_TRANSCRIPTION_TEXT) {
+    CHECK(event->timestamp.milliseconds.lo >= result->last);
+    result->last = event->timestamp.milliseconds.lo;
+    ++result->fragments;
+  }
+  return 1;
+}
+
+static int remote_file(const char *url, const char *ca_file, const char *path) {
+  ailo_remote_transcription_config config = {0};
+  struct remote_file_result result = {0, 0};
+  ailo_error error;
+  ailo_status status;
+  config.url = url;
+  config.ca_file = ca_file;
+  config.bearer_token = getenv("AILO_API_KEY");
+  config.timeout_ms = 15000;
+  status = ailo_remote_transcription_file(&config, path, file_event, &result,
+                                          &error);
+  if (status != AILO_OK)
+    fprintf(stderr, "%s\n", error.message);
+  CHECK(status == AILO_OK && result.fragments > 2 && result.last > 1000);
+  return 0;
+}
+
 int main(int argc, char **argv) {
   ailo_remote_transcription_config config = {0};
   ailo_remote_transcription *client = NULL;
@@ -341,6 +385,8 @@ int main(int argc, char **argv) {
                                       &error) == AILO_INVALID_ARGUMENT);
   ailo_remote_transcription_destroy(NULL);
 
+  if (argc == 5 && !strcmp(argv[1], "--file"))
+    return remote_file(argv[2], argv[3], argv[4]);
   if (argc == 1)
     return 0;
   CHECK(argc == 4 || (argc == 5 && !strcmp(argv[4], "--long-idle")));

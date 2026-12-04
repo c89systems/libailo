@@ -359,6 +359,10 @@ fi
 if [[ -n "$asr_pcm" && -n "$remote_sdk" ]]; then
   AILO_API_KEY="$bob" "$remote_sdk" "wss://localhost:$port/v1/listen" \
     "$work/ca.pem" "$asr_pcm"
+  if [[ -f "$asr_wav" ]]; then
+    AILO_API_KEY="$bob" "$remote_sdk" --file "wss://localhost:$port/v1/listen" \
+      "$work/ca.pem" "$asr_wav"
+  fi
   if [[ -n "$remote_example" && -f "$asr_wav" ]] &&
       have_tools dbus-run-session pipewire wireplumber pw-loopback pw-cli pw-play pw-link script; then
     for mode in mic mix; do

@@ -1,8 +1,22 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #pragma once
 
+#include "ailo/speech.h"
 #include <cstdint>
+#include <functional>
 #include <string_view>
+
+namespace ailo::client {
+ailo_status
+decode_audio_file(const char *path,
+                  const std::function<ailo_status(const float *, size_t)> &,
+                  ailo_error *);
+}
+
+/* Timing is queried only by the receiver during its synchronous turn sink. */
+extern "C" void ailo_speech_stream_enable_timing(ailo_speech_stream *);
+extern "C" uint64_t ailo_speech_stream_sample_at(const ailo_speech_stream *,
+                                                 size_t byte);
 
 namespace ailo::speech {
 
