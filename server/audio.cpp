@@ -17,6 +17,7 @@ namespace {
 constexpr size_t input_messages = 32;
 constexpr size_t output_bytes = 32768;
 static_assert(output_bytes >= AILO_AUDIO_WS_MAX_EVENT_BYTES + 14);
+using clock_type = std::chrono::steady_clock;
 
 struct message {
   ailo_audio_ws_kind kind;
@@ -33,6 +34,8 @@ struct connection {
   // The owner loop holds the Knurl handles and assembles one bounded message.
   knurl_websocket *socket = nullptr;
   knurl_task *admitted = nullptr;
+  knurl_timer *setup_timer = nullptr;
+  clock_type::time_point setup_deadline, setup_ping;
   std::string fragment;
   ailo_audio_ws_kind fragment_kind = AILO_AUDIO_WS_TEXT;
 
@@ -56,6 +59,11 @@ struct connection {
   bool cancelled() const { return disconnected || knurl_task_cancelled(task); }
   bool superseded() const {
     return producing && producing_generation != generation;
+  }
+
+  void stop_setup_timer() {
+    if (setup_timer)
+      knurl_timer_cancel(setup_timer);
   }
 
   template <class Action> knurl_status call(Action action) {
@@ -196,6 +204,11 @@ struct connection {
       std::lock_guard<std::mutex> lock(mutex);
       engine = session;
     }
+    if (call([&](knurl_websocket *, knurl_error *) {
+          stop_setup_timer();
+          return KNURL_OK;
+        }) != KNURL_OK)
+      return KNURL_CANCELLED;
     while (!completed) {
       message next{};
       bool resume;
@@ -237,17 +250,50 @@ struct connection {
   }
 };
 
-void release(connection *state) {
+void release_if_done(connection *state) {
+  if (state->socket || state->admitted || state->setup_timer)
+    return;
   --state->app.active_audio;
   delete state;
+}
+
+void setup_retired(void *user) {
+  auto *state = static_cast<connection *>(user);
+  state->setup_timer = nullptr;
+  release_if_done(state);
+}
+
+void setup_tick(knurl_timer *, void *user) {
+  auto &state = *static_cast<connection *>(user);
+  if (!state.socket ||
+      knurl_websocket_state(state.socket) != KNURL_WEBSOCKET_OPEN) {
+    state.stop_setup_timer();
+    return;
+  }
+  const auto now = clock_type::now();
+  if (now >= state.setup_deadline) {
+    constexpr char reason[] = "Audio setup timed out";
+    if (knurl_websocket_close(state.socket, 1013, {reason, sizeof(reason) - 1},
+                              nullptr) == KNURL_OK)
+      state.stop_setup_timer();
+    return;
+  }
+  if (now < state.setup_ping)
+    return;
+  // Keep the connection alive during downloads, disk reads, and model loads.
+  constexpr char probe[] = "setup";
+  if (knurl_websocket_send(state.socket, KNURL_WEBSOCKET_PING, probe,
+                           sizeof(probe) - 1, nullptr) == KNURL_OK)
+    state.setup_ping = now + std::chrono::seconds(30);
 }
 
 void retire(knurl_task *, knurl_status status, const knurl_error *,
             void *user) {
   auto *state = static_cast<connection *>(user);
   state->admitted = nullptr;
+  state->stop_setup_timer();
   if (!state->socket) {
-    release(state);
+    release_if_done(state);
     return;
   }
   if (knurl_websocket_state(state->socket) != KNURL_WEBSOCKET_OPEN)
@@ -292,7 +338,15 @@ knurl_status opened(knurl_websocket *wire, void *user, knurl_error *error) {
     constexpr char busy[] = "Audio workers are busy";
     return knurl_websocket_close(wire, 1013, {busy, sizeof(busy) - 1}, error);
   }
-  return status;
+  if (status != KNURL_OK)
+    return status;
+  const auto timeout =
+      std::chrono::seconds(state.app.options.audio_setup_seconds);
+  const auto now = clock_type::now();
+  state.setup_deadline = now + timeout;
+  state.setup_ping = now + std::min(timeout / 4, std::chrono::seconds(30));
+  return knurl_loop_timer(knurl_websocket_loop(wire), 1000, 1000, setup_tick,
+                          setup_retired, &state, &state.setup_timer, error);
 }
 
 knurl_status frame(knurl_websocket *wire, knurl_websocket_opcode opcode,
@@ -387,6 +441,7 @@ void writable(knurl_websocket *, void *user) {
 void closed(knurl_websocket *, const knurl_websocket_outcome *, void *user) {
   auto *state = static_cast<connection *>(user);
   state->socket = nullptr;
+  state->stop_setup_timer();
   {
     std::lock_guard<std::mutex> lock(state->mutex);
     state->disconnected = true;
@@ -396,8 +451,7 @@ void closed(knurl_websocket *, const knurl_websocket_outcome *, void *user) {
   state->changed.notify_one();
   if (state->admitted)
     knurl_task_cancel(state->admitted, nullptr);
-  else
-    release(state);
+  release_if_done(state);
 }
 
 knurl_status reply(knurl_request *request, knurl_request_plan *plan, int status,

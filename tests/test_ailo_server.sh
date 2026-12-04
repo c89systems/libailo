@@ -59,7 +59,7 @@ for invalid_model in org/model 'org\model' 'model:1' 'model?' 'model%' . ..; do
 done
 if [[ -n "$remote_sdk" ]]; then
   for fragment_mode in formatted silent complete truncated \
-      tail-aligned tail-partial tail-short ping peer-close finish-error; do
+      tail-aligned tail-partial tail-short ping peer-close finish-error slow-metadata; do
     : >"$work/transcript-port"
     python3 "$(dirname "$0")/remote_transcript_fixture.py" "$work" "$fragment_mode" >"$work/server.log" 2>&1 &
     server=$!
@@ -399,12 +399,13 @@ if [[ -n "$audio_fixture" ]] && command -v flock >/dev/null; then
   mkdir -p "$derived"
   exec {cold_lock}>"$derived/.ailo-kokoro.lock"
   flock -n "$cold_lock"
-  XDG_CACHE_HOME="$cache" start_server {cold_lock}>&-
+  XDG_CACHE_HOME="$cache" start_server --audio-setup-timeout 4 {cold_lock}>&-
   # One worker waits in model acquisition while the rest wait for the voice.
   # Keep the cache lock held while testing normal closes, resets, and Speak.
   "$audio_fixture" close-cold "https://localhost:$port" "$work/ca.pem" <<<"$other_alice"
   "$audio_fixture" reset-cold "https://localhost:$port" "$work/ca.pem" <<<"$other_alice"
   "$audio_fixture" speak-close-cold "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$other_alice"
+  "$audio_fixture" setup-timeout "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$other_alice"
   printf 'header = "Authorization: Bearer %s"\n' "$other_alice" >"$work/cold.curl"
   curl "${curl_options[@]}" --config "$work/cold.curl" --max-time 10 \
     --json '{"model":"kokoro","voice":"alloy","input":"Hello."}' \

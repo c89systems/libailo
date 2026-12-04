@@ -151,7 +151,7 @@ static int finish_fragment(const char *url, const char *ca_file,
   config.url = url;
   config.bearer_token = "fixture";
   config.ca_file = ca_file;
-  config.timeout_ms = 2000;
+  config.timeout_ms = strcmp(mode, "slow-metadata") ? 2000 : 0;
   CHECK(ailo_remote_transcription_new(&config, observe, &out, &client,
                                       &error) == AILO_OK);
   out.client = client;

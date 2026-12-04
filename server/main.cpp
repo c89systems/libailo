@@ -36,6 +36,7 @@ void usage(FILE *output) {
       "  --asr-model GGUF --asr-language LANGUAGE --asr-vad-model GGUF\n"
       "  --asr-diarization [--asr-diarization-model GGUF]\n"
       "  --asr-punctuation DIRECTORY (punctuation.mnn and vocab.gguf)\n"
+      "  --audio-setup-timeout SECONDS (default 300)\n"
       "  --rfdetr-model GGUF --yolo26-model MNN\n"
       "  --state-dir ABSOLUTE_DIRECTORY --store-key ABSOLUTE_FILE --offline\n",
       output);
@@ -84,15 +85,22 @@ bool parse(int argc, char **argv, settings &options) {
     if (++i == argc || !*argv[i] ||
         std::string_view(argv[i]).substr(0, 2) == "--")
       return false;
-    if (flag == "--port") {
+    if (flag == "--port" || flag == "--audio-setup-timeout") {
       const std::string_view value(argv[i]);
-      unsigned port = 0;
+      unsigned number = 0;
       const auto result =
-          std::from_chars(value.data(), value.data() + value.size(), port);
-      if (result.ec != std::errc{} ||
-          result.ptr != value.data() + value.size() || port > 65535)
+          std::from_chars(value.data(), value.data() + value.size(), number);
+      if (result.ec != std::errc{} || result.ptr != value.data() + value.size())
         return false;
-      options.port = static_cast<unsigned short>(port);
+      if (flag == "--port") {
+        if (number > 65535)
+          return false;
+        options.port = static_cast<unsigned short>(number);
+      } else {
+        if (!number || number > 3600)
+          return false;
+        options.audio_setup_seconds = number;
+      }
       continue;
     }
     bool found = false;

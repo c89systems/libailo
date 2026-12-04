@@ -9,6 +9,7 @@ import socket
 import ssl
 import struct
 import sys
+import time
 
 
 def frame(event):
@@ -88,9 +89,11 @@ def serve(work, mode):
                 b"HTTP/1.1 101 Switching Protocols\r\n"
                 b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
                 b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n"
-                + frame(dict(type="Metadata", encoding="opus",
-                             sample_rate=16000, channels=1))
             )
+            if mode == "slow-metadata":
+                time.sleep(31)
+            peer.sendall(frame(dict(type="Metadata", encoding="opus",
+                                    sample_rate=16000, channels=1)))
             if mode == "formatted":
                 peer.sendall(frame(dict(type="Transcript", turn_id=1,
                                         text="A" + "a" * 4095 + "."))

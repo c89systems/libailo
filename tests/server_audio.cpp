@@ -185,7 +185,8 @@ struct websocket {
   curl_socket_t fd = CURL_SOCKET_BAD;
   frame partial;
 
-  websocket(const char *url, const char *ca, const std::string &token) {
+  websocket(const char *url, const char *ca, const std::string &token,
+            bool manual_ping = false) {
     CHECK(curl);
     headers.reset(
         curl_slist_append(nullptr, ("Authorization: Bearer " + token).c_str()));
@@ -196,6 +197,9 @@ struct websocket {
     check_curl(curl_easy_setopt(curl.get(), CURLOPT_NOPROXY, "*"));
     check_curl(curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, 8000L));
     check_curl(curl_easy_setopt(curl.get(), CURLOPT_CONNECT_ONLY, 2L));
+    if (manual_ping)
+      check_curl(
+          curl_easy_setopt(curl.get(), CURLOPT_WS_OPTIONS, CURLWS_NOAUTOPONG));
     check_curl(curl_easy_perform(curl.get()));
     check_curl(curl_easy_getinfo(curl.get(), CURLINFO_ACTIVESOCKET, &fd));
     CHECK(fd != CURL_SOCKET_BAD);
@@ -574,9 +578,25 @@ int main(int argc, char **argv) {
         std::this_thread::sleep_for(75ms);
       }
     } else {
-      websocket wire(argv[2], argv[3], token);
+      websocket wire(argv[2], argv[3], token, mode == "setup-timeout");
       if (mode == "speak") {
         speak(wire);
+      } else if (mode == "setup-timeout") {
+        unsigned probes = 0;
+        const auto deadline = clock_type::now() + 8s;
+        for (;;) {
+          const auto incoming = wire.receive(deadline);
+          CHECK(incoming);
+          if (incoming->flags & CURLWS_CLOSE) {
+            CHECK(probes > 0 &&
+                  incoming->bytes.substr(2) == "Audio setup timed out");
+            wire.close(*incoming, 1013);
+            break;
+          }
+          CHECK((incoming->flags & CURLWS_PING) && incoming->bytes == "setup");
+          wire.send(incoming->bytes, CURLWS_PONG);
+          ++probes;
+        }
       } else if (mode == "speak-close-cold") {
         wire.text(R"({"type":"Close"})");
         const auto incoming = wire.receive();

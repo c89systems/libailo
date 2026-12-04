@@ -35,6 +35,8 @@ until restart. Requests use independent inference contexts, with prompt-cache
 reuse scoped to the authenticated client ID.
 Cold inference may defer the first HTTP byte. Upload and response-write
 progress limits apply independently.
+While a WebSocket model starts, the server sends periodic Pings and allows
+five minutes by default. Override this with `--audio-setup-timeout SECONDS`.
 `/v1/audio/speech` and `wss://HOST/v1/speak` prepare and cache the default
 Kokoro model on first use. Supply `--tts-model` for a prepared local model.
 Speak accepts `Speak`, `Flush`, `Clear`, and `Close`

@@ -137,7 +137,9 @@ struct receiver {
     check_curl(curl_easy_getinfo(curl.get(), CURLINFO_ACTIVESOCKET, &fd));
     if (fd == CURL_SOCKET_BAD)
       throw failure(AILO_IO_FAILED, "Remote transcription has no live socket");
-    await([&] { return metadata; }, "Remote transcription metadata timed out");
+    const auto startup_timeout = config.timeout_ms ? timeout : 300000ms;
+    await([&] { return metadata; }, startup_timeout,
+          "Remote transcription metadata timed out");
     ensure_open();
     keep_alive = clock_type::now() + 10s;
 
@@ -300,8 +302,10 @@ struct receiver {
       throw failure(AILO_IO_FAILED, "Remote transcription closed the stream");
   }
 
-  template <class Done> void await(Done done, const char *description) {
-    const auto deadline = clock_type::now() + timeout;
+  template <class Done>
+  void await(Done done, std::chrono::milliseconds limit,
+             const char *description) {
+    const auto deadline = clock_type::now() + limit;
     for (;;) {
       const bool received = drain();
       if (done())
@@ -428,7 +432,7 @@ struct receiver {
       }
     }
     send(R"({"type":"CloseStream"})", CURLWS_TEXT);
-    await([&] { return peer_closed; },
+    await([&] { return peer_closed; }, timeout,
           "Finishing remote transcription timed out");
     if (peer_close.size() < 2 || peer_close[0] != '\x03' ||
         static_cast<unsigned char>(peer_close[1]) != 0xe8 || !pending.empty())

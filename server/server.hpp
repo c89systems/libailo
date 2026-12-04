@@ -40,6 +40,7 @@ struct settings {
   const char *state_dir = nullptr;
   const char *store_key = nullptr;
   unsigned short port = 8443;
+  unsigned audio_setup_seconds = 300;
   bool offline = false;
   bool diarize = false;
   bool has_vision() const { return rfdetr_model || yolo26_model; }

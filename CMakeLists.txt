@@ -941,7 +941,7 @@ if(AILO_BUILD_TESTS AND NOT APPLE)
         "${remote_example}" "${turn_wav}"
         "${server_rfdetr}" "${server_yolo26}" "${server_vision_image}"
         "${AILO_KOKORO_TEST_UPSTREAM}" "${AILO_KOKORO_TEST_LEXICONS}")
-      set_tests_properties(ailo-server-http PROPERTIES TIMEOUT 180
+      set_tests_properties(ailo-server-http PROPERTIES TIMEOUT 220
         LABELS "server;integration" RUN_SERIAL true FIXTURES_REQUIRED model-gguf)
       add_test(NAME ailo-server-oauth COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ailo_oauth.sh"
         $<TARGET_FILE:ailo_server> $<TARGET_FILE:ailo_knurl_bearer_fixture>

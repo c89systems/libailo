@@ -1,6 +1,7 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #define _POSIX_C_SOURCE 200809L
 #include "ailo/remote_transcription.h"
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,7 +11,8 @@ static volatile sig_atomic_t stopping;
 static const char usage[] =
     "Usage: ailo_remote_transcribe_example [--mix] [--diarization]\n"
     "Set AILO_SERVER_URL to the full wss:// endpoint and AILO_API_KEY to "
-    "its Bearer token. AILO_CA_FILE can select a TLS trust file.\n";
+    "its Bearer token. AILO_CA_FILE can select a TLS trust file. "
+    "AILO_REMOTE_TIMEOUT_MS overrides startup and I/O timeouts.\n";
 
 static void stop(int unused) {
   (void)unused;
@@ -57,6 +59,7 @@ int main(int argc, char **argv) {
   struct display out = {0};
   ailo_error error;
   ailo_status status;
+  const char *limit = getenv("AILO_REMOTE_TIMEOUT_MS");
   int i;
   config.url = getenv("AILO_SERVER_URL");
   config.bearer_token = getenv("AILO_API_KEY");
@@ -79,6 +82,17 @@ int main(int argc, char **argv) {
   if (!config.url || !config.bearer_token) {
     fputs(usage, stderr);
     return 2;
+  }
+  if (limit && *limit) {
+    char *end;
+    unsigned long value;
+    errno = 0;
+    value = strtoul(limit, &end, 10);
+    if (*limit < '0' || *limit > '9' || *end || errno || value > 3600000UL) {
+      fputs("AILO_REMOTE_TIMEOUT_MS must be from 0 to 3600000\n", stderr);
+      return 2;
+    }
+    config.timeout_ms = (unsigned)value;
   }
   action.sa_handler = stop;
   if (sigemptyset(&action.sa_mask) < 0 ||

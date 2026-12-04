@@ -12,7 +12,7 @@ typedef struct ailo_remote_transcription_config {
   const char *bearer_token; /* Required opaque API key or access token. */
   const char *ca_file;      /* NULL uses the TLS provider's default trust. */
   ailo_speech_input input;  /* Zero accepts caller-supplied mono float PCM. */
-  unsigned timeout_ms;      /* Zero uses 30 seconds for connection and I/O. */
+  unsigned timeout_ms; /* Zero uses 5 minutes for startup and 30 s for I/O. */
 } ailo_remote_transcription_config;
 
 typedef struct ailo_remote_transcription ailo_remote_transcription;

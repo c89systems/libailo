@@ -120,4 +120,6 @@ Set `AILO_SERVER_URL` to the full `wss://HOST/v1/listen` URL and
 `AILO_API_KEY` to the Bearer token. Use `make dictation-remote-mic` or
 `make dictation-remote-mix`. The corresponding `-diarization` targets display
 speaker labels when the server enables diarization. `AILO_CA_FILE` selects
-an optional TLS trust file. Ctrl+C flushes and closes the stream.
+an optional TLS trust file. Cold setup has a five-minute deadline by default.
+`AILO_REMOTE_TIMEOUT_MS` overrides the client's startup and I/O deadlines.
+Ctrl+C flushes and closes the stream.
