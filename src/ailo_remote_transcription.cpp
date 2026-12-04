@@ -92,11 +92,13 @@ struct receiver {
   clock_type::time_point keep_alive;
   std::atomic<bool> busy{false};
   bool ended = false, metadata = false, peer_closed = false, turn_open = false;
+  bool sent_audio = false;
+  int lookahead = 0;
   size_t used = 0;
   uint64_t turn = 1;
   std::array<float, AILO_TRANSCRIPTION_FRAME_SAMPLES> pcm;
   std::array<unsigned char, AILO_TRANSCRIPTION_MAX_PACKET_BYTES> packet;
-  std::string pending, peer_close;
+  std::string pending, peer_close, ping;
 
   receiver(const ailo_remote_transcription_config &config,
            ailo_transcription_sink sink, void *user)
@@ -120,6 +122,7 @@ struct receiver {
     set(CURLOPT_HTTP_VERSION, long(CURL_HTTP_VERSION_1_1));
     set(CURLOPT_TIMEOUT_MS, long(timeout.count()));
     set(CURLOPT_CONNECT_ONLY, 2L);
+    set(CURLOPT_WS_OPTIONS, CURLWS_NOAUTOPONG);
     if (config.ca_file)
       set(CURLOPT_CAINFO, config.ca_file);
     const auto status = curl_easy_perform(curl.get());
@@ -144,7 +147,10 @@ struct receiver {
     if (code == OPUS_ALLOC_FAIL)
       throw std::bad_alloc();
     if (!encoder ||
-        opus_encoder_ctl(encoder.get(), OPUS_SET_BITRATE(24000)) != OPUS_OK)
+        opus_encoder_ctl(encoder.get(), OPUS_SET_BITRATE(24000)) != OPUS_OK ||
+        opus_encoder_ctl(encoder.get(), OPUS_GET_LOOKAHEAD(&lookahead)) !=
+            OPUS_OK ||
+        lookahead < 0)
       throw failure(AILO_INTERNAL_ERROR, "Cannot configure the Opus encoder");
     if (config.input != AILO_SPEECH_INPUT_PCM) {
       ailo_error error{};
@@ -249,13 +255,30 @@ struct receiver {
         break;
       check_curl(status);
       received = true;
-      if (frame->flags & (CURLWS_PING | CURLWS_PONG))
+      if (frame->flags & CURLWS_PING) {
+        if (size > 125 - ping.size())
+          malformed();
+        ping.append(bytes.data(), size);
+        if (!frame->bytesleft) {
+          // In connect-only mode, an automatic Pong can remain queued until
+          // another frame is sent. Reply now even if no audio is pending.
+          send(ping, CURLWS_PONG);
+          ping.clear();
+        }
+        continue;
+      }
+      if (frame->flags & CURLWS_PONG)
         continue;
       if (frame->flags & CURLWS_CLOSE) {
         if (size > 125 - peer_close.size())
           malformed();
         peer_close.append(bytes.data(), size);
         peer_closed = frame->bytesleft == 0;
+        if (peer_closed) {
+          if (peer_close.size() == 1)
+            malformed();
+          send(peer_close, CURLWS_CLOSE);
+        }
         continue;
       }
       if (!(frame->flags & CURLWS_TEXT) ||
@@ -293,9 +316,9 @@ struct receiver {
 
   void send(std::string_view payload, unsigned flags) {
     const auto deadline = clock_type::now() + timeout;
-    const bool closing = flags == CURLWS_CLOSE;
+    const bool control = flags == CURLWS_CLOSE || flags == CURLWS_PONG;
     for (;;) {
-      if (!closing) {
+      if (!control) {
         drain();
         ensure_open();
       }
@@ -309,7 +332,7 @@ struct receiver {
       }
       if (status != CURLE_AGAIN)
         check_curl(status);
-      if (!ready(closing ? POLLOUT : POLLIN | POLLOUT, deadline))
+      if (!ready(control ? POLLOUT : POLLIN | POLLOUT, deadline))
         throw failure(AILO_IO_FAILED, "Sending transcription data timed out");
     }
   }
@@ -322,6 +345,7 @@ struct receiver {
                     "Encoding a transcription packet failed");
     send({reinterpret_cast<const char *>(packet.data()), size_t(size)},
          CURLWS_BINARY);
+    sent_audio = true;
     used = 0;
   }
 
@@ -394,9 +418,14 @@ struct receiver {
       } while (count);
       capture.reset();
     }
-    if (used) {
-      std::fill(pcm.begin() + used, pcm.end(), 0.0f);
-      encode();
+    if (used || sent_audio) {
+      // Opus delays the signal into later packets even after complete frames.
+      // Pad through that delay before asking the server to finish decoding.
+      for (size_t frames = used + static_cast<size_t>(lookahead); frames;
+           frames -= std::min(frames, pcm.size())) {
+        std::fill(pcm.begin() + used, pcm.end(), 0.0f);
+        encode();
+      }
     }
     send(R"({"type":"CloseStream"})", CURLWS_TEXT);
     await([&] { return peer_closed; },
@@ -405,7 +434,6 @@ struct receiver {
         static_cast<unsigned char>(peer_close[1]) != 0xe8 || !pending.empty())
       throw failure(AILO_IO_FAILED,
                     "Remote transcription closed with an error");
-    send(peer_close, CURLWS_CLOSE);
     if (turn_open)
       throw failure(AILO_IO_FAILED,
                     "Remote transcription closed before ending the last turn");

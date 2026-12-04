@@ -18,14 +18,46 @@ def frame(event):
     return b"\x81\x7e" + struct.pack("!H", len(payload)) + payload
 
 
-def close_stream(peer):
+def receive(request):
+    opcode, size = request.read(2)
+    assert size & 0x80
+    size &= 0x7f
+    if size == 126:
+        size = struct.unpack("!H", request.read(2))[0]
+    assert size < 4096
+    mask = request.read(4)
+    payload = request.read(size)
+    assert len(payload) == size
+    return opcode, bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload))
+
+
+def finish(peer, mode):
     with peer.makefile("rb") as request:
-        opcode, size = request.read(2)
-        assert opcode == 0x81 and size & 0x80 and size & 0x7f < 126
-        mask = request.read(4)
-        payload = request.read(size & 0x7f)
-    control = bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload))
-    assert json.loads(control) == {"type": "CloseStream"}
+        if mode == "ping":
+            peer.settimeout(2)
+            peer.sendall(b"\x89\x04idle")
+            assert receive(request) == (0x8a, b"idle")
+        code = b"\x03\xe9" if mode in ("peer-close", "finish-error") else b"\x03\xe8"
+        if mode not in ("ping", "peer-close"):
+            packets = 0
+            while True:
+                opcode, payload = receive(request)
+                if opcode == 0x82:
+                    packets += 1
+                    continue
+                assert opcode == 0x81 and json.loads(payload) == {"type": "CloseStream"}
+                break
+            if mode.startswith("tail-"):
+                peer.sendall(frame(dict(type="Transcript", turn_id=1,
+                                        text=str(packets)))
+                             + frame(dict(type="TurnEnd", turn_id=1)))
+            elif mode in ("complete", "truncated"):
+                peer.sendall(frame(dict(type="Transcript", turn_id=1,
+                                        text="Finished.")))
+                if mode == "complete":
+                    peer.sendall(frame(dict(type="TurnEnd", turn_id=1)))
+        peer.sendall(b"\x88\x02" + code)
+        assert receive(request) == (0x88, code)
 
 
 def serve(work, mode):
@@ -64,18 +96,12 @@ def serve(work, mode):
                                         text="A" + "a" * 4095 + "."))
                              + frame(dict(type="Transcript", turn_id=1,
                                           text="a" * 32768)))
+                try:
+                    peer.recv(1)
+                except ConnectionResetError:
+                    pass
             else:
-                close_stream(peer)
-                if mode != "silent":
-                    peer.sendall(frame(dict(type="Transcript", turn_id=1,
-                                            text="Finished.")))
-                    if mode == "complete":
-                        peer.sendall(frame(dict(type="TurnEnd", turn_id=1)))
-                peer.sendall(b"\x88\x02\x03\xe8")
-            try:
-                peer.recv(1)
-            except ConnectionResetError:
-                pass
+                finish(peer, mode)
 
 
 serve(Path(sys.argv[1]), sys.argv[2])

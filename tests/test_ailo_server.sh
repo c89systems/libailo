@@ -49,7 +49,8 @@ dynamic=$("$readelf" --dynamic "$binary")
 source "$(dirname "$0")/tls_fixture.sh"
 ailo_test_tls "$work"
 if [[ -n "$remote_sdk" ]]; then
-  for fragment_mode in formatted silent complete truncated; do
+  for fragment_mode in formatted silent complete truncated \
+      tail-aligned tail-partial tail-short ping peer-close finish-error; do
     : >"$work/transcript-port"
     python3 "$(dirname "$0")/remote_transcript_fixture.py" "$work" "$fragment_mode" >"$work/server.log" 2>&1 &
     server=$!

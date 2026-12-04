@@ -141,9 +141,13 @@ static int finish_fragment(const char *url, const char *ca_file,
   ailo_remote_transcription *client = NULL;
   ailo_error error = {0};
   struct observations out = {0};
-  const int silent = !strcmp(mode, "silent");
+  float pcm[AILO_TRANSCRIPTION_FRAME_SAMPLES] = {0};
   const int complete = !strcmp(mode, "complete");
-  const int truncated = !silent && !complete;
+  const int truncated = !strcmp(mode, "truncated");
+  const int tail = !strncmp(mode, "tail-", 5);
+  const int server_closed =
+      !strcmp(mode, "peer-close") || !strcmp(mode, "ping");
+  const int finish_error = !strcmp(mode, "finish-error");
   config.url = url;
   config.bearer_token = "fixture";
   config.ca_file = ca_file;
@@ -152,12 +156,30 @@ static int finish_fragment(const char *url, const char *ca_file,
                                       &error) == AILO_OK);
   out.client = client;
   out.turn = 1;
-  CHECK(client->finish(client, &error) ==
-        (truncated ? AILO_IO_FAILED : AILO_OK));
+  if (tail) {
+    size_t count = sizeof(pcm) / sizeof(*pcm);
+    if (!strcmp(mode, "tail-partial"))
+      --count;
+    else if (!strcmp(mode, "tail-short"))
+      count = 1;
+    pcm[count - 1] = 0.5f;
+    CHECK(client->push(client, pcm, count, &error) == AILO_OK);
+  }
+  if (server_closed) {
+    unsigned attempt;
+    ailo_status status = AILO_OK;
+    for (attempt = 0; attempt < 8 && status == AILO_OK; ++attempt)
+      status = client->poll(client, 250, &error);
+    CHECK(status == AILO_IO_FAILED);
+  } else
+    CHECK(client->finish(client, &error) ==
+          (truncated || finish_error ? AILO_IO_FAILED : AILO_OK));
   if (truncated)
     CHECK(strstr(error.message, "before ending the last turn"));
-  CHECK(out.fragments == (silent ? 0U : 1U) &&
-        out.turn == (complete ? 2U : 1U));
+  if (tail)
+    CHECK(!strcmp(out.text, !strcmp(mode, "tail-short") ? " 1" : " 2"));
+  CHECK(out.fragments == (tail || complete || truncated ? 1U : 0U) &&
+        out.turn == (complete || tail ? 2U : 1U));
   client->destroy(client);
   return 0;
 }
