@@ -597,8 +597,9 @@ struct trained_input {
 
 struct file_timing {
   unsigned long first, last;
-  size_t fragments;
+  size_t fragments, used;
   int accept;
+  char text[2048];
 };
 
 static int file_fragment(void *opaque, const ailo_speech_fragment *fragment) {
@@ -606,11 +607,19 @@ static int file_fragment(void *opaque, const ailo_speech_fragment *fragment) {
   const ailo_speech_timestamp *stamp = &fragment->timestamp;
   CHECK(stamp->clock == AILO_SPEECH_CLOCK_AUDIO && stamp->milliseconds.hi == 0);
   if (fragment->size) {
+    size_t i;
     CHECK(stamp->milliseconds.lo >= seen->last &&
           stamp->milliseconds.lo < 60000);
     seen->last = stamp->milliseconds.lo;
     if (!seen->fragments)
       seen->first = seen->last;
+    if (seen->used && !(fragment->flags & AILO_SPEECH_TURN_CONTIGUOUS))
+      seen->text[seen->used++] = ' ';
+    CHECK(fragment->size < sizeof(seen->text) - seen->used);
+    for (i = 0; i < fragment->size; ++i)
+      seen->text[seen->used++] =
+          (char)tolower((unsigned char)fragment->text[i]);
+    seen->text[seen->used] = '\0';
     ++seen->fragments;
     return seen->accept;
   }
@@ -618,23 +627,33 @@ static int file_fragment(void *opaque, const ailo_speech_fragment *fragment) {
 }
 
 static void trained_file(const char *model, const char *path,
-                         unsigned long minimum_timestamp) {
+                         unsigned long minimum_timestamp, int check_edges) {
   ailo_artifact_source source = {0};
   ailo_speech_receiver_config config = {0};
-  struct file_timing seen = {0, 0, 0, 1};
+  struct file_timing seen = {0};
   ailo_error error;
   ailo_status status;
   source.local_path = model;
   config.recognizer = &source;
   config.offline = 1;
+  seen.accept = 1;
   status =
       ailo_speech_transcribe_file(&config, path, file_fragment, &seen, &error);
   if (status != AILO_OK)
     fprintf(stderr, "%s\n", error.message);
   CHECK(status == AILO_OK && seen.fragments > 2 && seen.last > 1000 &&
         seen.first >= minimum_timestamp);
+  if (check_edges) {
+    const char *opening = strstr(seen.text, "fellow americans");
+    const char *closing = strstr(seen.text, "for your country");
+    if (!opening || !closing)
+      fprintf(stderr, "JFK file transcript: %s\n", seen.text);
+    CHECK(opening && opening - seen.text < 40);
+    CHECK(closing && strlen(closing) < 24);
+  }
   seen.last = 0;
   seen.fragments = 0;
+  seen.used = 0;
   seen.accept = 0;
   CHECK(ailo_speech_transcribe_file(&config, path, file_fragment, &seen,
                                     &error) == AILO_CANCELLED);
@@ -645,8 +664,10 @@ static void *train_worker(void *data) {
   const struct trained_input *input = data;
   if (strcmp(input->mode, "events") == 0)
     trained_events(input->path, input->pcm, input->backend);
-  else if (strcmp(input->mode, "file") == 0)
-    trained_file(input->path, input->pcm, input->minimum_file_timestamp);
+  else if (strcmp(input->mode, "file") == 0 ||
+           strcmp(input->mode, "file-jfk") == 0)
+    trained_file(input->path, input->pcm, input->minimum_file_timestamp,
+                 strcmp(input->mode, "file-jfk") == 0);
   else if (input->punctuation_dir)
     trained_receiver(input->path, input->pcm, input->diarization, input->vad,
                      input->punctuation_dir);
@@ -693,6 +714,7 @@ int main(int argc, char **argv) {
   else if (argc == 4 ||
            (argc == 5 &&
             (strcmp(argv[4], "events") == 0 || strcmp(argv[4], "file") == 0 ||
+             strcmp(argv[4], "file-jfk") == 0 ||
              strcmp(argv[4], "punctuation") == 0)) ||
            (argc == 6 &&
             (strcmp(argv[4], "vad") == 0 || strcmp(argv[4], "file") == 0)) ||

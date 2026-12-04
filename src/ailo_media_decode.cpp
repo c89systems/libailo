@@ -393,12 +393,18 @@ decode_audio_file(const char *path,
         return ailo_error_set(error, AILO_INVALID_ARGUMENT,
                               "Invalid encoded audio");
       if (frames) {
+        float peak = 1.0f;
         for (size_t i = 0; i < frames; ++i) {
           if (!std::isfinite(pcm[i]))
             return ailo_error_set(error, AILO_INVALID_ARGUMENT,
                                   "Audio contains non-finite samples");
-          pcm[i] = std::clamp(pcm[i], -1.0f, 1.0f);
+          peak = std::max(peak, std::abs(pcm[i]));
         }
+        // Float WAV and lossy decode/resampling can exceed full scale. A
+        // single gain for the existing 20 ms block preserves its peak shape.
+        if (peak > 1.0f)
+          for (size_t i = 0; i < frames; ++i)
+            pcm[i] /= peak;
         const auto status = sink(pcm.data(), static_cast<size_t>(frames));
         if (status != AILO_OK)
           return status;

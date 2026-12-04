@@ -595,7 +595,7 @@ if(AILO_BUILD_TESTS AND NOT APPLE)
         ENVIRONMENT "PIPEWIRE_REMOTE=/dev/null/ailo-missing-pipewire")
       if(AILO_SPEECH_TEST_EOU_MODEL AND AILO_SPEECH_TEST_WAV AND NOT CMAKE_CROSSCOMPILING)
         add_test(NAME speech-timed-file-${linkage} COMMAND ailo_speech_${linkage}_test
-          "${AILO_SPEECH_TEST_EOU_MODEL}" "${AILO_SPEECH_TEST_WAV}" cpu file)
+          "${AILO_SPEECH_TEST_EOU_MODEL}" "${AILO_SPEECH_TEST_WAV}" cpu file-jfk)
         set_tests_properties(speech-timed-file-${linkage} PROPERTIES TIMEOUT 90 LABELS "speech;trained" RUN_SERIAL true)
       endif()
       add_executable(ailo_transcription_${linkage}_test tests/transcription.c)

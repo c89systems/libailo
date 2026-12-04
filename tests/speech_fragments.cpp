@@ -1,12 +1,16 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #include "ailo/audio_ws.h"
 #include "ailo_speech_diarization.hpp"
+#include "ailo_speech_text_internal.hpp"
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <opus.h>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 #define CHECK(condition)                                                       \
@@ -131,6 +135,44 @@ void check_timed_pieces() {
         internal_punctuation[1].word.text == "好" &&
         internal_punctuation[1].word.start == 3);
 }
+
+void check_file_peaks(const char *fixture) {
+  auto path =
+      (std::filesystem::path(fixture).parent_path() / "peaks.XXXXXX").string();
+  const int fd = mkstemp(path.data());
+  CHECK(fd >= 0);
+  auto *file = fdopen(fd, "wb");
+  CHECK(file);
+  // IEEE float WAV with a normal 20 ms block followed by four hot samples.
+  constexpr std::array<unsigned char, 44> header{
+      'R', 'I', 'F',  'F',  0x34, 0x05, 0,   0,    'W',  'A', 'V',
+      'E', 'f', 'm',  't',  ' ',  16,   0,   0,    0,    3,   0,
+      1,   0,   0x80, 0x3e, 0,    0,    0,   0xfa, 0,    0,   4,
+      0,   32,  0,    'd',  'a',  't',  'a', 0x10, 0x05, 0,   0};
+  std::array<float, 324> pcm;
+  pcm.fill(0.75f);
+  pcm[320] = 1.125f;
+  pcm[321] = 1.5f;
+  pcm[322] = -1.125f;
+  pcm[323] = -1.5f;
+  CHECK(fwrite(header.data(), 1, header.size(), file) == header.size());
+  CHECK(fwrite(pcm.data(), sizeof(float), pcm.size(), file) == pcm.size());
+  CHECK(fclose(file) == 0);
+
+  ailo_error error{};
+  std::vector<float> decoded;
+  const auto status = ailo::client::decode_audio_file(
+      path.c_str(),
+      [&](const float *samples, size_t count) {
+        decoded.insert(decoded.end(), samples, samples + count);
+        return AILO_OK;
+      },
+      &error);
+  CHECK(unlink(path.c_str()) == 0);
+  CHECK(status == AILO_OK && decoded.size() == pcm.size());
+  for (size_t i = 0; i < pcm.size(); ++i)
+    CHECK(std::abs(decoded[i] - (i < 320 ? pcm[i] : pcm[i] / 1.5f)) < 0.00001f);
+}
 } // namespace
 
 // Supply exactly the recognizer snapshots needed to test text and metadata.
@@ -187,6 +229,7 @@ __wrap_ailo_speech_punctuation_close(ailo_speech_punctuation *) {}
 int main(int argc, char **argv) {
   CHECK(argc == 2);
   check_timed_pieces();
+  check_file_peaks(argv[1]);
   for (const bool punctuate : {false, true}) {
     scripted = {};
     scripted.interim = {{"你好世界"}, {"你好世界你好"}};
