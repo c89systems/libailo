@@ -8,7 +8,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #define CHECK(condition)                                                       \
   do {                                                                         \
@@ -76,7 +75,8 @@ static int send(void *user, ailo_audio_ws_kind kind, const void *data,
     CHECK(strstr(message, "\"channels\":1"));
     CHECK(strstr(message, "\"encoding\":\"linear16\"")
               ? strstr(message, "\"sample_rate\":24000") &&
-                    strstr(message, "\"model_name\":\"local\"")
+                    (strstr(message, "\"model_name\":\"local\"") ||
+                     strstr(message, "\"model_name\":\"A&B\""))
               : strstr(message, "\"encoding\":\"opus\"") &&
                     strstr(message, "\"sample_rate\":16000"));
     return out->accept;
@@ -156,56 +156,6 @@ static void *interrupted_speak(void *user) {
   return NULL;
 }
 
-static void *interrupted_inference(void *user) {
-  struct observations *out = user;
-  CHECK(!pthread_mutex_lock(&out->mutex));
-  out->blocked = 1;
-  CHECK(!pthread_cond_broadcast(&out->ready));
-  CHECK(!pthread_mutex_unlock(&out->mutex));
-  CHECK(text(out->session,
-             "{\"type\":\"Speak\",\"text\":\"The window is open so we can "
-             "hear the morning birds in the garden and smell the fresh air "
-             "from the hill while we read the new book on the wide table "
-             "with our cups of tea in the bright sun. \"}") == AILO_CANCELLED);
-  return NULL;
-}
-
-static void cancel_before_pcm(const ailo_speak_ws_config *original,
-                              ailo_audio_ws_transport transport) {
-  ailo_speak_ws_config config = *original;
-  struct observations out = {0};
-  struct timespec begin, end, warmup = {0, 250000000L};
-  pthread_attr_t attrs;
-  pthread_t worker;
-  ailo_error error;
-  config.stream.speed = 0.5f;
-  transport.user = &out;
-  out.accept = 1;
-  CHECK(ailo_speak_ws_new(&config, &transport, &out.session, &error) ==
-        AILO_OK);
-  CHECK(!pthread_mutex_init(&out.mutex, NULL));
-  CHECK(!pthread_cond_init(&out.ready, NULL));
-  CHECK(!pthread_attr_init(&attrs));
-  CHECK(!pthread_attr_setstacksize(&attrs, 128U * 1024U));
-  CHECK(!pthread_create(&worker, &attrs, interrupted_inference, &out));
-  CHECK(!pthread_attr_destroy(&attrs));
-  CHECK(!pthread_mutex_lock(&out.mutex));
-  while (!out.blocked)
-    CHECK(!pthread_cond_wait(&out.ready, &out.mutex));
-  CHECK(!pthread_mutex_unlock(&out.mutex));
-  CHECK(!nanosleep(&warmup, NULL));
-  CHECK(!clock_gettime(CLOCK_MONOTONIC, &begin));
-  out.session->interrupt(out.session);
-  CHECK(!pthread_join(worker, NULL));
-  CHECK(!clock_gettime(CLOCK_MONOTONIC, &end));
-  CHECK(end.tv_sec - begin.tv_sec < 5 && !out.bytes);
-  CHECK(text(out.session, "{\"type\":\"Clear\"}") == AILO_OK);
-  CHECK(out.cleared == 1);
-  out.session->destroy(out.session);
-  CHECK(!pthread_cond_destroy(&out.ready));
-  CHECK(!pthread_mutex_destroy(&out.mutex));
-}
-
 static void speak(const char *path) {
   ailo_tts_model_config model_config = {0};
   ailo_tts_model *model = NULL;
@@ -225,9 +175,15 @@ static void speak(const char *path) {
   config.model = model;
   config.model_name = "local";
   config.stream.speed = 1.4f;
-  cancel_before_pcm(&config, transport);
   routes.speak = &config;
   CHECK(ailo_routes_audio_open(&routes, "/v1/speak?encoding=opus", &transport,
+                               &out.session, &error) == AILO_INVALID_ARGUMENT);
+  CHECK(ailo_routes_audio_open(&routes, "/v1/speak?model=local&mo%64el=local",
+                               &transport, &out.session,
+                               &error) == AILO_INVALID_ARGUMENT);
+  CHECK(ailo_routes_audio_open(&routes, "/v1/speak?model=loc%00al", &transport,
+                               &out.session, &error) == AILO_INVALID_ARGUMENT);
+  CHECK(ailo_routes_audio_open(&routes, "/v1/speak?model=loc%2", &transport,
                                &out.session, &error) == AILO_INVALID_ARGUMENT);
   CHECK(!out.session && !out.metadata);
   CHECK(ailo_speak_ws_new(&config, &transport, &out.session, &error) ==
@@ -235,9 +191,16 @@ static void speak(const char *path) {
   CHECK(!out.session && out.metadata == 1);
   out.metadata = 0;
   out.accept = 1;
+  config.model_name = "A&B";
+  CHECK(ailo_routes_audio_open(&routes, "/v1/speak?model=A%26B", &transport,
+                               &out.session, &error) == AILO_OK);
+  CHECK(out.metadata == 1);
+  out.session->destroy(out.session);
+  out.metadata = 0;
+  config.model_name = "local";
   CHECK(ailo_routes_audio_open(
             &routes,
-            "/v1/speak?model=local&encoding=linear16&sample_rate=24000",
+            "/v1/speak?model=%6Cocal&encodin%67=%6Cinear16&sample_rate=%324000",
             &transport, &out.session, &error) == AILO_OK);
   CHECK(out.metadata == 1);
   CHECK(text(out.session, "{\"type\":\"Speak\",\"type\":\"Close\"}") ==

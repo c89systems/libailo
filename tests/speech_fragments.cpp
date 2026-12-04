@@ -156,6 +156,20 @@ int main(int argc, char **argv) {
   }
   {
     scripted = {};
+    scripted.interim = {{"hello 世"}, {"hello 世界"}};
+    scripted.final = {"hello 世界"};
+    session listen(argv[1], false);
+    listen.packet();
+    CHECK(listen.output.saw(1, "\"text\":\"hello\""));
+    listen.packet();
+    CHECK(listen.output.saw(2, "\"text\":\"世\"") &&
+          !listen.output.saw(2, "join_previous"));
+    listen.finish();
+    CHECK(listen.output.saw(3, "\"text\":\"界\"") &&
+          listen.output.saw(3, "\"join_previous\":true"));
+  }
+  {
+    scripted = {};
     scripted.interim = {{"first second"},
                         {"first second", AILO_SPEECH_TURN_OVERLAP}};
     scripted.final = {"first second", AILO_SPEECH_TURN_OVERLAP};

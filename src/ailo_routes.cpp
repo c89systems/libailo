@@ -9,18 +9,57 @@
 
 #define AILO_PUBLIC extern "C" __attribute__((visibility("default")))
 
+namespace {
+int hex_digit(unsigned char ch) {
+  if (ch >= '0' && ch <= '9')
+    return ch - '0';
+  ch |= 32;
+  return ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : -1;
+}
+
+bool query_value_is(std::string_view encoded, std::string_view expected) {
+  while (!encoded.empty() && !expected.empty()) {
+    unsigned char ch = encoded.front();
+    encoded.remove_prefix(1);
+    if (ch == '%') {
+      if (encoded.size() < 2)
+        return false;
+      const auto high = hex_digit(encoded[0]), low = hex_digit(encoded[1]);
+      if (high < 0 || low < 0)
+        return false;
+      ch = static_cast<unsigned char>(high * 16 + low);
+      encoded.remove_prefix(2);
+    } else if (ch == '+') {
+      ch = ' ';
+    }
+    if (ch < 32 || ch == 127 ||
+        ch != static_cast<unsigned char>(expected.front()))
+      return false;
+    expected.remove_prefix(1);
+  }
+  return encoded.empty() && expected.empty();
+}
+} // namespace
+
 bool ailo::audio_ws::supports_speak_query(std::string_view query,
                                           std::string_view model) noexcept {
   bool encoding = false, sample_rate = false, named_model = false;
   while (!query.empty()) {
     const auto next = query.find('&');
     const auto pair = query.substr(0, next);
-    if (pair == "encoding=linear16" && !encoding)
+    const auto equal = pair.find('=');
+    if (equal == std::string_view::npos)
+      return false;
+    const auto name = pair.substr(0, equal);
+    const auto value = pair.substr(equal + 1);
+    if (query_value_is(name, "encoding") && !encoding &&
+        query_value_is(value, "linear16"))
       encoding = true;
-    else if (pair == "sample_rate=24000" && !sample_rate)
+    else if (query_value_is(name, "sample_rate") && !sample_rate &&
+             query_value_is(value, "24000"))
       sample_rate = true;
-    else if (pair.substr(0, 6) == "model=" && pair.substr(6) == model &&
-             !named_model)
+    else if (query_value_is(name, "model") && !named_model &&
+             query_value_is(value, model))
       named_model = true;
     else
       return false;

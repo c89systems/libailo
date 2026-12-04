@@ -86,6 +86,7 @@ tests/tts.c
 tests/tts_encode.cpp
 tests/tts_http.c
 tests/audio_ws.c
+tests/tts_native_cancel.cpp
 tests/test_tts_encode.sh
 tests/tts_worker_failure.c
 scripts/tts.sh

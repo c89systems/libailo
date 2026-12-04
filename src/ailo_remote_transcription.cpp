@@ -92,13 +92,14 @@ struct receiver {
   clock_type::time_point keep_alive;
   std::atomic<bool> busy{false};
   bool ended = false, metadata = false, peer_closed = false, turn_open = false;
+  bool close_sent = false, pong_pending = false;
   bool sent_audio = false;
   int lookahead = 0;
   size_t used = 0;
   uint64_t turn = 1;
   std::array<float, AILO_TRANSCRIPTION_FRAME_SAMPLES> pcm;
   std::array<unsigned char, AILO_TRANSCRIPTION_MAX_PACKET_BYTES> packet;
-  std::string pending, peer_close, ping;
+  std::string pending, peer_close, ping, pong;
 
   receiver(const ailo_remote_transcription_config &config,
            ailo_transcription_sink sink, void *user)
@@ -249,7 +250,7 @@ struct receiver {
     }
   }
 
-  bool drain() {
+  bool drain(bool writing = false) {
     std::array<char, 2048> bytes;
     bool received = false;
     const bool opening = !metadata;
@@ -269,10 +270,11 @@ struct receiver {
           malformed();
         ping.append(bytes.data(), size);
         if (!frame->bytesleft) {
-          // In connect-only mode, an automatic Pong can remain queued until
-          // another frame is sent. Reply now even if no audio is pending.
-          send(ping, CURLWS_PONG);
+          // A partially written frame owns libcurl's send state. Keep only
+          // the latest pending Ping until that write reaches its boundary.
+          ping.swap(pong);
           ping.clear();
+          pong_pending = true;
         }
         continue;
       }
@@ -283,11 +285,8 @@ struct receiver {
           malformed();
         peer_close.append(bytes.data(), size);
         peer_closed = frame->bytesleft == 0;
-        if (peer_closed) {
-          if (peer_close.size() == 1)
-            malformed();
-          send(peer_close, CURLWS_CLOSE);
-        }
+        if (peer_closed && peer_close.size() == 1)
+          malformed();
         continue;
       }
       if (!(frame->flags & CURLWS_TEXT) ||
@@ -301,6 +300,8 @@ struct receiver {
           break; // The caller must receive its shell before any sink callback.
       }
     }
+    if (!writing)
+      reply_to_control(clock_type::now() + timeout);
     return received;
   }
 
@@ -325,14 +326,9 @@ struct receiver {
     }
   }
 
-  void send(std::string_view payload, unsigned flags) {
-    const auto deadline = clock_type::now() + timeout;
-    const bool control = flags == CURLWS_CLOSE || flags == CURLWS_PONG;
+  void write_frame(std::string_view payload, unsigned flags,
+                   clock_type::time_point deadline, bool receive) {
     for (;;) {
-      if (!control) {
-        drain();
-        ensure_open();
-      }
       size_t consumed = 0;
       const auto status = curl_ws_send(curl.get(), payload.data(),
                                        payload.size(), &consumed, 0, flags);
@@ -343,9 +339,33 @@ struct receiver {
       }
       if (status != CURLE_AGAIN)
         check_curl(status);
-      if (!ready(control ? POLLOUT : POLLIN | POLLOUT, deadline))
+      if (!ready(receive && !peer_closed ? POLLIN | POLLOUT : POLLOUT,
+                 deadline))
         throw failure(AILO_IO_FAILED, "Sending transcription data timed out");
+      if (receive && !peer_closed)
+        drain(true);
     }
+  }
+
+  void reply_to_control(clock_type::time_point deadline) {
+    if (peer_closed) {
+      if (!close_sent) {
+        write_frame(peer_close, CURLWS_CLOSE, deadline, false);
+        close_sent = true;
+      }
+    } else if (pong_pending) {
+      write_frame(pong, CURLWS_PONG, deadline, false);
+      pong.clear();
+      pong_pending = false;
+    }
+  }
+
+  void send(std::string_view payload, unsigned flags) {
+    drain();
+    ensure_open();
+    const auto deadline = clock_type::now() + timeout;
+    write_frame(payload, flags, deadline, true);
+    reply_to_control(deadline);
   }
 
   void encode() {

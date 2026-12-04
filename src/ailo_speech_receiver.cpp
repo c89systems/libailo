@@ -153,12 +153,18 @@ int receiver_state::turn(void *opaque, ailo_speech_event event,
 
   const auto previous = self.committed_bytes;
   const auto begin = input.find_first_not_of(' ', previous);
-  self.committed_bytes = event == AILO_SPEECH_FINAL ? 0 : end;
+  const bool emitted = begin < end;
+  if (emitted)
+    end = input.find_last_not_of(' ', end - 1) + 1;
+  // Keep the offset at the last emitted byte. A space before a held
+  // ideograph still separates the next fragment from this one.
+  self.committed_bytes = event == AILO_SPEECH_FINAL ? 0
+                         : emitted                  ? end
+                                                    : previous;
   self.last_speaker = speaker;
   self.last_flags = flags;
-  if (begin >= end)
+  if (!emitted)
     return self.sink(self.user, event, speaker, flags, "", 0);
-  end = input.find_last_not_of(' ', end - 1) + 1;
   if (!self.formatter) {
     if (previous && begin == previous)
       flags |= AILO_SPEECH_TURN_CONTIGUOUS;

@@ -69,11 +69,20 @@ samples=$(wc -c <"$work/voice.pcm")
 printf '%s\n' "$speech" "$voice" "$text" |
   timeout 90 "$build/ailo_server_audio_fixture" concurrent-default "$base" "$work/ca.pem" "$work/asr.f32"
 
-base64 -w0 -- "$root/tests/fixtures/media/red.jpg" >"$work/image.b64"
+image_pin="$root/tests/fixtures/rfdetr.json"
+image_url=$(jq -er '.image.url' "$image_pin")
+image_sha=$(jq -er '.image.sha256' "$image_pin")
+image_bytes=$(jq -er '.image.bytes' "$image_pin")
+curl --silent --show-error --fail --location --max-redirs 5 --max-time 60 \
+  --proto '=https' --proto-redir '=https' --max-filesize "$image_bytes" \
+  --output "$work/dog.jpeg" "$image_url"
+printf '%s  %s\n' "$image_sha" "$work/dog.jpeg" | sha256sum --strict -c -
+base64 -w0 -- "$work/dog.jpeg" >"$work/image.b64"
 jq -n --rawfile image "$work/image.b64" \
   '{model_id:"rfdetr/1",image:{type:"base64",value:$image},confidence:0.25}' >"$work/image.json"
 post "$text" /infer/object_detection --json "@$work/image.json" |
-  jq -e '.image.width == 32 and .image.height == 32 and (.predictions | type == "array")' >/dev/null
+  jq -e '.image.width == 720 and .image.height == 1280 and
+    any(.predictions[]; .class == "dog" and .width > 0 and .height > 0)' >/dev/null
 kill -TERM "$server"
 wait "$server"
 server=

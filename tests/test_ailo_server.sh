@@ -71,7 +71,8 @@ for invalid_model in org/model 'org\model' 'model:1' 'model?' 'model%' . ..; do
 done
 if [[ -n "$remote_sdk" && "$mode" == full ]]; then
   for fragment_mode in formatted silent complete truncated joined \
-      tail-aligned tail-partial tail-short ping peer-close finish-error slow-metadata; do
+      tail-aligned tail-partial tail-short ping peer-close blocked-ping blocked-close \
+      finish-error slow-metadata; do
     : >"$work/transcript-port"
     python3 "$(dirname "$0")/remote_transcript_fixture.py" "$work" "$fragment_mode" >"$work/server.log" 2>&1 &
     server=$!
@@ -347,7 +348,7 @@ if [[ -n "$tts_model" && -n "$audio_fixture" ]]; then
     --header 'Sec-WebSocket-Version: 13' \
     --header 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=='
   rg -Fxq 'Unsupported Speak query options' "$work/body"
-  "$audio_fixture" speak "wss://localhost:$port/v1/speak?encoding=linear16&sample_rate=24000&model=kokoro" "$work/ca.pem" <<<"$next_alice"
+  "$audio_fixture" speak "wss://localhost:$port/v1/speak?encoding=linear16&sample_rate=24000&mo%64el=%6Bokoro" "$work/ca.pem" <<<"$next_alice"
   "$audio_fixture" invalid "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$next_alice"
   "$audio_fixture" overload "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$next_alice"
   "$audio_fixture" drop "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$next_alice"

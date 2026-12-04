@@ -137,6 +137,52 @@ static int formatted_fragment(const char *url, const char *ca_file) {
   return 0;
 }
 
+#ifdef AILO_TEST_WS_BACKPRESSURE
+#include <curl/curl.h>
+
+static enum { idle, arm_write, pending_write, retry_write } write_stage;
+static int control_opcode;
+
+CURLcode __real_curl_ws_send(CURL *, const void *, size_t, size_t *, curl_off_t,
+                             unsigned int);
+CURLcode __real_curl_ws_recv(CURL *, void *, size_t, size_t *,
+                             const struct curl_ws_frame **);
+
+CURLcode __wrap_curl_ws_send(CURL *curl, const void *bytes, size_t size,
+                             size_t *sent, curl_off_t total,
+                             unsigned int flags) {
+  if ((write_stage == arm_write || write_stage == retry_write) &&
+      flags != CURLWS_BINARY) {
+    fputs("Control write overtook pending Opus frame\n", stderr);
+    abort();
+  }
+  if (write_stage == arm_write) {
+    write_stage = pending_write;
+    *sent = 0;
+    return CURLE_AGAIN;
+  }
+  if (write_stage == retry_write)
+    write_stage = idle;
+  return __real_curl_ws_send(curl, bytes, size, sent, total, flags);
+}
+
+CURLcode __wrap_curl_ws_recv(CURL *curl, void *bytes, size_t capacity,
+                             size_t *received,
+                             const struct curl_ws_frame **info) {
+  static struct curl_ws_frame frame;
+  if (write_stage != pending_write)
+    return __real_curl_ws_recv(curl, bytes, capacity, received, info);
+  if (capacity < 4)
+    return CURLE_TOO_LARGE;
+  write_stage = retry_write;
+  frame.flags = control_opcode;
+  frame.len = *received = control_opcode == CURLWS_PING ? 4 : 2;
+  memcpy(bytes, control_opcode == CURLWS_PING ? "idle" : "\x03\xe8", frame.len);
+  *info = &frame;
+  return CURLE_OK;
+}
+#endif
+
 static int finish_fragment(const char *url, const char *ca_file,
                            const char *mode) {
   ailo_remote_transcription_config config = {0};
@@ -159,6 +205,21 @@ static int finish_fragment(const char *url, const char *ca_file,
                                       &error) == AILO_OK);
   out.client = client;
   out.turn = 1;
+#ifdef AILO_TEST_WS_BACKPRESSURE
+  if (!strncmp(mode, "blocked-", 8)) {
+    const int close_during_write = !strcmp(mode, "blocked-close");
+    control_opcode = close_during_write ? CURLWS_CLOSE : CURLWS_PING;
+    write_stage = arm_write;
+    CHECK(client->push(client, pcm, AILO_TRANSCRIPTION_FRAME_SAMPLES, &error) ==
+          (close_during_write ? AILO_IO_FAILED : AILO_OK));
+    CHECK(write_stage == idle);
+    if (close_during_write) {
+      CHECK(strstr(error.message, "closed the stream"));
+      client->destroy(client);
+      return 0;
+    }
+  }
+#endif
   if (tail) {
     size_t count = sizeof(pcm) / sizeof(*pcm);
     if (!strcmp(mode, "tail-partial"))

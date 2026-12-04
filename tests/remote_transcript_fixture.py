@@ -34,6 +34,15 @@ def receive(request):
 
 def finish(peer, mode):
     with peer.makefile("rb") as request:
+        if mode in ("blocked-ping", "blocked-close"):
+            # The client fixture delivers control input during an unfinished
+            # audio write. The actual wire must complete that audio first.
+            opcode, payload = receive(request)
+            assert opcode == 0x82 and len(payload) > 1
+            if mode == "blocked-close":
+                assert receive(request) == (0x88, b"\x03\xe8")
+                return
+            assert receive(request) == (0x8a, b"idle")
         if mode == "ping":
             peer.settimeout(2)
             peer.sendall(b"\x89\x04idle")
