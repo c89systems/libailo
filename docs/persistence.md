@@ -71,14 +71,20 @@ records retain their original deadlines.
 Durable sync is enabled. Startup and a maintenance worker remove expired
 records and unreferenced storage objects; the worker runs every minute.
 Open snapshots and admitted transactions protect their referenced chunks.
-Pouch's background compaction reclaims obsolete log records. New conversations
-expire after 90 days (7,776,000 seconds) of inactivity. A newly committed,
-nonempty append resets that deadline from commit time. Reads, metadata updates,
-item deletions, empty appends, aborts and failed publication do not renew it.
-Expiry makes the entire conversation and its items unavailable at the deadline;
-startup/maintenance removes their metadata and unpinned payloads together.
-An admitted writer cannot revive a conversation that expires before publication.
-Already-open readers retain their immutable view until closed.
+New conversations expire after 90 days (7,776,000 seconds) of inactivity.
+Creation and committed nonempty appends set the deadline using the clock at
+the start of the commit. Reads, metadata updates, item deletions, empty
+appends, aborts and failed publication do not renew it. Libailo checks the
+old deadline again immediately before writing the shared commit marker. The
+Pouch SDK has no deadline precondition on that write, so a deadline can pass
+while the final write is in progress.
+
+Expiry makes the conversation and its items unavailable and releases their
+IDs for reuse. Startup and maintenance remove their metadata and unpinned
+payloads from the live store. Already-open readers retain their immutable view
+until closed. Pouch reclaims obsolete log records through compaction. In a
+quiet store, a small expired record can remain in the active segment until
+enough work accumulates to trigger compaction.
 
 Explicitly deleting a conversation instead retains a tombstone and its item
 archive without automatic expiry, preserving the existing deletion contract.
