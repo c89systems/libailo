@@ -27,6 +27,8 @@ constexpr size_t index_limit = 2 * 1024 * 1024;
 constexpr size_t descriptor_limit = 16 * 1024 * 1024;
 constexpr int item_protocol = 3;
 constexpr uint64_t conversation_retention = 90 * 24 * 60 * 60;
+constexpr char unknown_write[] =
+    "Pouch write outcome is unknown. Reopen the store";
 namespace fs = std::filesystem;
 [[noreturn]] void fail(const char *s, ailo_status status = AILO_IO_FAILED) {
   throw failure(status, s);
@@ -146,7 +148,7 @@ struct store {
   uint64_t now() const { return clock(); }
   void require_consistent() const {
     if (write_outcome_unknown)
-      fail("Pouch write outcome is unknown; reopen the store");
+      fail(unknown_write);
   }
   ~store();
   void initialize();
@@ -421,8 +423,12 @@ void store::put(const std::string &key, std::string_view text, const char *ns,
     lc_describe_res_cleanup(&observation);
     if (!settled || (!released && !published)) {
       write_outcome_unknown = true;
-      checked(observed, error);
-      require_consistent();
+      const std::unique_ptr<lc_error, decltype(&lc_error_cleanup)> cleanup(
+          &error, lc_error_cleanup);
+      std::string message = unknown_write;
+      if (observed != LC_OK && !absent && error.message && *error.message)
+        message += std::string(" (") + error.message + ")";
+      throw failure(AILO_IO_FAILED, message);
     }
     lc_error_cleanup(&error);
     if (!published) {
@@ -1350,6 +1356,7 @@ void repository_replay_key(const std::shared_ptr<void> &owner,
                            std::array<unsigned char, 32> &output) {
   auto s = static_cast<provider *>(owner.get())->get();
   std::lock_guard<std::mutex> lock(s->mutex);
+  s->require_consistent();
   if (!s->replay_key_loaded) {
     // Pouch encrypts this private metadata with the configured store key. Its
     // namespace keeps it outside the API record index and retention sweep.

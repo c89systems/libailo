@@ -961,6 +961,12 @@ void marker_deadline(const fs::path &work, const char *model) {
       r.state(t, 1);
       r.write(t, AILO_RECORD_OUTPUT, "{\"id\":\"idle\"}");
       r.commit(t);
+      void *pinned = nullptr;
+      std::array<unsigned char, 32> replay_key{};
+      if (when == failed_observation) {
+        pinned = r.open("idle", AILO_RECORD_CONVERSATION);
+        repository_replay_key(r.owner, replay_key);
+      }
       deadline = r.expiry("idle");
       time = deadline - 1;
       t = r.conversation("idle", 1, &response);
@@ -993,7 +999,8 @@ void marker_deadline(const fs::path &work, const char *model) {
           AILO_NOT_FOUND, AILO_CANCELLED, AILO_IO_FAILED,
           AILO_IO_FAILED, AILO_OK,        AILO_IO_FAILED};
       const auto *request = static_cast<ailo::client::state *>(client->state);
-      CHECK(commit_local_repository(t, request, nullptr) == expected[when]);
+      ailo_error diagnostic{};
+      CHECK(commit_local_repository(t, request, &diagnostic) == expected[when]);
       CHECK(!after_marker_acquire && !during_clock_read &&
             !after_marker_stage && !cancel_marker.load() &&
             marker_release_fault == release_fault::none &&
@@ -1001,6 +1008,10 @@ void marker_deadline(const fs::path &work, const char *model) {
       if (expected[when] != AILO_OK)
         r.api.abort(r.api.user_data, t);
       if (when == failed_observation) {
+        const std::string_view message = diagnostic.message;
+        CHECK(message.find("Reopen the store") != std::string_view::npos);
+        CHECK(message.find("injected Pouch observation failure") !=
+              std::string_view::npos);
         void *out = nullptr;
         ailo_u64 expiry{};
         CHECK(r.api.open(r.api.user_data, "tenant", AILO_RECORD_RESPONSE,
@@ -1010,6 +1021,21 @@ void marker_deadline(const fs::path &work, const char *model) {
         CHECK(r.api.reserve(r.api.user_data, &response, &out, nullptr) ==
                   AILO_IO_FAILED &&
               !out);
+        auto expect_fenced = [](auto work) {
+          bool fenced = false;
+          try {
+            work();
+          } catch (const failure &error) {
+            fenced = error.status == AILO_IO_FAILED &&
+                     std::string_view(error.what()).find("Reopen the store") !=
+                         std::string_view::npos;
+          }
+          CHECK(fenced);
+        };
+        expect_fenced([&] { repository_replay_key(r.owner, replay_key); });
+        expect_fenced([&] { collect_repository(r.owner); });
+        CHECK(r.read(pinned) == "{\"id\":\"idle\"}");
+        r.close(pinned);
       }
     }
     // Reopen before collection can remove the failed transaction's aliases.
