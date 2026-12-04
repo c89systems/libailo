@@ -79,12 +79,13 @@ deadline after acquiring the Pouch lease for the shared commit marker, before
 calling the update method. The Pouch SDK has no deadline precondition on that
 write, so a deadline can pass while the final write is in progress.
 
-Expiry makes the conversation and its items unavailable and releases their
-IDs for reuse. Startup and maintenance remove their metadata and unpinned
-payloads from the live store. Already-open readers retain their immutable view
-until closed. Pouch reclaims obsolete log records through compaction. In a
-quiet store, a small expired record can remain in the active segment until
-enough work accumulates to trigger compaction.
+Expiry makes the conversation and its items unavailable. A write that reuses
+an expired ID retires the old conversation and its archive first,
+once no active writer holds a reservation. Startup and maintenance remove the
+retired metadata and unpinned payloads from the live store. Already-open
+readers retain their immutable view until closed. Pouch reclaims obsolete log
+records through compaction. In a quiet store, a small expired record can remain
+in the active segment until enough work accumulates to trigger compaction.
 
 Explicitly deleting a conversation instead retains a tombstone and its item
 archive without automatic expiry, preserving the existing deletion contract.

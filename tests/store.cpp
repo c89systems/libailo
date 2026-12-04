@@ -909,6 +909,83 @@ void marker_deadline(const fs::path &work, const char *model) {
     r.commit(t);
   }
 }
+
+void archive_reuse_at_expiry(const fs::path &work) {
+  std::atomic<uint64_t> time{1000};
+  auto clock = [&] { return time.load(); };
+  auto config = ailo_openai_default_config();
+  const auto root = (work / "reuse-at-expiry").string();
+  const auto key = (work / "reuse-at-expiry-key/pouch.key").string();
+  config.state_directory = root.c_str();
+  config.encryption_key_file = key.c_str();
+  auto append = [](repository &r, void *tx, const char *item,
+                   const char *text) {
+    const std::string id = item;
+    r.state(tx, 1);
+    r.write(tx, AILO_RECORD_OUTPUT, "{}");
+    r.write(tx, AILO_RECORD_CONVERSATION_ITEMS,
+            "[{\"id\":\"" + id + "\",\"wire\":{\"type\":\"message\",\"id\":\"" +
+                id + "\",\"content\":\"" + text + "\"},\"canonical\":null}]");
+    r.commit(tx);
+  };
+  auto item_page = [](repository &r, const char *id,
+                      const char *item = nullptr) {
+    ailo_conversation_query query{"tenant", id, item, nullptr, 0, 0, 0};
+    void *page = nullptr;
+    CHECK(r.api.query(r.api.user_data, &query, &page, nullptr) == AILO_OK);
+    return page;
+  };
+  {
+    repository r(config, clock);
+    append(r, r.conversation("preflight-owner"), "from-preflight", "old item");
+    append(r, r.conversation("stream-owner"), "from-stream", "old item");
+    append(r, r.conversation("same-parent"), "old-item", "old item");
+    auto old = item_page(r, "preflight-owner", "from-preflight");
+    const auto deadline = r.expiry("preflight-owner");
+    const char *ids[] = {"from-preflight"};
+    const ailo_conversation_change reuse{"tenant",
+                                         "target",
+                                         AILO_CONVERSATION_CREATE,
+                                         {},
+                                         2 * 1024 * 1024,
+                                         nullptr,
+                                         nullptr,
+                                         ids,
+                                         1};
+    void *tx = nullptr;
+    time = deadline - 1;
+    CHECK(r.api.amend(r.api.user_data, &reuse, &tx, nullptr) ==
+              AILO_INVALID_ARGUMENT &&
+          !tx);
+    auto active = r.conversation("preflight-owner", 1);
+    time = deadline;
+    CHECK(r.missing("preflight-owner", AILO_RECORD_CONVERSATION));
+    CHECK(r.api.amend(r.api.user_data, &reuse, &tx, nullptr) ==
+              AILO_INVALID_ARGUMENT &&
+          !tx);
+    r.api.abort(r.api.user_data, active);
+    // Reuse is eligible as soon as the expired archive has no writer that
+    // could still be holding its reservation. No maintenance call intervenes.
+    CHECK(r.api.amend(r.api.user_data, &reuse, &tx, nullptr) == AILO_OK);
+    append(r, tx, "from-preflight", "new item");
+    CHECK(r.read(old).find("old item") != std::string::npos);
+    r.close(old);
+    append(r, r.conversation("stream-target"), "from-stream", "new item");
+    append(r, r.conversation("same-parent"), "new-item", "new item");
+  }
+  {
+    repository r(config, clock);
+    CHECK(r.missing("preflight-owner", AILO_RECORD_CONVERSATION));
+    CHECK(r.missing("stream-owner", AILO_RECORD_CONVERSATION));
+    for (const auto *id : {"target", "stream-target", "same-parent"}) {
+      auto page = item_page(r, id);
+      const auto contents = r.read(page);
+      CHECK(contents.find("new item") != std::string::npos &&
+            contents.find("old item") == std::string::npos);
+      r.close(page);
+    }
+  }
+}
 } // namespace
 extern "C" int __real_lc_client_open(const lc_client_config *, lc_client **,
                                      lc_error *);
@@ -941,6 +1018,7 @@ int main(int argc, char **argv) {
     nested_read(work);
     inactivity(work);
     marker_deadline(work, argv[2]);
+    archive_reuse_at_expiry(work);
     checkpoint_limit(work, argv[2]);
     chat_pages(work);
     chat_update_wire_limit(work, argv[2]);

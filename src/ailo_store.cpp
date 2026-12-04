@@ -156,6 +156,7 @@ struct store {
                const std::vector<std::string> & = {}, uint64_t = 0,
                const state *request = nullptr);
   void collect();
+  bool archive_id_in_use(const std::string &key);
   void pin(const std::shared_ptr<record> &r) { versions.push_back(r); }
   std::shared_ptr<record> find(const char *, int, const char *, uint64_t);
 };
@@ -622,6 +623,38 @@ void store::publish(const std::vector<std::shared_ptr<record>> &changed,
     chat_order.erase(where);
   chat_order.merge(chats);
 }
+
+bool store::archive_id_in_use(const std::string &key) {
+  const auto found = records.find(key);
+  if (found == records.end())
+    return false;
+  const auto &record = *found->second;
+  const auto parent =
+      record.protocol == item_protocol
+          ? records.find(
+                alias(record.ns, AILO_RECORD_CONVERSATION, record.parent))
+          : found;
+  if (parent == records.end() || !parent->second->expires ||
+      parent->second->expires > now() || reservations.count(parent->first))
+    return true;
+
+  // Only an expired family that conflicts with this ID needs retirement on
+  // admission. Use its ordered item range and publish the removals together.
+  // Previously admitted snapshots still pin their own descriptors and data.
+  const auto &conversation = *parent->second;
+  auto row = item_order.lower_bound({conversation.ns, conversation.id, 0});
+  const auto last =
+      item_order.upper_bound({conversation.ns, conversation.id, UINT64_MAX});
+  std::vector<std::string> retired{parent->first};
+  for (; row != last; ++row) {
+    if (reservations.count(row->second->alias))
+      return true;
+    retired.push_back(row->second->alias);
+  }
+  publish({}, retired);
+  return false;
+}
+
 store::store(std::string path, std::string key, std::function<uint64_t()> time)
     : root(std::move(path)), key_file(std::move(key)), clock(std::move(time)) {
   directory(root);
@@ -834,7 +867,7 @@ void complete(transaction &tx, const state *request) {
         child->protocol = item_protocol;
         child->ordinal = ++r.ordinal;
         const auto key = alias(r.ns, item_protocol, item.id);
-        if (s.records.count(key) || !new_ids.insert(key).second)
+        if (s.archive_id_in_use(key) || !new_ids.insert(key).second)
           fail("Conversation item IDs must be unique within the namespace",
                AILO_INVALID_ARGUMENT);
         if (s.reservations.count(key) && !tx.held.count(key))
@@ -1132,10 +1165,10 @@ std::shared_ptr<void> default_repository(const ailo_openai_config &config,
       std::lock_guard<std::mutex> lock(s->mutex);
       auto tx = begin(s, c->max_bytes);
       const auto key = alias(c->namespace_id, AILO_RECORD_CONVERSATION, c->id);
+      if (c->action == AILO_CONVERSATION_CREATE && s->archive_id_in_use(key))
+        fail("Conversation already exists", AILO_BUSY);
       tx->hold(key);
       if (c->action == AILO_CONVERSATION_CREATE) {
-        if (s->records.count(key))
-          fail("Conversation already exists", AILO_BUSY);
         tx->result = std::make_shared<record>();
         tx->result->ns = c->namespace_id;
         tx->result->id = c->id;
@@ -1152,7 +1185,7 @@ std::shared_ptr<void> default_repository(const ailo_openai_config &config,
       for (size_t n = 0; n < c->input_count; ++n) {
         const auto item =
             alias(c->namespace_id, item_protocol, c->input_ids[n]);
-        if (s->records.count(item))
+        if (s->archive_id_in_use(item))
           fail("Conversation item ID already exists", AILO_INVALID_ARGUMENT);
         tx->hold(item);
       }
