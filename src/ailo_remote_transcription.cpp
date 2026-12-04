@@ -214,6 +214,13 @@ struct receiver {
         event.kind = AILO_TRANSCRIPTION_TEXT;
         event.text = text.text.data();
         event.text_size = text.text.size();
+        const auto join = root.fields.find("join_previous");
+        if (join != root.fields.end()) {
+          if (join->second.kind != value::boolean)
+            malformed();
+          if (join->second.text == "true")
+            event.flags |= AILO_SPEECH_TURN_CONTIGUOUS;
+        }
       } else if (type == "Diarization") {
         const auto speaker = root.at("speaker").integer();
         const auto &overlap = root.at("overlap");

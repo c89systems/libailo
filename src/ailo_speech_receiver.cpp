@@ -9,6 +9,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstdint>
 #include <memory>
 
 namespace {
@@ -53,6 +54,32 @@ size_t previous_word_end(std::string_view text, size_t end) {
   return previous == std::string_view::npos ? 0 : previous + 1;
 }
 
+size_t previous_text_boundary(std::string_view text, size_t end) {
+  while (end && text[end - 1] == ' ')
+    --end;
+  for (size_t stop = end; stop;) {
+    size_t start = stop - 1;
+    while (start && (static_cast<unsigned char>(text[start]) & 0xc0) == 0x80)
+      --start;
+    const auto first = static_cast<unsigned char>(text[start]);
+    if (first == ' ')
+      break;
+    if (stop - start > 1 && stop - start <= 4) {
+      uint32_t scalar = first & (0x7fU >> (stop - start));
+      for (size_t i = start + 1; i < stop; ++i)
+        scalar = (scalar << 6) | (static_cast<unsigned char>(text[i]) & 63);
+      // These scripts commonly put multiple words in one space-free run.
+      // Keep one complete scalar of lookahead, and preserve the original join.
+      if ((scalar >= 0x2e80 && scalar <= 0x9fff) ||
+          (scalar >= 0x20000 && scalar <= 0x323af) ||
+          (scalar >= 0x0e00 && scalar <= 0x0e7f))
+        return stop == end ? start : stop;
+    }
+    stop = start;
+  }
+  return previous_word_end(text, end);
+}
+
 struct receiver_state {
   explicit receiver_state(ailo_speech_turn_sink sink, void *user)
       : sink(sink), user(user) {}
@@ -73,6 +100,7 @@ struct receiver_state {
   std::atomic<bool> busy{false};
   bool ended = false;
   size_t committed_bytes = 0;
+  unsigned last_speaker = 0, last_flags = 0;
   ailo_error callback_error{};
 };
 
@@ -94,18 +122,27 @@ int receiver_state::turn(void *opaque, ailo_speech_event event,
   auto &self = *static_cast<receiver_state *>(opaque);
   const std::string_view input{text, size};
   size_t end = size;
+  const auto pending_metadata = [&] {
+    if (!self.committed_bytes ||
+        (speaker == self.last_speaker && flags == self.last_flags))
+      return 1;
+    self.last_speaker = speaker;
+    self.last_flags = flags;
+    return self.sink(self.user, AILO_SPEECH_DELTA, speaker, flags, "", 0);
+  };
   if (event == AILO_SPEECH_INTERIM) {
     // Raw ASR snapshots extend within each turn, but the last word can
     // still gain subword tokens. Hold extra words for punctuation context.
     const size_t hold = self.formatter ? punctuation_lookahead_words : 1;
     for (size_t word = 0; word < hold; ++word)
-      end = previous_word_end(input, end);
+      end = self.formatter ? previous_word_end(input, end)
+                           : previous_text_boundary(input, end);
     if (end <= self.committed_bytes)
-      return 1;
+      return pending_metadata();
     // Batch subsequent punctuation calls when only one more word is ready.
     if (self.formatter && self.committed_bytes &&
         previous_word_end(input, end) <= self.committed_bytes)
-      return 1;
+      return pending_metadata();
     event = AILO_SPEECH_DELTA;
   }
   if (end < self.committed_bytes) {
@@ -114,14 +151,20 @@ int receiver_state::turn(void *opaque, ailo_speech_event event,
     return -1;
   }
 
-  const auto begin = input.find_first_not_of(' ', self.committed_bytes);
+  const auto previous = self.committed_bytes;
+  const auto begin = input.find_first_not_of(' ', previous);
   self.committed_bytes = event == AILO_SPEECH_FINAL ? 0 : end;
+  self.last_speaker = speaker;
+  self.last_flags = flags;
   if (begin >= end)
     return self.sink(self.user, event, speaker, flags, "", 0);
   end = input.find_last_not_of(' ', end - 1) + 1;
-  if (!self.formatter)
+  if (!self.formatter) {
+    if (previous && begin == previous)
+      flags |= AILO_SPEECH_TURN_CONTIGUOUS;
     return self.sink(self.user, event, speaker, flags, text + begin,
                      end - begin);
+  }
 
   // Reuse nearby committed words for classification without rendering them.
   size_t context = begin;

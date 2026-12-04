@@ -26,7 +26,9 @@ Bind `ailo_listen_ws_new` from `ailo/audio_ws.h` after upgrading
 `GET /v1/listen`. Send one raw mono Opus packet carrying 20 ms of audio
 per binary message. The handler sends JSON `Transcript` fragments,
 `Diarization` changes, and `TurnEnd` boundaries with a shared `turn_id`.
-Append transcript fragments with a space. Diarization reports `speaker`
+Append transcript fragments with a space unless the fragment has
+`join_previous: true`, which preserves words written without spaces.
+Diarization reports `speaker`
 and `overlap` separately. `KeepAlive` leaves the stream open and
 `CloseStream` flushes pending text before normal closure.
 

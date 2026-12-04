@@ -36,23 +36,28 @@ int transcription_state::turn(void *opaque, ailo_speech_event kind,
   auto &self = *static_cast<transcription_state *>(opaque);
   if (!size && !self.turn_open)
     return 1;
+  const auto attribution = flags & AILO_SPEECH_TURN_OVERLAP;
   if (self.diarize && (!self.turn_open || speaker != self.last_speaker ||
-                       flags != self.last_flags)) {
+                       attribution != self.last_flags)) {
     const ailo_transcription_event event{AILO_TRANSCRIPTION_DIARIZATION,
                                          self.turn_id,
                                          nullptr,
                                          0,
                                          speaker,
-                                         flags};
+                                         attribution};
     const int accepted = self.sink(self.user, &event);
     if (accepted <= 0)
       return accepted;
     self.last_speaker = speaker;
-    self.last_flags = flags;
+    self.last_flags = attribution;
   }
   if (size) {
-    const ailo_transcription_event event{
-        AILO_TRANSCRIPTION_TEXT, self.turn_id, text, size, 0, 0};
+    const ailo_transcription_event event{AILO_TRANSCRIPTION_TEXT,
+                                         self.turn_id,
+                                         text,
+                                         size,
+                                         0,
+                                         flags & AILO_SPEECH_TURN_CONTIGUOUS};
     const int accepted = self.sink(self.user, &event);
     if (accepted <= 0)
       return accepted;

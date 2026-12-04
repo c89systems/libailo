@@ -33,7 +33,10 @@ static int print(void *user, const ailo_transcription_event *event) {
   } else if (event->kind == AILO_TRANSCRIPTION_TURN_END) {
     out->new_speaker = 0;
   } else {
-    if (out->wrote && fputc(' ', stdout) == EOF)
+    if (out->wrote &&
+        ((out->labels && out->new_speaker) ||
+         !(event->flags & AILO_SPEECH_TURN_CONTIGUOUS)) &&
+        fputc(' ', stdout) == EOF)
       return -1;
     if (out->labels && out->new_speaker) {
       const int overlap = out->flags & AILO_SPEECH_TURN_OVERLAP;

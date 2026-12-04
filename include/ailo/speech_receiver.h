@@ -63,7 +63,9 @@ ailo_speech_receiver_config ailo_speech_receiver_default_config(void);
  * and its user state must remain valid until destroy. DELTA appends committed
  * text during a turn. FINAL appends its remaining text and closes the turn;
  * a boundary with no remaining text has size zero. Join nonempty fragments
- * with spaces. Punctuation holds a short right context before committing text.
+ * with spaces unless AILO_SPEECH_TURN_CONTIGUOUS is set. A zero-byte DELTA
+ * reports changed speaker metadata independently of text. Punctuation holds
+ * a short right context before committing text.
  * A stream failure or sink rejection ends the receiver. */
 ailo_status ailo_speech_receiver_new(const ailo_speech_receiver_config *,
                                      ailo_speech_turn_sink, void *,

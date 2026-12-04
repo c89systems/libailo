@@ -26,7 +26,8 @@ typedef struct ailo_transcription_event {
 } ailo_transcription_event;
 
 /* Events and UTF-8 bytes are borrowed during the call. Append TEXT with a
- * space between fragments. DIARIZATION, when enabled, describes the
+ * space between fragments unless AILO_SPEECH_TURN_CONTIGUOUS is set.
+ * DIARIZATION, when enabled, describes the
  * current turn and uses the speaker and overlap fields from speech.h.
  * TURN_END closes the current turn. Turn IDs start at 1 per session.
  * Return positive to accept, zero to cancel, or negative on failure. */

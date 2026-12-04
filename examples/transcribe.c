@@ -63,17 +63,20 @@ static int print_event(void *user, ailo_speech_event event, unsigned speaker,
   struct display *display = user;
   FILE *output = display->output;
   if (count) {
-    if ((display->committed && fputc(' ', output) == EOF) ||
-        (display->speaker_labels &&
-         (!display->open_turn || display->speaker != speaker ||
-          display->flags != flags) &&
-         print_label(output, speaker, flags) < 0) ||
+    const unsigned attribution = flags & AILO_SPEECH_TURN_OVERLAP;
+    const int label = display->speaker_labels &&
+                      (!display->open_turn || display->speaker != speaker ||
+                       display->flags != attribution);
+    if ((display->committed &&
+         (label || !(flags & AILO_SPEECH_TURN_CONTIGUOUS)) &&
+         fputc(' ', output) == EOF) ||
+        (label && print_label(output, speaker, attribution) < 0) ||
         fwrite(text, 1, count, output) != count || fflush(output) != 0)
       return -1;
     display->committed = 1;
     display->open_turn = 1;
     display->speaker = speaker;
-    display->flags = flags;
+    display->flags = attribution;
   }
   if (event == AILO_SPEECH_FINAL)
     display->open_turn = 0;

@@ -1,0 +1,178 @@
+/* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
+#include "ailo/audio_ws.h"
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <opus.h>
+#include <string>
+#include <vector>
+
+#define CHECK(condition)                                                       \
+  do {                                                                         \
+    if (!(condition)) {                                                        \
+      std::fprintf(stderr, "%d: %s\n", __LINE__, #condition);                  \
+      std::abort();                                                            \
+    }                                                                          \
+  } while (0)
+
+namespace {
+struct snapshot {
+  const char *text;
+  unsigned flags = 0;
+};
+struct recognizer {
+  ailo_speech_turn_sink sink = nullptr;
+  void *user = nullptr;
+  std::vector<snapshot> interim;
+  snapshot final;
+  size_t position = 0;
+} scripted;
+
+struct wire {
+  std::vector<std::string> events;
+  bool closed = false;
+  static int send(void *user, ailo_audio_ws_kind kind, const void *bytes,
+                  size_t size) {
+    auto &self = *static_cast<wire *>(user);
+    CHECK(kind == AILO_AUDIO_WS_TEXT && !self.closed);
+    try {
+      self.events.emplace_back(static_cast<const char *>(bytes), size);
+      return 1;
+    } catch (...) {
+      return -1;
+    }
+  }
+  static int close(void *user) {
+    static_cast<wire *>(user)->closed = true;
+    return 1;
+  }
+  bool saw(size_t index, const char *expected) const {
+    return index < events.size() &&
+           events[index].find(expected) != std::string::npos;
+  }
+};
+
+struct session {
+  wire output;
+  ailo_audio_ws *handle = nullptr;
+  ailo_error error{};
+  std::array<unsigned char, AILO_TRANSCRIPTION_MAX_PACKET_BYTES> opus;
+  size_t length = 0;
+  session(const char *fixture, bool diarize) {
+    int status = OPUS_OK;
+    const std::unique_ptr<OpusEncoder, decltype(&opus_encoder_destroy)> encoder(
+        opus_encoder_create(AILO_SPEECH_SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP,
+                            &status),
+        opus_encoder_destroy);
+    CHECK(status == OPUS_OK && encoder);
+    const std::array<opus_int16, AILO_TRANSCRIPTION_FRAME_SAMPLES> silence{};
+    const auto bytes = opus_encode(encoder.get(), silence.data(),
+                                   silence.size(), opus.data(), opus.size());
+    CHECK(bytes > 0);
+    length = static_cast<size_t>(bytes);
+    ailo_artifact_source source{};
+    source.local_path = fixture;
+    ailo_speech_receiver_config config{};
+    config.recognizer = &source;
+    config.enable_diarization = diarize;
+    config.diarization = &source;
+    const ailo_audio_ws_transport transport{&output, wire::send, wire::close};
+    CHECK(ailo_listen_ws_new(&config, &transport, &handle, &error) == AILO_OK);
+    CHECK(output.saw(0, "\"type\":\"Metadata\""));
+  }
+  ~session() { handle->destroy(handle); }
+  void packet() {
+    CHECK(handle->receive(handle, AILO_AUDIO_WS_BINARY, opus.data(), length,
+                          &error) == AILO_OK);
+  }
+  void finish() {
+    constexpr char close[] = "{\"type\":\"CloseStream\"}";
+    CHECK(handle->receive(handle, AILO_AUDIO_WS_TEXT, close, sizeof(close) - 1,
+                          &error) == AILO_OK);
+    CHECK(output.closed);
+  }
+};
+} // namespace
+
+// Supply exactly the recognizer snapshots needed to test text and metadata.
+// The production receiver, Opus decoder, and WebSocket adapter stay in use.
+extern "C" ailo_status
+__wrap_ailo_speech_model_open(const ailo_speech_model_config *,
+                              ailo_speech_model **out, ailo_error *) {
+  *out = reinterpret_cast<ailo_speech_model *>(&scripted);
+  return AILO_OK;
+}
+extern "C" void __wrap_ailo_speech_model_close(ailo_speech_model *) {}
+extern "C" ailo_status
+__wrap_ailo_speech_stream_open_turns(ailo_speech_model *,
+                                     const ailo_speech_turn_config *,
+                                     ailo_speech_turn_sink sink, void *user,
+                                     ailo_speech_stream **out, ailo_error *) {
+  scripted.sink = sink;
+  scripted.user = user;
+  *out = reinterpret_cast<ailo_speech_stream *>(&scripted);
+  return AILO_OK;
+}
+extern "C" ailo_status __wrap_ailo_speech_stream_push(ailo_speech_stream *,
+                                                      const float *, size_t,
+                                                      ailo_error *) {
+  CHECK(scripted.position < scripted.interim.size());
+  const auto &step = scripted.interim[scripted.position++];
+  CHECK(scripted.sink(scripted.user, AILO_SPEECH_INTERIM, 1, step.flags,
+                      step.text,
+                      std::char_traits<char>::length(step.text)) > 0);
+  return AILO_OK;
+}
+extern "C" ailo_status __wrap_ailo_speech_stream_finish(ailo_speech_stream *,
+                                                        ailo_error *) {
+  const auto &step = scripted.final;
+  CHECK(scripted.sink(scripted.user, AILO_SPEECH_FINAL, 1, step.flags,
+                      step.text,
+                      std::char_traits<char>::length(step.text)) > 0);
+  return AILO_OK;
+}
+extern "C" void __wrap_ailo_speech_stream_close(ailo_speech_stream *) {}
+
+int main(int argc, char **argv) {
+  CHECK(argc == 2);
+  {
+    scripted.interim = {{"你好世界"}, {"你好世界你好"}};
+    scripted.final = {"你好世界你好"};
+    session listen(argv[1], false);
+    listen.packet();
+    CHECK(listen.output.events.size() == 2 &&
+          listen.output.saw(1, "\"text\":\"你好世\"") &&
+          !listen.output.saw(1, "join_previous"));
+    listen.packet();
+    CHECK(listen.output.events.size() == 3 &&
+          listen.output.saw(2, "\"text\":\"界你\"") &&
+          listen.output.saw(2, "\"join_previous\":true"));
+    listen.finish();
+    CHECK(listen.output.events.size() == 5 &&
+          listen.output.saw(3, "\"text\":\"好\"") &&
+          listen.output.saw(3, "\"join_previous\":true") &&
+          listen.output.saw(4, "\"type\":\"TurnEnd\""));
+  }
+  {
+    scripted = {};
+    scripted.interim = {{"first second"},
+                        {"first second", AILO_SPEECH_TURN_OVERLAP}};
+    scripted.final = {"first second", AILO_SPEECH_TURN_OVERLAP};
+    session listen(argv[1], true);
+    listen.packet();
+    CHECK(listen.output.events.size() == 3 &&
+          listen.output.saw(1, "\"overlap\":false") &&
+          listen.output.saw(2, "\"text\":\"first\""));
+    listen.packet();
+    CHECK(listen.output.events.size() == 4 &&
+          listen.output.saw(3, "\"type\":\"Diarization\"") &&
+          listen.output.saw(3, "\"overlap\":true") &&
+          !listen.output.saw(3, "\"text\""));
+    listen.finish();
+    CHECK(listen.output.events.size() == 6 &&
+          listen.output.saw(4, "\"text\":\"second\"") &&
+          !listen.output.saw(4, "join_previous") &&
+          listen.output.saw(5, "\"type\":\"TurnEnd\""));
+  }
+}

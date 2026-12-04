@@ -67,6 +67,7 @@ ailo_status ailo_speech_stream_open_events_with_vad(
     ailo_speech_event_sink, void *user, ailo_speech_stream **, ailo_error *);
 
 #define AILO_SPEECH_TURN_OVERLAP 1U
+#define AILO_SPEECH_TURN_CONTIGUOUS 2U
 
 typedef struct ailo_speech_turn_config {
   const char *language;

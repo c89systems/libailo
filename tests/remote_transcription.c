@@ -30,9 +30,11 @@ static int observe(void *user, const ailo_transcription_event *event) {
   CHECK(ailo_remote_transcription_poll(out->client, 0, &error) == AILO_BUSY);
   CHECK(!event->turn_id.hi && event->turn_id.lo == out->turn);
   if (event->kind == AILO_TRANSCRIPTION_TEXT) {
-    CHECK(!event->speaker && !event->flags && event->text_size &&
+    CHECK(!event->speaker && !(event->flags & ~AILO_SPEECH_TURN_CONTIGUOUS) &&
+          event->text_size &&
           out->used + event->text_size + 2 < sizeof(out->text));
-    out->text[out->used++] = ' ';
+    if (!(event->flags & AILO_SPEECH_TURN_CONTIGUOUS))
+      out->text[out->used++] = ' ';
     for (i = 0; i < event->text_size; ++i)
       out->text[out->used++] = (char)tolower((unsigned char)event->text[i]);
     ++out->fragments;
@@ -143,6 +145,7 @@ static int finish_fragment(const char *url, const char *ca_file,
   struct observations out = {0};
   float pcm[AILO_TRANSCRIPTION_FRAME_SAMPLES] = {0};
   const int complete = !strcmp(mode, "complete");
+  const int joined = !strcmp(mode, "joined");
   const int truncated = !strcmp(mode, "truncated");
   const int tail = !strncmp(mode, "tail-", 5);
   const int server_closed =
@@ -178,8 +181,12 @@ static int finish_fragment(const char *url, const char *ca_file,
     CHECK(strstr(error.message, "before ending the last turn"));
   if (tail)
     CHECK(!strcmp(out.text, !strcmp(mode, "tail-short") ? " 1" : " 2"));
-  CHECK(out.fragments == (tail || complete || truncated ? 1U : 0U) &&
-        out.turn == (complete || tail ? 2U : 1U));
+  if (joined)
+    CHECK(!strcmp(out.text, " \xe4\xbd\xa0\xe5\xa5\xbd"));
+  CHECK(out.fragments == (joined                          ? 2U
+                          : tail || complete || truncated ? 1U
+                                                          : 0U) &&
+        out.turn == (complete || tail || joined ? 2U : 1U));
   client->destroy(client);
   return 0;
 }

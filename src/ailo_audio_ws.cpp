@@ -193,6 +193,10 @@ int session::transcript(void *user, const ailo_transcription_event *event) {
     switch (event->kind) {
     case AILO_TRANSCRIPTION_TEXT:
       writer.string("Transcript");
+      if (event->flags & AILO_SPEECH_TURN_CONTIGUOUS) {
+        writer.key("join_previous");
+        writer.boolean(true);
+      }
       writer.key("text");
       writer.string(std::string(event->text, event->text_size));
       break;

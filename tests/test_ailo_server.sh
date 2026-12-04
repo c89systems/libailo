@@ -58,7 +58,7 @@ for invalid_model in org/model 'org\model' 'model:1' 'model?' 'model%' . ..; do
   rg -Fq -- '--model-id must be one addressable URL path segment' "$work/invalid-model.log"
 done
 if [[ -n "$remote_sdk" ]]; then
-  for fragment_mode in formatted silent complete truncated \
+  for fragment_mode in formatted silent complete truncated joined \
       tail-aligned tail-partial tail-short ping peer-close finish-error slow-metadata; do
     : >"$work/transcript-port"
     python3 "$(dirname "$0")/remote_transcript_fixture.py" "$work" "$fragment_mode" >"$work/server.log" 2>&1 &

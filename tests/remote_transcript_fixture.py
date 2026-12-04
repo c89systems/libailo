@@ -52,6 +52,12 @@ def finish(peer, mode):
                 peer.sendall(frame(dict(type="Transcript", turn_id=1,
                                         text=str(packets)))
                              + frame(dict(type="TurnEnd", turn_id=1)))
+            elif mode == "joined":
+                peer.sendall(frame(dict(type="Transcript", turn_id=1,
+                                        text="你"))
+                             + frame(dict(type="Transcript", turn_id=1,
+                                          text="好", join_previous=True))
+                             + frame(dict(type="TurnEnd", turn_id=1)))
             elif mode in ("complete", "truncated"):
                 peer.sendall(frame(dict(type="Transcript", turn_id=1,
                                         text="Finished.")))
