@@ -15,6 +15,13 @@ tar -tzf "$archive" > "$work/entries"
 [[ -z $(LC_ALL=C sort "$work/entries" | uniq -d) ]] || { printf 'sdk-verify: duplicate archive entries\n' >&2; exit 1; }
 while IFS= read -r file; do
   [[ "$file" == "$name/"* && ! "$file" =~ (^|/)\.\.?(/|$) ]] || { printf 'sdk-verify: escaping/multiple archive root\n' >&2; exit 1; }
+  relative=${file#"$name/"}
+  case "/${relative,,}" in
+    /bin/ailo|*/libknurl*|*/libkore*|*/knurl/*|*/kore/*|*/knurl.pc|*/kore.pc|\
+      */knurl*.cmake|*/kore*.cmake|*/server-dependencies.json|/share/doc/ailo-server/*)
+      printf 'sdk-verify: unexpected server-only payload %s\n' "$relative" >&2
+      exit 1 ;;
+  esac
 done < "$work/entries"
 while IFS= read -r detail; do
   case "${detail:0:1}" in

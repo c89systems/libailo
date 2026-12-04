@@ -9,7 +9,14 @@ mode=("$@")
 mkdir -p "$root/build/tests" "$root/build/packaging"
 work=$(mktemp -d "$root/build/tests/packages.XXXXXXXX")
 stage=$(mktemp -d "$root/build/packaging/release-matrix.XXXXXXXX")
-trap 'cmake -E rm -r "$work" "$stage"' EXIT
+stale_preset="stale-server-${work##*.}"
+trap 'cmake -E rm -rf "$work" "$stage" "$root/build/$stale_preset"' EXIT
+repack() {
+  local parent=$1 name=$2 archive=$3
+  (cd "$parent/$name" && find . -type f ! -name PACKAGE-MANIFEST.sha256 -printf '%P\0' |
+    LC_ALL=C sort -z | xargs -0 sha256sum) >"$parent/$name/PACKAGE-MANIFEST.sha256"
+  tar -I 'gzip -1n' -cf "$archive" -C "$parent" "$name"
+}
 package_command() {
   env -u PRESET -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
     make -C "$root" --no-print-directory -n package "$@"
@@ -42,9 +49,20 @@ artifacts=("$name")
 stale_source=$name
 if [[ ${#mode[@]} -gt 0 ]]; then
   server="ailo-$version-x86_64-linux-musl.tar.gz"
+  server_dir=${server%.tar.gz}
   artifacts=("$server" "$name")
   stale_source=$server
   rg -Fq "Verified static server archive $server" "$work/standalone.log"
+  mkdir -p "$root/build/$stale_preset/install"
+  settings="$root/build/$preset/install/test-settings.txt"
+  cp "$settings" "$root/build/$stale_preset/install/test-settings.txt"
+  printf '{"libknurl":{"version":"v0.0.0"}}\n' >"$root/build/$stale_preset/install/server-dependencies.json"
+  if "$root/scripts/package.sh" --development --no-build --server --preset "$stale_preset" \
+      --output-directory "$work/stale" >"$work/result" 2>&1; then
+    printf 'package-test: stale configured server dependency inputs were accepted\n' >&2; exit 1
+  fi
+  rg -Fq 'stale server dependency inputs' "$work/result"
+  [[ ! -e "$work/stale" ]]
   if rg -Fq "Verified static server archive $server" "$work/staged.log"; then
     printf 'package-test: matrix packaging repeated the final server verification\n' >&2; exit 1
   fi
@@ -55,18 +73,37 @@ if [[ ${#mode[@]} -gt 0 ]]; then
   rg -q 'stale or unlisted' "$work/result"
   mkdir "$work/server-privacy"
   tar -xzf "$work/first/$server" -C "$work/server-privacy"
-  payload="$work/server-privacy/${server%.tar.gz}"
+  payload="$work/server-privacy/$server_dir"
   printf '\n/home/fixture-builder/project/server.cpp\n' >>"$payload/share/doc/ailo-server/README.md"
   printf '\0/home/fixture-builder/project/server.cpp\0' >>"$payload/bin/ailo"
-  (cd "$payload" && find . -type f ! -name PACKAGE-MANIFEST.sha256 -printf '%P\0' |
-    LC_ALL=C sort -z | xargs -0 sha256sum) >"$payload/PACKAGE-MANIFEST.sha256"
-  tar -I 'gzip -1n' -cf "$work/server-privacy/$server" -C "$work/server-privacy" "${server%.tar.gz}"
+  repack "$work/server-privacy" "$server_dir" "$work/server-privacy/$server"
   if "$root/scripts/verify_server_archive.sh" "$work/server-privacy/$server" >"$work/result" 2>&1; then
     printf 'package-test: server containing workstation paths was accepted\n' >&2; exit 1
   fi
   rg -q 'foreign workstation path' "$work/result"
   rg -q '/bin/ailo$' "$work/result"
   rg -q '/share/doc/ailo-server/README.md$' "$work/result"
+
+  mkdir "$work/server-probe" "$work/sdk-leak"
+  tar -xzf "$work/first/$server" -C "$work/server-probe"
+  cc=$(sed -n 's/^cc=//p' "$settings")
+  sysroot=$(sed -n 's/^sysroot=//p' "$settings")
+  printf '#include <stdio.h>\nint main(void) { return puts("%s") == EOF; }\n' "$version" |
+    "$cc" --sysroot="$sysroot" -static -s -xc - -o "$work/server-probe/$server_dir/bin/ailo"
+  repack "$work/server-probe" "$server_dir" "$work/server-probe/$server"
+  if "$root/scripts/verify_server_archive.sh" "$work/server-probe/$server" >"$work/result" 2>&1; then
+    printf 'package-test: an unrelated static version probe was accepted as the server\n' >&2; exit 1
+  fi
+  rg -Fq 'executable does not match the musl build inputs' "$work/result"
+
+  sdk_dir=${name%.tar.gz}
+  tar -xzf "$work/first/$name" -C "$work/sdk-leak"
+  printf 'fixture Knurl library\n' >"$work/sdk-leak/$sdk_dir/lib/libknurl.a"
+  repack "$work/sdk-leak" "$sdk_dir" "$work/sdk-leak/$name"
+  if "$root/scripts/verify_sdk_archive.sh" "$work/sdk-leak/$name" >"$work/result" 2>&1; then
+    printf 'package-test: server-only dependency was accepted in the SDK\n' >&2; exit 1
+  fi
+  rg -Fq 'unexpected server-only payload lib/libknurl.a' "$work/result"
 fi
 for artifact in "${artifacts[@]}"; do cmp "$work/first/$artifact" "$stage/$artifact"; done
 printf '%s\n' "${artifacts[@]}" > "$work/artifacts"

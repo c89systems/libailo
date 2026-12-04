@@ -3,6 +3,24 @@ get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 string(RANDOM LENGTH 12 ALPHABET abcdef0123456789 random)
 set(work "${root}/build/tests/drivers-${random}")
 file(MAKE_DIRECTORY "${work}")
+if(AILO_TEST_TARGET MATCHES "^(x86_64|aarch64)-linux-(gnu|musl)$")
+  file(MAKE_DIRECTORY "${work}/assembler")
+  file(WRITE "${work}/assembler/CMakeLists.txt" [=[
+cmake_minimum_required(VERSION 3.24)
+project(ailo_assembler LANGUAGES ASM)
+if(NOT CMAKE_ASM_COMPILER STREQUAL CMAKE_C_COMPILER)
+  message(FATAL_ERROR "Assembler did not come from the pinned compiler collection")
+endif()
+]=])
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env "ASM=${CMAKE_COMMAND}"
+    "${CMAKE_COMMAND}" -S "${work}/assembler" -B "${work}/assembler-build"
+    "-DCMAKE_TOOLCHAIN_FILE=${root}/cmake/AiloToolchain.cmake"
+    "-DAILO_TARGET_ID=${AILO_TEST_TARGET}"
+    RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+  if(NOT result EQUAL 0)
+    message(FATAL_ERROR "Pinned assembler selection failed: ${output}${error}")
+  endif()
+endif()
 file(READ "${root}/CMakePresets.json" presets)
 string(JSON preset_version GET "${presets}" version)
 if(preset_version GREATER 5)

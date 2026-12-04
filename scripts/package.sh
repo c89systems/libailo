@@ -88,6 +88,11 @@ if [[ "$server_mode" != none && "$target" != x86_64-linux-musl ]]; then
   printf 'package: the ailo server requires x86_64-linux-musl\n' >&2
   exit 2
 fi
+if [[ "$server_mode" != none ]] &&
+    ! cmp -s "$root/cmake/server-dependencies.json" "$binary/install/server-dependencies.json"; then
+  printf 'package: stale server dependency inputs; rebuild the selected preset with --server\n' >&2
+  exit 2
+fi
 mkdir -p "$root/build/packaging" "$output_directory"
 work=$(mktemp -d "$root/build/packaging/products.XXXXXXXX")
 trap 'cmake -E rm -rf "$work"' EXIT
@@ -95,13 +100,19 @@ epoch=${SOURCE_DATE_EPOCH:-0}
 [[ "$epoch" =~ ^[0-9]+$ ]] || { printf 'package: invalid SOURCE_DATE_EPOCH\n' >&2; exit 2; }
 archives=()
 pack() {
-  local product=$1 component=$2 name prefix file
+  local product=$1 component=$2 name prefix file server_input expected_server_info
   name="$product-$version-$target"
   prefix="$work/$name"
   cmake --install "$binary" --prefix "$prefix" --component "$component" >"$work/$product-install.log"
   if [[ "$component" == ailo-server ]]; then
     [[ -x "$prefix/bin/ailo" ]] ||
       { printf 'package: build the selected preset with --server first\n' >&2; exit 2; }
+    server_input=$(sha256sum -- "$prefix/share/ailo/server-dependencies.json")
+    expected_server_info=$(printf 'target=%s\nserver_dependencies_sha256=%s' "$target" "${server_input%% *}")
+    if [[ $("$prefix/bin/ailo" --build-info) != "$expected_server_info" ]]; then
+      printf 'package: server executable does not match configured build inputs; rebuild the preset\n' >&2
+      exit 2
+    fi
     "$strip_tool" --strip-unneeded "$prefix/bin/ailo"
   else
     while IFS= read -r -d '' file; do

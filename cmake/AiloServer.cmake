@@ -26,11 +26,16 @@ if(AILO_BUILD_SERVER)
   set_target_properties(ailo_server PROPERTIES OUTPUT_NAME ailo)
   target_compile_features(ailo_server PRIVATE cxx_std_17)
   target_compile_options(ailo_server PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  file(SHA256 "${server_lock}" server_lock_sha)
+  target_compile_definitions(ailo_server PRIVATE
+    AILO_SERVER_TARGET="${AILO_TARGET_ID}" AILO_SERVER_LOCK_SHA="${server_lock_sha}")
   target_link_libraries(ailo_server PRIVATE ailo_static knurl::static OpenSSL::Crypto)
   target_link_options(ailo_server PRIVATE -static)
   if(AILO_INSTALL)
+    configure_file("${server_lock}" "${CMAKE_CURRENT_BINARY_DIR}/install/server-dependencies.json" COPYONLY)
     install(TARGETS ailo_server RUNTIME DESTINATION bin COMPONENT ailo-server)
-    install(FILES "${server_lock}" DESTINATION share/ailo COMPONENT ailo-server)
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/server-dependencies.json"
+      DESTINATION share/ailo COMPONENT ailo-server)
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/install/dependencies.json"
       DESTINATION share/ailo RENAME sdk-dependencies.json COMPONENT ailo-server)
     install(FILES LICENSE server/README.md DESTINATION share/doc/ailo-server COMPONENT ailo-server)

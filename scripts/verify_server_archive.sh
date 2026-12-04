@@ -12,7 +12,12 @@ version=${BASH_REMATCH[1]}
 
 mkdir -p "$root/build/packaging"
 work=$(mktemp -d "$root/build/packaging/verify-server.XXXXXXXX")
-trap 'cmake -E rm -rf "$work"' EXIT
+server=
+cleanup() {
+  if [[ -n "$server" ]]; then kill -TERM "$server" 2>/dev/null || :; wait "$server" || :; fi
+  cmake -E rm -rf "$work"
+}
+trap cleanup EXIT
 tar -tzf "$archive" >"$work/entries"
 tar -tvzf "$archive" >"$work/details"
 [[ -z $(LC_ALL=C sort "$work/entries" | uniq -d) ]] ||
@@ -63,4 +68,41 @@ elf=$("$readelf" -W -h -l -d "$binary")
   { printf 'server-verify: expected a static x86-64 executable\n' >&2; exit 1; }
 "$root/scripts/verify_install_privacy.sh" --server "$payload" "$readelf"
 [[ $("$binary" --version) == "$version" ]]
+server_input=$(sha256sum -- "$payload/share/ailo/server-dependencies.json")
+if [[ $("$binary" --build-info) != \
+      "$(printf 'target=%s\nserver_dependencies_sha256=%s' "$target" "${server_input%% *}")" ]]; then
+  printf 'server-verify: executable does not match the musl build inputs\n' >&2
+  exit 1
+fi
+
+# Exercise the exact packaged listener and native Bearer store on loopback.
+# Model discovery is metadata-only and never downloads weights.
+source "$root/tests/tls_fixture.sh"
+ailo_test_tls "$work"
+"$binary" key init "$work/auth"
+token=$("$binary" key set "$work/auth" package-check)
+"$binary" serve --port 0 --tls-cert "$work/cert.pem" --tls-key "$work/key.pem" \
+  --auth-store "$work/auth" --state-dir "$work/state" --store-key "$work/pouch.key" \
+  --offline >"$work/port" 2>"$work/serve.log" &
+server=$!
+for ((attempt=0; attempt<100; ++attempt)); do
+  [[ ! -s "$work/port" ]] || break
+  kill -0 "$server" || break
+  sleep 0.05
+done
+if ! read -r program listening on port_label port <"$work/port" ||
+    [[ "$program $listening $on $port_label" != 'ailo listening on port' ||
+       ! "$port" =~ ^[0-9]+$ ]]; then
+  cat "$work/serve.log" >&2
+  printf 'server-verify: packaged HTTPS listener failed to start\n' >&2
+  exit 1
+fi
+printf 'header = "Authorization: Bearer %s"\n' "$token" |
+  curl --silent --show-error --fail --noproxy '*' --cacert "$work/ca.pem" \
+    --resolve "localhost:$port:127.0.0.1" --max-time 10 --config - \
+    "https://localhost:$port/v1/models" |
+  jq -e 'any(.data[]; .id == "ailo")' >/dev/null
+kill -TERM "$server"
+wait "$server"
+server=
 printf 'Verified static server archive %s.tar.gz\n' "$name"

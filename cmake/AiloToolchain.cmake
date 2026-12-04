@@ -26,7 +26,7 @@ foreach(key cc cxx ld ar ranlib strip nm objcopy objdump addr2line readelf sysro
   endif()
   set(bootlin_${key} "${CMAKE_MATCH_2}")
 endforeach()
-foreach(pair "C_COMPILER;cc" "CXX_COMPILER;cxx" "LINKER;ld" "AR;ar" "RANLIB;ranlib" "STRIP;strip" "NM;nm" "OBJCOPY;objcopy" "OBJDUMP;objdump" "ADDR2LINE;addr2line" "READELF;readelf")
+foreach(pair "C_COMPILER;cc" "CXX_COMPILER;cxx" "ASM_COMPILER;cc" "LINKER;ld" "AR;ar" "RANLIB;ranlib" "STRIP;strip" "NM;nm" "OBJCOPY;objcopy" "OBJDUMP;objdump" "ADDR2LINE;addr2line" "READELF;readelf")
   list(GET pair 0 cmake_key)
   list(GET pair 1 key)
   set(CMAKE_${cmake_key} "${bootlin_${key}}" CACHE FILEPATH "Pinned Bootlin tool" FORCE)

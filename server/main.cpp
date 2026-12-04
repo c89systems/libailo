@@ -16,6 +16,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifdef __GLIBC__
+#error "The standalone ailo server requires the musl toolchain"
+#endif
+
 namespace ailo::server {
 namespace {
 void usage(FILE *output) {
@@ -25,7 +29,8 @@ void usage(FILE *output) {
       "  ailo key init STORE\n"
       "  ailo key set STORE ID    Create or replace this client's key\n"
       "  ailo key revoke STORE ID\n"
-      "  ailo --version\n\n"
+      "  ailo --version\n"
+      "  ailo --build-info\n\n"
       "Serve options:\n"
       "  --bind ADDRESS --port PORT --tls-name DOMAIN\n"
       "  --auth-store DIRECTORY (default ./auth-state)\n"
@@ -357,6 +362,11 @@ int main(int argc, char **argv) {
   }
   if (argc == 2 && command == "--version") {
     std::puts(AILO_VERSION);
+    return 0;
+  }
+  if (argc == 2 && command == "--build-info") {
+    std::printf("target=%s\nserver_dependencies_sha256=%s\n",
+                AILO_SERVER_TARGET, AILO_SERVER_LOCK_SHA);
     return 0;
   }
   knurl_error error{};
