@@ -91,6 +91,64 @@ static int concurrent_test(const ailo_tts_model *model, const char *text,
          right.out.digest == expected->digest;
 }
 
+static int fragmentation_test(const ailo_tts_model *model) {
+  const char sentence[] = "Good morning. ";
+  const char next[] = "The sky is blue today. ";
+  char joined[sizeof(sentence) + sizeof(next)];
+  ailo_tts_stream_config options = {0};
+  ailo_error error;
+  audio result[2] = {{0}, {0}};
+  unsigned split;
+  options.speed = 1.5f;
+  snprintf(joined, sizeof(joined), "%s%s", sentence, next);
+  for (split = 0; split < 2; ++split) {
+    ailo_tts_stream *stream = NULL;
+    int ok =
+        ailo_tts_stream_open(model, &options, sink, &result[split], &stream,
+                             &error) == AILO_OK &&
+        stream->push(stream, split ? sentence : joined,
+                     strlen(split ? sentence : joined), &error) == AILO_OK &&
+        (!split ||
+         (result[split].count &&
+          stream->push(stream, next, strlen(next), &error) == AILO_OK)) &&
+        stream->finish(stream, &error) == AILO_OK;
+    ailo_tts_stream_close(stream);
+    if (!check(ok, "Two-sentence synthesis failed", &error))
+      return 0;
+  }
+  return check(result[0].count && result[0].count == result[1].count &&
+                   result[0].digest == result[1].digest,
+               "Batching two terminated sentences changed their PCM", NULL);
+}
+
+static int terminator_test(const ailo_tts_model *model) {
+  ailo_error error;
+  char block[512];
+  unsigned split, i;
+  for (split = 0; split < 2; ++split) {
+    ailo_tts_stream *stream = NULL;
+    audio out = {0};
+    int ok = ailo_tts_stream_open(model, NULL, sink, &out, &stream, &error) ==
+             AILO_OK;
+    memset(block, ' ', sizeof(block));
+    memcpy(block, "Hello", 5);
+    for (i = 0; ok && i < 8192 / sizeof(block); ++i) {
+      ok = stream->push(stream, block, sizeof(block), &error) == AILO_OK;
+      memset(block, ' ', 5);
+    }
+    ok = ok && !out.count &&
+         stream->push(stream, ". ", split ? 1 : 2, &error) == AILO_OK &&
+         (!split ||
+          (!out.count && stream->push(stream, " ", 1, &error) == AILO_OK)) &&
+         out.count > 0 && stream->finish(stream, &error) == AILO_OK;
+    ailo_tts_stream_close(stream);
+    if (!check(ok, "Pending limit depends on sentence terminator fragments",
+               &error))
+      return 0;
+  }
+  return 1;
+}
+
 static int artifact_test(const char *cache, const char *digest,
                          const char *operation) {
   ailo_tts_model_config config = {0};
@@ -425,7 +483,9 @@ static int run(int argc, char **argv) {
                                    AILO_INVALID_ARGUMENT,
              "Did not bound unfinished text", &error))
     goto done;
-  ok = 1;
+  ailo_tts_stream_close(stream);
+  stream = NULL;
+  ok = fragmentation_test(model) && terminator_test(model);
 done:
   ailo_tts_stream_close(stream);
   if (model)

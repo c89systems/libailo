@@ -1,0 +1,175 @@
+Drain complete sentences separately and cancel long Kokoro CPU work.
+
+diff --git a/src/engine.cpp b/src/engine.cpp
+index 5c88cf4..cfd8aac 100644
+--- a/src/engine.cpp
++++ b/src/engine.cpp
+@@ -376,7 +376,14 @@ size_t sentence_cut(const std::string &t, bool final) {
+                 while (j < t.size() && (t[j] == ' ' || t[j] == '\t' || t[j] == '\n' || t[j] == '\r')) ++j;
+                 // многоточие "..." и "?!" не рвём посередине: знак конца сливается со следующим знаком
+                 const bool glued = !full && j == i + len && j < t.size() && (t[j] == '.' || t[j] == '!' || t[j] == '?');
+-                if (!glued) best = j;
++                if (!glued) {
++#ifdef VOX_KOKORO_ONLY
++                    // Give each complete sentence to the model on its own.
++                    return j;
++#else
++                    best = j;
++#endif
++                }
+             }
+         }
+         i += len;
+@@ -1362,11 +1369,8 @@ VOX_API vox_status vox_session_feed_text(vox_session *s, const char *utf8) {
+         s->pending += utf8;
+         s->last_feed = std::chrono::steady_clock::now();
+         s->idle_armed = true;
++#ifndef VOX_KOKORO_ONLY
+         commit_pending(s, false);
+-#ifdef VOX_KOKORO_ONLY
+-        // Leave sentence boundaries to the model and bound unfinished input.
+-        if (s->pending.size() > 8192)
+-            fail(VOX_ERR_ARG, "Kokoro unfinished text exceeds 8192 bytes");
+ #endif
+     });
+ }
+@@ -1426,10 +1430,11 @@ VOX_API vox_status vox_session_pull(vox_session *s, float *out, size_t cap, size
+     const auto t_start = std::chrono::steady_clock::now();
+     vox_status st = guard([&] {
+         if (!s || !out || !cap) fail(VOX_ERR_ARG, "session, buffer and capacity are required");
+-        PoolScope scope(s->e->pool.get());
++        PoolScope scope(s->e->pool.get(), &s->cancelled);
+         if (s->cancelled.load()) fail(VOX_ERR_CANCELLED, "session cancelled");
+         check_idle(s);
+         for (;;) {
++            if (s->cancelled.load(std::memory_order_relaxed)) fail(VOX_ERR_CANCELLED, "session cancelled");
+             // a segment that got no text (a pause or a tag right before the next one): nothing to synthesize
+             if (!s->finished && inner_ended(s) && !s->active_has_text && !s->inflight.valid() && s->buffered == 0) {
+                 s->finished = s->flushed = true;
+@@ -1445,6 +1450,16 @@ VOX_API vox_status vox_session_pull(vox_session *s, float *out, size_t cap, size
+                 if (s->pcm.size() > before) continue;
+                 if (done) { if (next_segment(s)) continue; result = VOX_DONE; return; }
+                 if (inner_ended(s)) continue;   // текст весь: кусок без звука, модель идёт дальше сама
++#ifdef VOX_KOKORO_ONLY
++                // The backend finished its previous sentence. Pull the next
++                // one only after the caller has consumed that sentence's PCM.
++                if (commit_pending(s, false)) continue;
++                constexpr size_t limit = 8192;
++                if (s->pending.size() > limit &&
++                    (s->pending.size() > limit + 3 ||
++                     s->pending.find_first_not_of(".?!", limit) != std::string::npos))
++                    fail(VOX_ERR_ARG, "Kokoro unfinished text exceeds 8192 bytes");
++#endif
+                 result = VOX_AGAIN;  // ждёт текст
+                 return;
+             }
+diff --git a/src/kernels.cpp b/src/kernels.cpp
+index 282e4f1..1a775a3 100644
+--- a/src/kernels.cpp
++++ b/src/kernels.cpp
+@@ -59,14 +59,22 @@ public:
+         }
+     }
+ 
+-    void run(int64_t total, int64_t grain, const std::function<void(int64_t, int64_t)> &fn) {
+-        if (n_ == 1 || total <= grain) { fn(0, total); return; }
++    void run(int64_t total, int64_t grain, const std::function<void(int64_t, int64_t)> &fn,
++             const std::atomic<bool> *cancelled) {
++        grain = std::max<int64_t>(1, grain);
++        if (n_ == 1 || total <= grain) {
++            if (!cancelled) { fn(0, total); return; }
++            for (int64_t start = 0; start < total && !cancelled->load(std::memory_order_relaxed); start += grain)
++                fn(start, std::min(total, start + grain));
++            return;
++        }
+         std::lock_guard<std::mutex> run(run_mu_);  // один параллельный запуск за раз (сессии из разных потоков ждут очереди)
+         {
+             std::lock_guard<std::mutex> lk(mu_);
+             fn_ = &fn;
+             total_ = total;
+-            grain_ = std::max<int64_t>(1, grain);
++            grain_ = grain;
++            cancelled_ = cancelled;
+             next_.store(0);
+             active_.store(n_ - 1);
+             job_id_.fetch_add(1, std::memory_order_release);
+@@ -83,6 +91,7 @@ public:
+ private:
+     void work() {
+         for (;;) {
++            if (cancelled_ && cancelled_->load(std::memory_order_relaxed)) return;
+             int64_t b = next_.fetch_add(grain_);
+             if (b >= total_) return;
+             (*fn_)(b, std::min(total_, b + grain_));
+@@ -137,6 +146,7 @@ private:
+     std::mutex mu_, run_mu_;
+     std::condition_variable cv_start_, cv_done_;
+     const std::function<void(int64_t, int64_t)> *fn_ = nullptr;
++    const std::atomic<bool> *cancelled_ = nullptr;
+     int64_t total_ = 0, grain_ = 1;
+     std::atomic<int64_t> next_{0};
+     std::atomic<int> active_{0};
+@@ -147,6 +157,7 @@ private:
+ 
+ namespace {
+ thread_local ThreadPool *t_pool = nullptr;
++thread_local const std::atomic<bool> *t_cancelled = nullptr;
+ ThreadPool &global_pool() {
+     static ThreadPool *p = [] {
+         unsigned hc = std::thread::hardware_concurrency();
+@@ -161,8 +172,12 @@ std::shared_ptr<ThreadPool> make_thread_pool(int threads, const CpuTuning &tune)
+     if (threads <= 0) { unsigned hc = std::thread::hardware_concurrency(); threads = hc ? int(hc) : 1; }
+     return std::make_shared<ThreadPool>(threads, tune);
+ }
+-PoolScope::PoolScope(ThreadPool *p) : prev_(t_pool) { if (p) t_pool = p; }
+-PoolScope::~PoolScope() { t_pool = prev_; }
++PoolScope::PoolScope(ThreadPool *p, const std::atomic<bool> *cancelled)
++    : prev_(t_pool), prev_cancelled_(t_cancelled) {
++    if (p) t_pool = p;
++    if (cancelled) t_cancelled = cancelled;
++}
++PoolScope::~PoolScope() { t_pool = prev_; t_cancelled = prev_cancelled_; }
+ 
+ void set_num_threads(int n) {
+     if (n <= 0) { unsigned hc = std::thread::hardware_concurrency(); n = hc ? int(hc) : 1; }
+@@ -172,7 +187,11 @@ int num_threads() { return cur_pool().size(); }
+ 
+ void parallel_for(int64_t total, int64_t grain, const std::function<void(int64_t, int64_t)> &fn) {
+     if (total <= 0) return;
+-    cur_pool().run(total, grain, fn);
++    cur_pool().run(total, grain, fn, t_cancelled);
++    // Let workers leave their current range and join without throwing.
++    // Propagate cancellation on the pull thread before it uses partial output.
++    if (t_cancelled && t_cancelled->load(std::memory_order_relaxed))
++        fail(VOX_ERR_CANCELLED, "session cancelled");
+ }
+ 
+ // ====================== базовые ядра ======================
+diff --git a/src/kernels.hpp b/src/kernels.hpp
+index 9246438..0e009a9 100644
+--- a/src/kernels.hpp
++++ b/src/kernels.hpp
+@@ -1,6 +1,7 @@
+ #pragma once
+ // Вычислительные ядра (CPU, float32). Веса могут лежать в F32/F16/BF16/Q8 и читаются
+ // прямо из mmap; вычисления всегда в float32.
++#include <atomic>
+ #include <cmath>
+ #include <cstdint>
+ #include <cstring>
+@@ -27,13 +28,14 @@ std::shared_ptr<ThreadPool> make_thread_pool(int threads, const CpuTuning &tune
+ // Внутри PoolScope parallel_for этого потока использует указанный пул (nullptr — оставляет текущий).
+ class PoolScope {
+ public:
+-    explicit PoolScope(ThreadPool *p);
++    explicit PoolScope(ThreadPool *p, const std::atomic<bool> *cancelled = nullptr);
+     ~PoolScope();
+     PoolScope(const PoolScope &) = delete;
+     PoolScope &operator=(const PoolScope &) = delete;
+ 
+ private:
+     ThreadPool *prev_;
++    const std::atomic<bool> *prev_cancelled_;
+ };
+ // fn(begin, end) вызывается для непересекающихся диапазонов, покрывающих [0, total)
+ void parallel_for(int64_t total, int64_t grain, const std::function<void(int64_t, int64_t)> &fn);

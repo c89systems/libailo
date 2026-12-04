@@ -109,6 +109,7 @@ vendor/vox/patches/0001-guard-glibc-cpu-dispatch.patch
 vendor/vox/patches/0002-embed-kokoro-only.patch
 vendor/vox/patches/0003-synchronize-kokoro-metrics.patch
 vendor/vox/patches/0004-join-workers-on-startup-failure.patch
+vendor/vox/patches/0005-stream-sentences-and-cancel-cpu-work.patch
 vendor/vox/patches/series
 vendor/licenses/pipewire-chromiumos.txt
 vendor/licenses/pipewire-webkit.txt
