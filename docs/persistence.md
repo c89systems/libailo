@@ -75,9 +75,9 @@ New conversations expire after 90 days (7,776,000 seconds) of inactivity.
 Creation and committed nonempty appends set the deadline using the clock at
 the start of the commit. Reads, metadata updates, item deletions, empty
 appends, aborts and failed publication do not renew it. Libailo checks the
-old deadline again immediately before writing the shared commit marker. The
-Pouch SDK has no deadline precondition on that write, so a deadline can pass
-while the final write is in progress.
+deadline after acquiring the Pouch lease for the shared commit marker, before
+calling the update method. The Pouch SDK has no deadline precondition on that
+write, so a deadline can pass while the final write is in progress.
 
 Expiry makes the conversation and its items unavailable and releases their
 IDs for reuse. Startup and maintenance remove their metadata and unpinned

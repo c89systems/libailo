@@ -9,6 +9,7 @@
 #include <pthread.h>
 #include <sys/stat.h>
 #include <thread>
+#include <utility>
 
 using namespace ailo::client;
 namespace fs = std::filesystem;
@@ -21,6 +22,7 @@ namespace fs = std::filesystem;
 namespace {
 std::atomic<bool> fail_marker{false};
 std::atomic<ailo_client *> cancel_marker{nullptr};
+thread_local std::function<void()> after_marker_acquire;
 thread_local unsigned payload_leases = 0;
 thread_local bool measure_maintenance_gets = false;
 thread_local size_t maintenance_index_gets = 0;
@@ -51,6 +53,8 @@ int acquire(lc_client *c, const lc_acquire_req *r, lc_lease **out,
   if (key.substr(0, 2) == "b-")
     ++payload_leases;
   if (key.substr(0, 2) == "c-") {
+    if (auto callback = std::exchange(after_marker_acquire, {}))
+      callback();
     if (auto *client = cancel_marker.exchange(nullptr))
       ailo_client_cancel(client);
     if (fail_marker.exchange(false))
@@ -613,13 +617,8 @@ void conversation_item_admission(const fs::path &work, const char *model) {
 void inactivity(const fs::path &work) {
   constexpr uint64_t ttl = 90 * 24 * 60 * 60;
   std::atomic<uint64_t> time{1000};
-  std::atomic<unsigned> advance_on_call{0};
   std::atomic<uint64_t> deadline{time + ttl};
-  auto clock = [&]() -> uint64_t {
-    if (advance_on_call && --advance_on_call == 0)
-      time = deadline.load();
-    return time;
-  };
+  auto clock = [&]() -> uint64_t { return time.load(); };
   auto config = ailo_openai_default_config();
   const auto root = (work / "inactivity").string();
   const auto key = (work / "inactivity-key/pouch.key").string();
@@ -764,16 +763,21 @@ void inactivity(const fs::path &work) {
               AILO_NOT_FOUND &&
           !absent);
     q.namespace_id = "tenant";
-    // Reject a writer admitted before expiry, including crossing the deadline
-    // during descriptor/alias publication immediately before the commit marker.
+    // The marker lease can return after the deadline, even when the aliases
+    // were staged while the conversation was live.
+    const ailo_record_metadata late_response{
+        "tenant", "late-response", AILO_RECORD_RESPONSE, {},
+        {},       2 * 1024 * 1024};
     time = deadline - 1;
-    t = r.conversation("idle", 6);
+    t = r.conversation("idle", 6, &late_response);
     r.state(t, 7);
+    r.write(t, AILO_RECORD_OUTPUT, "{\"id\":\"late-response\"}");
     r.write(t, AILO_RECORD_CONVERSATION_ITEMS, item("too-late"));
-    advance_on_call = 2;
+    after_marker_acquire = [&] { time = deadline.load(); };
     CHECK(r.api.commit(r.api.user_data, t, nullptr) == AILO_NOT_FOUND);
     r.api.abort(r.api.user_data, t);
     CHECK(time == deadline && r.missing("idle", AILO_RECORD_CONVERSATION));
+    CHECK(r.missing("late-response"));
     c.id = "idle";
     c.action = AILO_CONVERSATION_APPEND;
     c.revision = ailo_u64_from_ulong(6);
@@ -793,6 +797,11 @@ void inactivity(const fs::path &work) {
     r.state(t, 1);
     r.write(t, AILO_RECORD_OUTPUT, "{\"id\":\"replacement\"}");
     r.write(t, AILO_RECORD_CONVERSATION_ITEMS, item("kept"));
+    r.commit(t);
+    t = r.conversation("late-item-reuse");
+    r.state(t, 1);
+    r.write(t, AILO_RECORD_OUTPUT, "{}");
+    r.write(t, AILO_RECORD_CONVERSATION_ITEMS, item("too-late"));
     r.commit(t);
     CHECK(r.read(page) == history);
     r.close(old);
@@ -815,6 +824,7 @@ void inactivity(const fs::path &work) {
     repository r(config, clock);
     CHECK(r.missing("startup", AILO_RECORD_CONVERSATION));
     CHECK(r.missing("idle", AILO_RECORD_CONVERSATION));
+    CHECK(r.missing("late-response"));
     CHECK(r.expiry("deleted") == 0);
     // Startup maintenance releases expired item IDs as well as their parent.
     auto t = r.conversation("after-startup");

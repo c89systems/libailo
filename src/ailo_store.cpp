@@ -148,7 +148,7 @@ struct store {
   bool get(const std::string &, byte_sink, const char *ns = nullptr);
   std::string get(const std::string &, size_t maximum = index_limit);
   void put(const std::string &, std::string_view, const char *ns = nullptr,
-           const state *request = nullptr);
+           const state *request = nullptr, uint64_t deadline = 0);
   void remove(const std::string &);
   std::vector<std::string> keys(const char *, const char *);
   void read(const blob &, byte_sink);
@@ -343,7 +343,7 @@ void attributes(store &s, record &r) {
   }
 }
 void store::put(const std::string &key, std::string_view text, const char *ns,
-                const state *request) {
+                const state *request, uint64_t deadline) {
   lc_error error{};
   lc_acquire_req req{};
   req.ns = ns ? ns : space(key);
@@ -360,6 +360,10 @@ void store::put(const std::string &key, std::string_view text, const char *ns,
     opts.content_type = "application/json";
     if (!ns)
       objects.insert(key);
+    // Taking the marker lease can cross the conversation deadline. Check
+    // after preparation and before handing publication to the SDK.
+    if (deadline && deadline <= now())
+      fail("Conversation expired before publication", AILO_NOT_FOUND);
     check_publication_cancelled(request);
     checked(lease->update(lease, source, &opts, &error), error);
     source->close(source);
@@ -591,18 +595,16 @@ void store::publish(const std::vector<std::shared_ptr<record>> &changed,
   }
   for (const auto &a : aliases)
     put(a.first, encode(a.second));
-  // An admitted writer must not resurrect a conversation that expired while
-  // payloads/descriptors were being written. Uncommitted aliases still resolve
-  // through their previous descriptors on reopen.
-  const auto time = now();
-  if (previous_expiry && previous_expiry <= time)
-    fail("Conversation expired before publication", AILO_NOT_FOUND);
+  // Check both the old lifetime and the new descriptor's lifetime when
+  // publishing the shared marker. Until then all staged aliases fall back to
+  // their previous descriptors, including on reopen.
+  auto deadline = previous_expiry;
   for (const auto &r : changed)
     if (r->protocol == AILO_RECORD_CONVERSATION && r->expires &&
-        r->expires <= time)
-      fail("Conversation expired before publication", AILO_NOT_FOUND);
+        (!deadline || r->expires < deadline))
+      deadline = r->expires;
   // One durable KV publication governs all response/conversation/item aliases.
-  put(marker, "{\"kind\":\"commit\"}", nullptr, request);
+  put(marker, "{\"kind\":\"commit\"}", nullptr, request, deadline);
   // The staged maps use the same allocator. Merge moves new nodes, leaving
   // replacements to apply through existing entries without allocating.
   records.merge(staged);
