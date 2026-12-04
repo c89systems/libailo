@@ -9,7 +9,7 @@ root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 archive=$1
 build=$(realpath -- "$2")
 recognition_audio=$3
-for tool in curl jq openssl base64 python3 rg; do
+for tool in curl jq openssl base64 python3 rg cmake ctest od awk; do
   command -v "$tool" >/dev/null || {
     printf 'Release serving verification requires %s\n' "$tool" >&2
     exit 1
@@ -31,9 +31,36 @@ ailo_test_tls "$work"
 name=${archive##*/}
 binary="$work/${name%.tar.gz}/bin/ailo"
 tar -xzf "$archive" -C "$work" -- "${name%.tar.gz}/bin/ailo"
-export XDG_CACHE_HOME="$work/cache"
+model_cache="$build/release-model-fixtures"
 printf 'Acquiring pinned models for the staged server\n'
-vision=$(timeout 600 "$build/ailo_server_model_fixture")
+models=$(XDG_CACHE_HOME="$model_cache" timeout 600 "$build/ailo_server_model_fixture")
+recognizer= vision= voice_model=
+while IFS='=' read -r name path; do
+  case "$name" in
+    recognizer) recognizer=$path ;;
+    vision) vision=$path ;;
+    voice) voice_model=$path ;;
+    *) printf 'Unexpected release model fixture %s\n' "$name" >&2; exit 1 ;;
+  esac
+done <<<"$models"
+[[ -s "$recognizer" && -s "$vision" && -s "$voice_model" ]]
+
+cmake -S "$root" -B "$build" -DAILO_KOKORO_TEST_MODEL="$voice_model" \
+  -DAILO_SPEECH_TEST_EOU_MODEL="$recognizer"
+trained=(tts-kokoro-static tts-kokoro-shared tts-http-kokoro-static
+  tts-http-kokoro-shared tts-native-cancel tts-recognizable-speech
+  tts-pipewire-playback tts-pipewire-terminal)
+selection="^($(IFS='|'; printf '%s' "${trained[*]}"))$"
+registered=$(ctest --test-dir "$build" --show-only=json-v1 -R "$selection")
+for test in "${trained[@]}"; do
+  jq -e --arg test "$test" 'any(.tests[]; .name == $test)' <<<"$registered" >/dev/null ||
+    { printf 'Required trained release test is missing: %s\n' "$test" >&2; exit 1; }
+done
+cmake --build "$build" --parallel "${AILO_JOBS:-2}" --target ailo_tts_static_test \
+  ailo_tts_shared_test ailo_tts_http_static_test ailo_tts_http_shared_test \
+  ailo_tts_native_cancel_test ailo_synthesize_example
+ctest --test-dir "$build" --output-on-failure -j1 -R "$selection"
+
 python3 "$root/tests/speech_pcm_fixture.py" "$recognition_audio" "$work/asr.f32"
 
 store="$work/auth"
@@ -41,7 +68,7 @@ store="$work/auth"
 text=$("$binary" key set "$store" release-text)
 voice=$("$binary" key set "$store" release-voice)
 speech=$("$binary" key set "$store" release-speech)
-"$binary" serve --port 0 --tls-cert "$work/cert.pem" --tls-key "$work/key.pem" \
+XDG_CACHE_HOME="$model_cache" "$binary" serve --port 0 --tls-cert "$work/cert.pem" --tls-key "$work/key.pem" \
   --auth-store "$store" --state-dir "$work/state" --store-key "$work/pouch.key" \
   --offline --asr-diarization --rfdetr-model "$vision" >"$work/port" 2>"$work/server.log" &
 server=$!
@@ -66,6 +93,9 @@ post "$voice" /v1/audio/speech --dump-header "$work/headers" \
 rg --crlf -ixq 'content-type: audio/pcm' "$work/headers"
 samples=$(wc -c <"$work/voice.pcm")
 [[ "$samples" -gt 48000 && $((samples % 2)) == 0 ]]
+od -An -v -t d2 "$work/voice.pcm" |
+  awk '{ for (i = 1; i <= NF; ++i) if ($i > 128 || $i < -128) ++audible }
+       END { exit !(audible > 1024) }'
 printf '%s\n' "$speech" "$voice" "$text" |
   timeout 90 "$build/ailo_server_audio_fixture" concurrent-default "$base" "$work/ca.pem" "$work/asr.f32"
 

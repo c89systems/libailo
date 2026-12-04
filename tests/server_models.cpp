@@ -17,10 +17,12 @@ int main() {
       std::fprintf(stderr, "%s: %s\n", pin->file, error.message);
       return 1;
     }
-    // Text and speech resolve their pins from the cache. The server requires
-    // an explicit path to register the optional vision route.
+    // Export the pinned recognizer for trained TTS checks and the explicit
+    // model path required to register this optional vision route.
+    if (pin == &recognizer_default)
+      std::printf("recognizer=%s\n", path);
     if (pin == &rfdetr_default)
-      std::puts(path);
+      std::printf("vision=%s\n", path);
     ailo_string_free(path);
   }
   const ailo_tts_model_config voice{};
@@ -30,6 +32,7 @@ int main() {
     std::fprintf(stderr, "Kokoro: %s\n", error.message);
     return 1;
   }
+  std::printf("voice=%s\n", path);
   ailo_string_free(path);
   return std::fflush(stdout) != 0;
 }
