@@ -325,9 +325,13 @@ int main(int argc, char **argv) {
   check_file_peaks(argv[1]);
   check_mp3_peaks(argv[1]);
   check_flac_length(argv[1]);
-  // The graph buffer was queued 70 ms ago and took 45 ms to reach the stream.
-  CHECK(ailo_audio_frame_epoch_ms(2000000000, 1000000000, 930000000,
-                                  45000000) == 1885);
+  // The buffer was queued 70 ms ago. Graph delay is 45 ms at 48 kHz,
+  // plus 10 ms in the resampler at the 16 kHz capture rate.
+  const auto delay = ailo_audio_capture_latency_ns(2160, 1, 48000, 160);
+  CHECK(ailo_audio_frame_epoch_ms(2000000000, 999900000, 1000100000, 930000000,
+                                  delay) == 1875);
+  CHECK(ailo_audio_frame_epoch_ms(2000000000, 999900000, 1020100000, 930000000,
+                                  delay) == 0);
   for (const bool punctuate : {false, true}) {
     scripted = {};
     scripted.interim = {{"你好世界"}, {"你好世界你好"}};

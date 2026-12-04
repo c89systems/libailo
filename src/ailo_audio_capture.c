@@ -89,27 +89,33 @@ static void capture_buffer(struct audio_capture_state *capture,
   if (count == 0)
     return;
   if (!capture->epoch_ms) {
-    struct timespec now;
-    if (clock_gettime(CLOCK_REALTIME, &now) != 0) {
-      capture_fail(capture,
-                   "Could not read the wall clock for PipeWire capture");
-      return;
-    }
-    const uint64_t monotonic_ns = pw_stream_get_nsec(capture->stream);
-    const uint64_t real_ns =
-        (uint64_t)now.tv_sec * SPA_NSEC_PER_SEC + now.tv_nsec;
     struct pw_time timing = {0};
     /* Each input buffer carries its own cycle time, even when dispatch is
-     * late. The stream reports the graph and device latency in graph ticks. */
+     * late. Graph/device latency is in graph ticks, while the resampler
+     * reports buffered frames at the negotiated capture rate. */
     pw_stream_get_time_n(capture->stream, &timing, sizeof(timing));
-    const double delay = timing.rate.denom && timing.delay > 0
-                             ? (double)timing.delay * SPA_NSEC_PER_SEC *
-                                   timing.rate.num / timing.rate.denom
-                             : 0.0;
-    const uint64_t cycle_ns =
-        packet->time ? packet->time : (uint64_t)timing.now;
-    capture->epoch_ms = ailo_audio_frame_epoch_ms(
-        real_ns, monotonic_ns, cycle_ns ? cycle_ns : monotonic_ns, delay);
+    const double delay = ailo_audio_capture_latency_ns(
+        timing.delay, timing.rate.num, timing.rate.denom, timing.buffered);
+    uint64_t cycle_ns = packet->time;
+    if (!cycle_ns && timing.now > 0)
+      cycle_ns = (uint64_t)timing.now;
+    /* A delayed callback does not change cycle_ns. Retry if the thread is
+     * preempted while sampling the offset between the two clock domains. */
+    for (unsigned attempt = 0; attempt < 3 && !capture->epoch_ms; ++attempt) {
+      struct timespec now;
+      const uint64_t before_ns = pw_stream_get_nsec(capture->stream);
+      if (clock_gettime(CLOCK_REALTIME, &now) != 0)
+        break;
+      const uint64_t after_ns = pw_stream_get_nsec(capture->stream);
+      const uint64_t real_ns =
+          (uint64_t)now.tv_sec * SPA_NSEC_PER_SEC + now.tv_nsec;
+      capture->epoch_ms = ailo_audio_frame_epoch_ms(real_ns, before_ns,
+                                                    after_ns, cycle_ns, delay);
+    }
+    if (!capture->epoch_ms) {
+      capture_fail(capture, "Could not correlate the PipeWire and wall clocks");
+      return;
+    }
   }
   const size_t write_at = (capture->read_at + capture->queued) % CAPTURE_FRAMES;
   const size_t first = SPA_MIN(count, CAPTURE_FRAMES - write_at);
