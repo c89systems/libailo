@@ -409,8 +409,12 @@ struct receiver {
 
   void push(const float *samples, size_t count) {
     // A sub-frame capture may first be encoded after finish closes PipeWire.
-    if (count && timed_server && capture && !capture_epoch)
+    if (count && timed_server && capture && !capture_epoch) {
       capture_epoch = ailo_audio_capture_epoch_ms(capture.get());
+      if (!capture_epoch)
+        throw failure(AILO_IO_FAILED,
+                      "Could not correlate the PipeWire and wall clocks");
+    }
     while (count) {
       const size_t size = std::min(count, pcm.size() - used);
       std::copy_n(samples, size, pcm.data() + used);

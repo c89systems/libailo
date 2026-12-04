@@ -154,6 +154,7 @@ static int formatted_fragment(const char *url, const char *ca_file) {
 
 static ailo_audio_capture short_capture;
 static int use_short_capture, short_capture_read;
+static uint64_t short_capture_epoch;
 
 ailo_status __real_ailo_audio_capture_open(ailo_audio_capture **, ailo_error *);
 void __real_ailo_audio_capture_close(ailo_audio_capture *);
@@ -196,7 +197,7 @@ void __wrap_ailo_audio_capture_stop(ailo_audio_capture *capture) {
 
 uint64_t __wrap_ailo_audio_capture_epoch_ms(ailo_audio_capture *capture) {
   return capture == &short_capture
-             ? 123456789U
+             ? short_capture_epoch
              : __real_ailo_audio_capture_epoch_ms(capture);
 }
 
@@ -285,6 +286,7 @@ static int finish_fragment(const char *url, const char *ca_file,
   const int joined = !strcmp(mode, "joined");
   const int truncated = !strcmp(mode, "truncated");
   const int tail = !strncmp(mode, "tail-", 5);
+  const int no_capture_clock = !strcmp(mode, "capture-no-clock");
   const int server_closed =
       !strcmp(mode, "peer-close") || !strcmp(mode, "ping");
   const int finish_error = !strcmp(mode, "finish-error");
@@ -293,8 +295,9 @@ static int finish_fragment(const char *url, const char *ca_file,
   config.ca_file = ca_file;
   config.timeout_ms = strcmp(mode, "slow-metadata") ? 2000 : 0;
 #ifdef AILO_TEST_WS_BACKPRESSURE
-  if (!strcmp(mode, "capture-short")) {
+  if (!strncmp(mode, "capture-", 8)) {
     use_short_capture = 1;
+    short_capture_epoch = !strcmp(mode, "capture-short") ? 123456789U : 0U;
     config.input = AILO_SPEECH_INPUT_MICROPHONE;
   }
 #endif
@@ -356,7 +359,11 @@ static int finish_fragment(const char *url, const char *ca_file,
     CHECK(status == AILO_IO_FAILED);
   } else
     CHECK(client->finish(client, &error) ==
-          (truncated || finish_error ? AILO_IO_FAILED : AILO_OK));
+          (truncated || finish_error || no_capture_clock ? AILO_IO_FAILED
+                                                         : AILO_OK));
+  if (no_capture_clock)
+    CHECK(strstr(error.message,
+                 "Could not correlate the PipeWire and wall clocks"));
   if (truncated)
     CHECK(strstr(error.message, "before ending the last turn"));
   if (tail)

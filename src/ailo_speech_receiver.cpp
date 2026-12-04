@@ -214,9 +214,15 @@ ailo_status receiver_state::complete(ailo_status status, ailo_error *error) {
 
 ailo_status receiver_state::push(const float *pcm, size_t frames,
                                  ailo_error *error) {
-  if (timed && capture && !epoch && frames)
-    epoch = ailo_audio_capture_epoch_ms(capture.get());
   ailo_error_clear(&callback_error);
+  if (timed && capture && !epoch && frames) {
+    epoch = ailo_audio_capture_epoch_ms(capture.get());
+    if (!epoch)
+      return complete(
+          ailo_error_set(error, AILO_IO_FAILED,
+                         "Could not correlate the PipeWire and wall clocks"),
+          error);
+  }
   return complete(ailo_speech_stream_push(stream.get(), pcm, frames, error),
                   error);
 }

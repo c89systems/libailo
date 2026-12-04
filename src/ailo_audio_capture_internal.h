@@ -25,8 +25,6 @@ static inline uint64_t ailo_audio_frame_epoch_ms(uint64_t real_ns,
   if (after_ns < before_ns || after_ns - before_ns > 1000000)
     return 0;
   const uint64_t monotonic_ns = before_ns + (after_ns - before_ns) / 2;
-  if (cycle_ns == 0)
-    cycle_ns = monotonic_ns;
   const double epoch =
       (double)real_ns + ((double)cycle_ns - (double)monotonic_ns) - latency_ns;
   return epoch > 0 ? (uint64_t)(epoch / 1000000.0) : 0;
@@ -38,7 +36,8 @@ extern "C" {
 /* Stop the producer while retaining queued PCM for nonblocking reads. The
  * receiver owner calls this after its last blocking read, before close. */
 void ailo_audio_capture_stop(ailo_audio_capture *);
-/* Unix time of the first frame accepted by the PipeWire producer. */
+/* Call after capture supplies PCM. Zero means wall-clock timing is unavailable.
+ */
 uint64_t ailo_audio_capture_epoch_ms(ailo_audio_capture *);
 #ifdef __cplusplus
 }

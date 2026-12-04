@@ -34,6 +34,9 @@ def receive(request):
 
 def finish(peer, mode, work):
     with peer.makefile("rb") as request, (work / "tail.packets").open("wb") as tail:
+        if mode == "capture-no-clock":
+            assert request.read(1) == b""
+            return
         if mode == "capture-short":
             opcode, payload = receive(request)
             assert opcode == 0x81 and json.loads(payload) == {
@@ -74,6 +77,8 @@ def finish(peer, mode, work):
                     continue
                 assert opcode == 0x81 and json.loads(payload) == {"type": "CloseStream"}
                 break
+            if mode == "capture-untimed":
+                assert packets == 1
             if mode.startswith("tail-"):
                 peer.sendall(frame(dict(type="Transcript", turn_id=1,
                                         text=str(packets)))
@@ -137,7 +142,7 @@ def serve(work, mode):
                 return
             metadata = dict(type="Metadata", encoding="opus",
                             sample_rate=16000, channels=1)
-            if mode == "capture-short":
+            if mode in ("capture-short", "capture-no-clock"):
                 metadata["timestamp_unit"] = "ms"
             peer.sendall(frame(metadata))
             if mode == "formatted":
