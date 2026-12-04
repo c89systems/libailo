@@ -76,7 +76,9 @@ Creation and committed nonempty appends set the deadline using the clock at
 the start of the commit. Reads, metadata updates, item deletions, empty
 appends, aborts and failed publication do not renew it. Libailo checks the
 deadline before staging the shared commit marker and again before releasing the
-lease that publishes it. A deadline can still pass inside the final SDK release.
+lease that publishes it. When the lease outlasts the deadline, libailo shortens
+its prepared transaction to that deadline. Pouch checks expiry when it votes on
+publication, even if the deadline passes inside release.
 Libailo checks committed Pouch metadata before adopting a staged write in
 memory. An unresolved outcome requires reopening the store before admitting
 new work.

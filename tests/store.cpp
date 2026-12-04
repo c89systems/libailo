@@ -9,6 +9,7 @@
 #include <pthread.h>
 #include <sys/stat.h>
 #include <thread>
+#include <time.h>
 #include <utility>
 
 using namespace ailo::client;
@@ -24,6 +25,8 @@ std::atomic<bool> fail_marker{false};
 std::atomic<ailo_client *> cancel_marker{nullptr};
 thread_local std::function<void()> after_marker_acquire;
 thread_local std::function<void()> after_marker_stage;
+thread_local std::function<void()> before_marker_release;
+thread_local time_t pouch_wall_clock;
 thread_local decltype(lc_lease::update) marker_update;
 thread_local decltype(lc_lease::release) marker_release;
 thread_local lc_client *marker_client;
@@ -131,7 +134,7 @@ int acquire(lc_client *c, const lc_acquire_req *r, lc_lease **out,
         return status;
       };
     }
-    if (marker_release_fault != release_fault::none) {
+    if (before_marker_release || marker_release_fault != release_fault::none) {
       marker_client = c;
       marker_release = (*out)->release;
       (*out)->release = [](lc_lease *lease, const lc_release_req *req,
@@ -149,6 +152,8 @@ int acquire(lc_client *c, const lc_acquire_req *r, lc_lease **out,
         }
         if (req && req->rollback)
           return marker_release(lease, req, error);
+        if (auto callback = std::exchange(before_marker_release, {}))
+          callback();
         const auto mode =
             std::exchange(marker_release_fault, release_fault::none);
         if (mode == release_fault::fail_before_commit)
@@ -777,7 +782,7 @@ void conversation_item_admission(const fs::path &work, const char *model) {
 }
 void inactivity(const fs::path &work) {
   constexpr uint64_t ttl = 90 * 24 * 60 * 60;
-  std::atomic<uint64_t> time{1000};
+  std::atomic<uint64_t> time{api_now()};
   std::atomic<unsigned> advance_on_call{0};
   std::atomic<uint64_t> deadline{time + ttl};
   auto clock = [&]() -> uint64_t {
@@ -1026,7 +1031,7 @@ void marker_deadline(const fs::path &work, const char *model) {
     CHECK(ailo_client_new(&client_config, &raw, nullptr) == AILO_OK);
     const std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> client(
         raw, ailo_client_destroy);
-    std::atomic<uint64_t> time{1000};
+    std::atomic<uint64_t> time{api_now()};
     thread_local std::function<void()> during_clock_read;
     auto clock = [&] {
       if (auto callback = std::exchange(during_clock_read, {}))
@@ -1162,8 +1167,61 @@ void marker_deadline(const fs::path &work, const char *model) {
   }
 }
 
+void native_marker_deadline(const fs::path &work) {
+  constexpr uint64_t ttl = 90 * 24 * 60 * 60;
+  const auto deadline = api_now() + 30;
+  std::atomic<uint64_t> time{deadline - ttl};
+  auto config = ailo_openai_default_config();
+  const auto root = (work / "native-marker-deadline").string();
+  const auto key = (work / "native-marker-deadline-key/pouch.key").string();
+  config.state_directory = root.c_str();
+  config.encryption_key_file = key.c_str();
+  auto clock = [&] { return time.load(); };
+  {
+    repository r(config, clock);
+    auto t = r.conversation("idle");
+    r.state(t, 1);
+    r.write(t, AILO_RECORD_OUTPUT, "{}");
+    r.commit(t);
+    CHECK(r.expiry("idle") == deadline);
+    const ailo_record_metadata response{
+        "tenant", "native-late", AILO_RECORD_RESPONSE, {}, {}, 2 * 1024 * 1024};
+    time = deadline - 1;
+    t = r.conversation("idle", 1, &response);
+    r.state(t, 2);
+    r.write(t, AILO_RECORD_OUTPUT, R"({"id":"native-late"})");
+    r.write(
+        t, AILO_RECORD_CONVERSATION_ITEMS,
+        R"([{"id":"native-late-item","wire":{"type":"message","id":"native-late-item"},"canonical":null}])");
+    // Let libailo pass its last check before release. At the same instant,
+    // Pouch must still see a live lease but reject the expired transaction.
+    before_marker_release = [&] {
+      time = deadline;
+      pouch_wall_clock = static_cast<time_t>(deadline);
+    };
+    const auto status = r.api.commit(r.api.user_data, t, nullptr);
+    pouch_wall_clock = 0;
+    CHECK(!before_marker_release);
+    if (status != AILO_OK)
+      r.api.abort(r.api.user_data, t);
+    CHECK(status == AILO_NOT_FOUND);
+    CHECK(r.missing("idle", AILO_RECORD_CONVERSATION));
+    CHECK(r.missing("native-late"));
+  }
+  // Reopen before expiry so the old version can be inspected. Neither the
+  // response nor the append may have been published by the aborted marker.
+  time = deadline - 1;
+  repository r(config, clock);
+  CHECK(r.expiry("idle") == deadline && r.missing("native-late"));
+  ailo_conversation_query query{"tenant", "idle", nullptr, nullptr, 0, 0, 0};
+  void *page = nullptr;
+  CHECK(r.api.query(r.api.user_data, &query, &page, nullptr) == AILO_OK);
+  CHECK(r.read(page) == "[]");
+  r.close(page);
+}
+
 void archive_reuse_at_expiry(const fs::path &work) {
-  std::atomic<uint64_t> time{1000};
+  std::atomic<uint64_t> time{api_now()};
   auto clock = [&] { return time.load(); };
   auto config = ailo_openai_default_config();
   const auto root = (work / "reuse-at-expiry").string();
@@ -1253,6 +1311,15 @@ void archive_reuse_at_expiry(const fs::path &work) {
   }
 }
 } // namespace
+extern "C" int __real_clock_gettime(clockid_t, struct timespec *);
+extern "C" int __wrap_clock_gettime(clockid_t id, struct timespec *out) {
+  if (id == CLOCK_REALTIME && pouch_wall_clock) {
+    out->tv_sec = pouch_wall_clock;
+    out->tv_nsec = 0;
+    return 0;
+  }
+  return __real_clock_gettime(id, out);
+}
 extern "C" int __real_lc_client_open(const lc_client_config *, lc_client **,
                                      lc_error *);
 extern "C" int __wrap_lc_client_open(const lc_client_config *c, lc_client **out,
@@ -1287,6 +1354,7 @@ int main(int argc, char **argv) {
     garbage_collection_retry(work);
     inactivity(work);
     marker_deadline(work, argv[2]);
+    native_marker_deadline(work);
     archive_reuse_at_expiry(work);
     checkpoint_limit(work, argv[2]);
     chat_pages(work);

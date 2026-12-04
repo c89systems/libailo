@@ -211,14 +211,17 @@ Halo assessment are under ignored `stash/`; they must remain uncommitted.
   publication/reopen, independent response expiry, pinned readers, parent/item
   cleanup and explicit-deletion archives. Public adapter tests accept finite
   provider lifetimes and reject expired conversations before inference.
-- [ ] **Close the Pouch publication and reclamation gaps.**
-  The shared commit marker needs a deadline precondition checked at durable
-  publication and a commit timestamp recoverable on reopen. Conversation
-  renewal must use that timestamp while response aliases keep independent
-  lifetimes. Expiry cleanup also needs a durable way to request compaction
-  below the normal threshold, so a quiet store can reclaim expired records
-  after restart once no reader pins them. The current SDK does not expose
-  these guarantees.
+- [x] **Enforce the existing deadline at the Pouch commit vote.**
+  Use the prepared transaction expiry when it needs to be earlier than the
+  lease expiry. A regression crosses the deadline inside release and confirms
+  that reopening selects the old conversation descriptor and finds no response.
+- [ ] **Close the Pouch commit timestamp and reclamation gaps.**
+  The shared commit marker needs a commit timestamp recoverable on reopen.
+  Conversation renewal must use that timestamp while response aliases keep
+  independent lifetimes. Expiry cleanup also needs a durable way to request
+  compaction below the normal threshold, so a quiet store can reclaim expired
+  records after restart once no reader pins them. The current SDK does not
+  expose these guarantees.
 - [ ] **Carry the logical deadline into collection retention at cutover.**
   Configure the parent collection, not individual entry age limits. Reconcile
   native append renewal with later libailo marker failure; physical publication

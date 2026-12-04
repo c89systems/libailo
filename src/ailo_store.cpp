@@ -396,6 +396,32 @@ void store::put(const std::string &key, std::string_view text, const char *ns,
     // Pouch stages an ordinary lease update. The non-rollback release decides
     // and publishes it. Cancellation or expiry during staging must roll back.
     check_deadline_and_cancellation();
+    if (deadline && lease->lease_expires_at_unix <= 0)
+      fail("Pouch returned a lease without a deadline");
+    if (deadline &&
+        deadline < static_cast<uint64_t>(lease->lease_expires_at_unix)) {
+      // Shorten the existing implicit transaction only when its native lease
+      // would outlive the record. Pouch checks this absolute deadline under
+      // the vote lock, including when release waits after our last check.
+      lc_txn_participant participant{};
+      participant.ns = lease->ns;
+      participant.key = lease->key;
+      lc_txn_decision_req prepare{};
+      prepare.txn_id = lease->txn_id;
+      prepare.participants = &participant;
+      prepare.participant_count = 1;
+      prepare.expires_at_unix = static_cast<lc_unix_seconds>(deadline);
+      lc_txn_decision_res prepared{};
+      const auto status =
+          client->txn_prepare(client, &prepare, &prepared, &error);
+      const bool ready =
+          prepared.state && !std::strcmp(prepared.state, "prepare");
+      lc_txn_decision_res_cleanup(&prepared);
+      checked(status, error);
+      if (!ready)
+        fail("Pouch could not apply the publication deadline");
+      check_deadline_and_cancellation();
+    }
     std::exception_ptr release_failure;
     const auto rc = lease->release(lease, nullptr, &error);
     bool released = rc == LC_OK;
