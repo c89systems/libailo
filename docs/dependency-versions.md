@@ -16,6 +16,12 @@ from `cmake/AiloDependencyBaselines.cmake`. The liblockdc range is
 `0.31.0...<0.32.0` because [0.32.0](https://github.com/c89systems/liblockdc/releases/tag/v0.32.0)
 changes the receiver layouts from ABI 9 to ABI 10.
 
+An isolated x86-64 musl probe also verified the 0.32.0 storage cutover. Pouch
+converted a test 0.31.0 directory into a mode-0600 container, preserving its
+encrypted data and external key. Newly created roots use the same file layout.
+Libailo requires a mode-0700 directory on each open, so adopting this SDK also
+requires updating root validation and testing reopen after migration.
+
 | Component | Previous pin | Selected release / evidence |
 | --- | --- | --- |
 | cpkt | 0.7.0 | [0.8.0](https://github.com/c89systems/cpkt/releases/tag/v0.8.0) |
