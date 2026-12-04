@@ -105,6 +105,8 @@ struct receiver {
            ailo_transcription_sink sink, void *user)
       : sink(sink), user(user),
         timeout(config.timeout_ms ? config.timeout_ms : 30000) {
+    const auto startup_timeout = config.timeout_ms ? timeout : 300000ms;
+    const auto deadline = clock_type::now() + startup_timeout;
     check_curl(runtime.status());
     validate(config);
     curl.reset(curl_easy_init());
@@ -121,11 +123,15 @@ struct receiver {
     set(CURLOPT_FOLLOWLOCATION, 0L);
     set(CURLOPT_NOSIGNAL, 1L);
     set(CURLOPT_HTTP_VERSION, long(CURL_HTTP_VERSION_1_1));
-    set(CURLOPT_TIMEOUT_MS, long(timeout.count()));
     set(CURLOPT_CONNECT_ONLY, 2L);
     set(CURLOPT_WS_OPTIONS, CURLWS_NOAUTOPONG);
     if (config.ca_file)
       set(CURLOPT_CAINFO, config.ca_file);
+    const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
+        deadline - clock_type::now());
+    if (remaining <= 0ms)
+      throw failure(AILO_IO_FAILED, "Remote transcription startup timed out");
+    set(CURLOPT_TIMEOUT_MS, long(remaining.count()));
     const auto status = curl_easy_perform(curl.get());
     if (status != CURLE_OK) {
       long code = 0;
@@ -138,8 +144,7 @@ struct receiver {
     check_curl(curl_easy_getinfo(curl.get(), CURLINFO_ACTIVESOCKET, &fd));
     if (fd == CURL_SOCKET_BAD)
       throw failure(AILO_IO_FAILED, "Remote transcription has no live socket");
-    const auto startup_timeout = config.timeout_ms ? timeout : 300000ms;
-    await([&] { return metadata; }, startup_timeout,
+    await([&] { return metadata; }, deadline,
           "Remote transcription metadata timed out");
     ensure_open();
     keep_alive = clock_type::now() + 10s;
@@ -250,7 +255,8 @@ struct receiver {
     }
   }
 
-  bool drain(bool writing = false) {
+  bool drain(bool writing = false,
+             clock_type::time_point deadline = clock_type::time_point::max()) {
     std::array<char, 2048> bytes;
     bool received = false;
     const bool opening = !metadata;
@@ -301,7 +307,7 @@ struct receiver {
       }
     }
     if (!writing)
-      reply_to_control(clock_type::now() + timeout);
+      reply_to_control(std::min(deadline, clock_type::now() + timeout));
     return received;
   }
 
@@ -311,24 +317,22 @@ struct receiver {
   }
 
   template <class Done>
-  void await(Done done, std::chrono::milliseconds limit,
+  void await(Done done, clock_type::time_point deadline,
              const char *description) {
-    const auto deadline = clock_type::now() + limit;
-    for (;;) {
-      const bool received = drain();
-      if (done())
+    while (clock_type::now() < deadline) {
+      const bool received = drain(false, deadline);
+      if (done() && clock_type::now() < deadline)
         return;
       ensure_open();
-      if (received && clock_type::now() < deadline)
-        continue;
-      if (!ready(POLLIN, deadline))
-        throw failure(AILO_IO_FAILED, description);
+      if (!received && !ready(POLLIN, deadline))
+        break;
     }
+    throw failure(AILO_IO_FAILED, description);
   }
 
   void write_frame(std::string_view payload, unsigned flags,
                    clock_type::time_point deadline, bool receive) {
-    for (;;) {
+    while (clock_type::now() < deadline) {
       size_t consumed = 0;
       const auto status = curl_ws_send(curl.get(), payload.data(),
                                        payload.size(), &consumed, 0, flags);
@@ -341,10 +345,11 @@ struct receiver {
         check_curl(status);
       if (!ready(receive && !peer_closed ? POLLIN | POLLOUT : POLLOUT,
                  deadline))
-        throw failure(AILO_IO_FAILED, "Sending transcription data timed out");
+        break;
       if (receive && !peer_closed)
         drain(true);
     }
+    throw failure(AILO_IO_FAILED, "Sending transcription data timed out");
   }
 
   void reply_to_control(clock_type::time_point deadline) {
@@ -366,6 +371,7 @@ struct receiver {
     const auto deadline = clock_type::now() + timeout;
     write_frame(payload, flags, deadline, true);
     reply_to_control(deadline);
+    ensure_open();
   }
 
   void encode() {
@@ -401,10 +407,8 @@ struct receiver {
       const bool received = drain();
       ensure_open();
       const auto now = clock_type::now();
-      if (now >= keep_alive) {
+      if (now >= keep_alive)
         send(R"({"type":"KeepAlive"})", CURLWS_TEXT);
-        ensure_open();
-      }
       const auto next = std::min(deadline, keep_alive);
       if (!capture) {
         if (received || !ready(POLLIN, next)) {
@@ -461,7 +465,7 @@ struct receiver {
       }
     }
     send(R"({"type":"CloseStream"})", CURLWS_TEXT);
-    await([&] { return peer_closed; }, timeout,
+    await([&] { return peer_closed; }, clock_type::now() + timeout,
           "Finishing remote transcription timed out");
     if (peer_close.size() < 2 || peer_close[0] != '\x03' ||
         static_cast<unsigned char>(peer_close[1]) != 0xe8 || !pending.empty())

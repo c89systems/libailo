@@ -139,6 +139,7 @@ static int formatted_fragment(const char *url, const char *ca_file) {
 
 #ifdef AILO_TEST_WS_BACKPRESSURE
 #include <curl/curl.h>
+#include <opus.h>
 
 static enum { idle, arm_write, pending_write, retry_write } write_stage;
 static int control_opcode;
@@ -182,6 +183,36 @@ CURLcode __wrap_curl_ws_recv(CURL *curl, void *bytes, size_t capacity,
   *info = &frame;
   return CURLE_OK;
 }
+
+static int check_tail(const char *path) {
+  ailo_error error = {0};
+  unsigned char packet[AILO_TRANSCRIPTION_MAX_PACKET_BYTES], size[2];
+  float decoded[AILO_TRANSCRIPTION_FRAME_SAMPLES];
+  FILE *file = fopen(path, "rb");
+  int result, i, frames = 0;
+  float energy = 0;
+  OpusDecoder *decoder =
+      opus_decoder_create(AILO_SPEECH_SAMPLE_RATE, 1, &result);
+  CHECK(file && decoder && result == OPUS_OK);
+  while (fread(size, 1, sizeof(size), file) == sizeof(size)) {
+    const unsigned len = ((unsigned)size[0] << 8) | size[1];
+    CHECK(len > 0 && len <= sizeof(packet));
+    CHECK(fread(packet, 1, len, file) == len);
+    CHECK(opus_decode_float(decoder, packet, (opus_int32)len, decoded,
+                            AILO_TRANSCRIPTION_FRAME_SAMPLES,
+                            0) == AILO_TRANSCRIPTION_FRAME_SAMPLES);
+    if (++frames != 2)
+      continue;
+    /* All of the last 64 input samples lie inside the encoder's delay.
+     * The waveform must be present in the padded frame, not merely sent. */
+    for (i = 32; i < 160; ++i)
+      energy += decoded[i] * decoded[i];
+  }
+  CHECK(!ferror(file) && frames == 2 && energy > 0.1f);
+  fclose(file);
+  opus_decoder_destroy(decoder);
+  return 0;
+}
 #endif
 
 static int finish_fragment(const char *url, const char *ca_file,
@@ -202,18 +233,27 @@ static int finish_fragment(const char *url, const char *ca_file,
   config.bearer_token = "fixture";
   config.ca_file = ca_file;
   config.timeout_ms = strcmp(mode, "slow-metadata") ? 2000 : 0;
+  if (!strcmp(mode, "startup-deadline")) {
+    CHECK(ailo_remote_transcription_new(&config, observe, &out, &client,
+                                        &error) == AILO_IO_FAILED);
+    CHECK(!client && strstr(error.message, "timed out"));
+    return 0;
+  }
   CHECK(ailo_remote_transcription_new(&config, observe, &out, &client,
                                       &error) == AILO_OK);
   out.client = client;
   out.turn = 1;
 #ifdef AILO_TEST_WS_BACKPRESSURE
-  if (!strcmp(mode, "blocked-keepalive")) {
+  if (!strcmp(mode, "blocked-finish") || !strcmp(mode, "blocked-keepalive")) {
     const struct timespec delay = {10, 100000000L};
-    CHECK(nanosleep(&delay, NULL) == 0);
+    const int finishing = !strcmp(mode, "blocked-finish");
+    if (!finishing)
+      CHECK(nanosleep(&delay, NULL) == 0);
     control_opcode = CURLWS_CLOSE;
     pending_opcode = CURLWS_TEXT;
     write_stage = arm_write;
-    CHECK(client->poll(client, 0, &error) == AILO_IO_FAILED);
+    CHECK((finishing ? client->finish(client, &error)
+                     : client->poll(client, 0, &error)) == AILO_IO_FAILED);
     CHECK(write_stage == idle && strstr(error.message, "closed the stream"));
     client->destroy(client);
     return 0;
@@ -234,11 +274,13 @@ static int finish_fragment(const char *url, const char *ca_file,
 #endif
   if (tail) {
     size_t count = sizeof(pcm) / sizeof(*pcm);
+    size_t i;
     if (!strcmp(mode, "tail-partial"))
       --count;
     else if (!strcmp(mode, "tail-short"))
       count = 1;
-    pcm[count - 1] = 0.5f;
+    for (i = count > 64 ? count - 64 : 0; i < count; ++i)
+      pcm[i] = i % 16 < 8 ? 0.5f : -0.5f;
     CHECK(client->push(client, pcm, count, &error) == AILO_OK);
   }
   if (server_closed) {
@@ -272,6 +314,10 @@ int main(int argc, char **argv) {
   float chunk[257];
   size_t count;
   FILE *audio;
+#ifdef AILO_TEST_WS_BACKPRESSURE
+  if (argc == 3 && !strcmp(argv[1], "--check-tail"))
+    return check_tail(argv[2]);
+#endif
   if (argc >= 2 && !strcmp(argv[1], "--capture-drain"))
     return drain_capture(argc == 3 && !strcmp(argv[2], "--mix"));
   if (argc == 4 && !strcmp(argv[1], "--formatted-fragment"))

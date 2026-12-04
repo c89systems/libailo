@@ -601,6 +601,15 @@ int main(int argc, char **argv) {
       websocket wire(argv[2], argv[3], token, mode == "setup-timeout");
       if (mode == "speak") {
         speak(wire);
+      } else if (mode == "setup-ready") {
+        CHECK(has(wire.receive(), R"("type":"Metadata")"));
+        // The server's one-second setup window has elapsed, including an
+        // owner-loop timer turn. The ready engine can still accept commands.
+        CHECK(!wire.receive(clock_type::now() + 2100ms));
+        wire.text(R"({"type":"Clear"})");
+        CHECK(has(wire.receive(), R"("type":"Cleared")"));
+        wire.text(R"({"type":"Close"})");
+        wire.close(wire.receive(), 1000);
       } else if (mode == "setup-timeout") {
         unsigned probes = 0;
         const auto deadline = clock_type::now() + 8s;

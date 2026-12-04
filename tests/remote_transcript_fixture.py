@@ -32,12 +32,13 @@ def receive(request):
     return opcode, bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload))
 
 
-def finish(peer, mode):
-    with peer.makefile("rb") as request:
-        if mode == "blocked-keepalive":
+def finish(peer, mode, work):
+    with peer.makefile("rb") as request, (work / "tail.packets").open("wb") as tail:
+        if mode in ("blocked-keepalive", "blocked-finish"):
             peer.settimeout(15)
             opcode, payload = receive(request)
-            assert opcode == 0x81 and json.loads(payload) == {"type": "KeepAlive"}
+            expected = "KeepAlive" if mode == "blocked-keepalive" else "CloseStream"
+            assert opcode == 0x81 and json.loads(payload) == {"type": expected}
             assert receive(request) == (0x88, b"\x03\xe8")
             return
         if mode in ("blocked-ping", "blocked-close"):
@@ -59,6 +60,9 @@ def finish(peer, mode):
             while True:
                 opcode, payload = receive(request)
                 if opcode == 0x82:
+                    if mode.startswith("tail-"):
+                        tail.write(struct.pack("!H", len(payload)))
+                        tail.write(payload)
                     packets += 1
                     continue
                 assert opcode == 0x81 and json.loads(payload) == {"type": "CloseStream"}
@@ -106,6 +110,8 @@ def serve(work, mode):
                 headers[b"sec-websocket-key"] +
                 b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
             ).digest())
+            if mode == "startup-deadline":
+                time.sleep(1.25)
             peer.sendall(
                 b"HTTP/1.1 101 Switching Protocols\r\n"
                 b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
@@ -113,6 +119,15 @@ def serve(work, mode):
             )
             if mode == "slow-metadata":
                 time.sleep(31)
+            if mode == "startup-deadline":
+                time.sleep(1.25)
+                try:
+                    peer.sendall(frame(dict(type="Metadata", encoding="opus",
+                                            sample_rate=16000, channels=1)))
+                    peer.recv(1)
+                except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
+                    pass
+                return
             peer.sendall(frame(dict(type="Metadata", encoding="opus",
                                     sample_rate=16000, channels=1)))
             if mode == "formatted":
@@ -125,7 +140,7 @@ def serve(work, mode):
                 except ConnectionResetError:
                     pass
             else:
-                finish(peer, mode)
+                finish(peer, mode, work)
 
 
 serve(Path(sys.argv[1]), sys.argv[2])

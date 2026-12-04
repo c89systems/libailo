@@ -35,6 +35,7 @@ struct connection {
   knurl_websocket *socket = nullptr;
   knurl_task *admitted = nullptr;
   knurl_timer *setup_timer = nullptr;
+  bool setup_complete = false;
   clock_type::time_point setup_deadline, setup_ping;
   std::string fragment;
   ailo_audio_ws_kind fragment_kind = AILO_AUDIO_WS_TEXT;
@@ -64,6 +65,16 @@ struct connection {
   void stop_setup_timer() {
     if (setup_timer)
       knurl_timer_cancel(setup_timer);
+  }
+
+  bool expire_setup(clock_type::time_point now) {
+    if (setup_complete || now < setup_deadline)
+      return false;
+    constexpr char reason[] = "Audio setup timed out";
+    if (knurl_websocket_close(socket, 1013, {reason, sizeof(reason) - 1},
+                              nullptr) == KNURL_OK)
+      stop_setup_timer();
+    return true;
   }
 
   template <class Action> knurl_status call(Action action) {
@@ -101,7 +112,17 @@ struct connection {
               if (self.superseded())
                 return KNURL_CANCELLED;
             }
-            return knurl_websocket_send(wire, opcode, bytes, size, error);
+            if (self.expire_setup(clock_type::now()))
+              return KNURL_CANCELLED;
+            const auto sent =
+                knurl_websocket_send(wire, opcode, bytes, size, error);
+            // Both engines send Metadata as their first output. Fence it
+            // against expiry in the same owner-loop operation as enqueue.
+            if (sent == KNURL_OK && !self.setup_complete) {
+              self.setup_complete = true;
+              self.stop_setup_timer();
+            }
+            return sent;
           });
       if (status != KNURL_AGAIN)
         return status == KNURL_OK ? 1 : status == KNURL_CANCELLED ? 0 : -1;
@@ -204,11 +225,6 @@ struct connection {
       std::lock_guard<std::mutex> lock(mutex);
       engine = session;
     }
-    if (call([&](knurl_websocket *, knurl_error *) {
-          stop_setup_timer();
-          return KNURL_OK;
-        }) != KNURL_OK)
-      return KNURL_CANCELLED;
     while (!completed) {
       message next{};
       bool resume;
@@ -265,20 +281,13 @@ void setup_retired(void *user) {
 
 void setup_tick(knurl_timer *, void *user) {
   auto &state = *static_cast<connection *>(user);
-  if (!state.socket ||
+  if (!state.socket || state.setup_complete ||
       knurl_websocket_state(state.socket) != KNURL_WEBSOCKET_OPEN) {
     state.stop_setup_timer();
     return;
   }
   const auto now = clock_type::now();
-  if (now >= state.setup_deadline) {
-    constexpr char reason[] = "Audio setup timed out";
-    if (knurl_websocket_close(state.socket, 1013, {reason, sizeof(reason) - 1},
-                              nullptr) == KNURL_OK)
-      state.stop_setup_timer();
-    return;
-  }
-  if (now < state.setup_ping)
+  if (state.expire_setup(now) || now < state.setup_ping)
     return;
   // Keep the connection alive during downloads, disk reads, and model loads.
   constexpr char probe[] = "setup";

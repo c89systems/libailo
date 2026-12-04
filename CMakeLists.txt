@@ -594,7 +594,7 @@ if(AILO_BUILD_TESTS AND NOT APPLE)
       target_link_libraries(ailo_remote_transcription_${linkage}_test PRIVATE ailo_${linkage})
       if(linkage STREQUAL "static" AND AILO_BUILD_SERVER)
         target_compile_definitions(ailo_remote_transcription_${linkage}_test PRIVATE AILO_TEST_WS_BACKPRESSURE)
-        target_link_libraries(ailo_remote_transcription_${linkage}_test PRIVATE CURL::libcurl)
+        target_link_libraries(ailo_remote_transcription_${linkage}_test PRIVATE CURL::libcurl opus)
         target_link_options(ailo_remote_transcription_${linkage}_test PRIVATE
           "LINKER:--wrap=curl_ws_send" "LINKER:--wrap=curl_ws_recv")
       endif()

@@ -72,7 +72,7 @@ done
 if [[ -n "$remote_sdk" && "$mode" == full ]]; then
   for fragment_mode in formatted silent complete truncated joined \
       tail-aligned tail-partial tail-short ping peer-close blocked-ping blocked-close blocked-keepalive \
-      finish-error slow-metadata; do
+      blocked-finish startup-deadline finish-error slow-metadata; do
     : >"$work/transcript-port"
     python3 "$(dirname "$0")/remote_transcript_fixture.py" "$work" "$fragment_mode" >"$work/server.log" 2>&1 &
     server=$!
@@ -90,6 +90,9 @@ if [[ -n "$remote_sdk" && "$mode" == full ]]; then
     fi
     wait "$server"
     server=
+    if [[ "$fragment_mode" == tail-aligned || "$fragment_mode" == tail-partial ]]; then
+      "$remote_sdk" --check-tail "$work/tail.packets"
+    fi
   done
 fi
 store="$work/auth"
@@ -448,6 +451,16 @@ request 400 "$other_alice" /v1/responses --json "@$work/replay.json"
 kill -TERM "$server"
 wait "$server"
 server=
+
+if [[ -n "$tts_model" && -n "$audio_fixture" ]]; then
+  start_server --tts-model "$tts_model" --audio-setup-timeout 1
+  request 200 "$other_alice" /v1/audio/speech \
+    --json '{"model":"kokoro","voice":"alloy","input":"Ready.","response_format":"pcm"}'
+  "$audio_fixture" setup-ready "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$other_alice"
+  kill -TERM "$server"
+  wait "$server"
+  server=
+fi
 
 if [[ -n "$tts_model" && -n "$kokoro_upstream" && -n "$kokoro_lexicons" ]]; then
   source "$(dirname "$0")/kokoro_fixture.sh"
