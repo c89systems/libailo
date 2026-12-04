@@ -918,14 +918,20 @@ void archive_reuse_at_expiry(const fs::path &work) {
   const auto key = (work / "reuse-at-expiry-key/pouch.key").string();
   config.state_directory = root.c_str();
   config.encryption_key_file = key.c_str();
-  auto append = [](repository &r, void *tx, const char *item,
-                   const char *text) {
+  auto row = [](const char *item, const char *text) {
     const std::string id = item;
+    return "{\"id\":\"" + id + "\",\"wire\":{\"type\":\"message\",\"id\":\"" +
+           id + "\",\"content\":\"" + text + "\"},\"canonical\":null}";
+  };
+  auto append = [&](repository &r, void *tx, const char *item, const char *text,
+                    const char *sibling = nullptr) {
+    auto content = "[" + row(item, text);
+    if (sibling)
+      content += "," + row(sibling, text);
+    content += "]";
     r.state(tx, 1);
     r.write(tx, AILO_RECORD_OUTPUT, "{}");
-    r.write(tx, AILO_RECORD_CONVERSATION_ITEMS,
-            "[{\"id\":\"" + id + "\",\"wire\":{\"type\":\"message\",\"id\":\"" +
-                id + "\",\"content\":\"" + text + "\"},\"canonical\":null}]");
+    r.write(tx, AILO_RECORD_CONVERSATION_ITEMS, content);
     r.commit(tx);
   };
   auto item_page = [](repository &r, const char *id,
@@ -937,7 +943,8 @@ void archive_reuse_at_expiry(const fs::path &work) {
   };
   {
     repository r(config, clock);
-    append(r, r.conversation("preflight-owner"), "from-preflight", "old item");
+    append(r, r.conversation("preflight-owner"), "from-preflight", "old item",
+           "sibling");
     append(r, r.conversation("stream-owner"), "from-stream", "old item");
     append(r, r.conversation("same-parent"), "old-item", "old item");
     auto old = item_page(r, "preflight-owner", "from-preflight");
@@ -968,6 +975,7 @@ void archive_reuse_at_expiry(const fs::path &work) {
     // could still be holding its reservation. No maintenance call intervenes.
     CHECK(r.api.amend(r.api.user_data, &reuse, &tx, nullptr) == AILO_OK);
     append(r, tx, "from-preflight", "new item");
+    append(r, r.conversation("sibling-target"), "sibling", "new item");
     CHECK(r.read(old).find("old item") != std::string::npos);
     r.close(old);
     append(r, r.conversation("stream-target"), "from-stream", "new item");
@@ -977,7 +985,8 @@ void archive_reuse_at_expiry(const fs::path &work) {
     repository r(config, clock);
     CHECK(r.missing("preflight-owner", AILO_RECORD_CONVERSATION));
     CHECK(r.missing("stream-owner", AILO_RECORD_CONVERSATION));
-    for (const auto *id : {"target", "stream-target", "same-parent"}) {
+    for (const auto *id :
+         {"target", "sibling-target", "stream-target", "same-parent"}) {
       auto page = item_page(r, id);
       const auto contents = r.read(page);
       CHECK(contents.find("new item") != std::string::npos &&
