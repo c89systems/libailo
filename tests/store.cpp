@@ -975,7 +975,12 @@ void archive_reuse_at_expiry(const fs::path &work) {
     // could still be holding its reservation. No maintenance call intervenes.
     CHECK(r.api.amend(r.api.user_data, &reuse, &tx, nullptr) == AILO_OK);
     append(r, tx, "from-preflight", "new item");
+    // At the earlier time, a sibling left under the old parent would still
+    // collide instead of initiating another expiry retirement.
+    time = deadline - 1;
+    CHECK(r.missing("preflight-owner", AILO_RECORD_CONVERSATION));
     append(r, r.conversation("sibling-target"), "sibling", "new item");
+    time = deadline;
     CHECK(r.read(old).find("old item") != std::string::npos);
     r.close(old);
     append(r, r.conversation("stream-target"), "from-stream", "new item");
