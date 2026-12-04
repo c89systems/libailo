@@ -9,7 +9,9 @@ namespace ailo::tts {
 using lazy_voice_resolver = ailo_status (*)(void *, const char *, const char *,
                                             const ailo_tts_model **,
                                             ailo_error *);
-ailo_status http_handler_new(lazy_voice_resolver, void *,
+// The host can interrupt the borrowed stream until notified with NULL.
+using stream_binding = void (*)(void *, ailo_tts_stream *);
+ailo_status http_handler_new(lazy_voice_resolver, stream_binding, void *,
                              ailo_tts_http_handler **, ailo_error *);
 } // namespace ailo::tts
 #endif

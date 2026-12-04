@@ -25,6 +25,7 @@ constexpr size_t text_limit = 4096;
 struct handler_state {
   ailo_tts_http_config config;
   ailo::tts::lazy_voice_resolver lazy_resolver;
+  ailo::tts::stream_binding bind_stream;
   ailo_tts_http_handler handle;
 };
 
@@ -130,8 +131,8 @@ struct speech_output {
   }
 };
 
-ailo_status speak(const ailo_tts_model *model, std::string_view text,
-                  const ailo_tts_stream_config &config,
+ailo_status speak(const handler_state &state, const ailo_tts_model *model,
+                  std::string_view text, const ailo_tts_stream_config &config,
                   const audio_encoding &encoding, speech_output &out,
                   ailo_error *error) {
   using namespace ailo::tts;
@@ -159,6 +160,15 @@ ailo_status speak(const ailo_tts_model *model, std::string_view text,
     return status;
   const std::unique_ptr<ailo_tts_stream, decltype(&ailo_tts_stream_close)>
       stream(raw_stream, ailo_tts_stream_close);
+  if (state.bind_stream)
+    state.bind_stream(state.config.user, stream.get());
+  struct release_binding {
+    const handler_state &state;
+    ~release_binding() {
+      if (state.bind_stream)
+        state.bind_stream(state.config.user, nullptr);
+    }
+  } binding{state};
   status = stream->push(stream.get(), text.data(), text.size(), error);
   if (status == AILO_OK)
     status = stream->finish(stream.get(), error);
@@ -238,7 +248,8 @@ ailo_status dispatch(void *user, const ailo_http_request *request,
       throw failure(AILO_NOT_FOUND, "Unknown speech model or voice");
     speech_output out{sink, sink_user, *info, format == "sse"};
     info->content_type = out.sse ? "text/event-stream" : encoding->content_type;
-    const auto status = speak(engine, text, options, *encoding, out, error);
+    const auto status =
+        speak(state, engine, text, options, *encoding, out, error);
     info->http_status =
         out.info.started ? 200 : ailo::client::api_http_status(status);
     return status;
@@ -258,6 +269,7 @@ ailo_status dispatch(void *user, const ailo_http_request *request,
 
 ailo_status make_handler(ailo_tts_http_config config,
                          ailo::tts::lazy_voice_resolver lazy_resolver,
+                         ailo::tts::stream_binding bind_stream,
                          ailo_tts_http_handler **out, ailo_error *error) {
   ailo_error_clear(error);
   if (out)
@@ -268,6 +280,7 @@ ailo_status make_handler(ailo_tts_http_config config,
   auto *state = new (std::nothrow) handler_state{
       config,
       lazy_resolver,
+      bind_stream,
       {nullptr, ailo_tts_http_handler_handle, ailo_tts_http_handler_destroy}};
   if (!state)
     return ailo_error_set(error, AILO_NO_MEMORY,
@@ -279,16 +292,17 @@ ailo_status make_handler(ailo_tts_http_config config,
 } // namespace
 
 ailo_status ailo::tts::http_handler_new(lazy_voice_resolver resolver,
-                                        void *user, ailo_tts_http_handler **out,
+                                        stream_binding bind_stream, void *user,
+                                        ailo_tts_http_handler **out,
                                         ailo_error *error) {
-  return make_handler({nullptr, user}, resolver, out, error);
+  return make_handler({nullptr, user}, resolver, bind_stream, out, error);
 }
 
 AILO_PUBLIC ailo_status
 ailo_tts_http_handler_new(const ailo_tts_http_config *config,
                           ailo_tts_http_handler **out, ailo_error *error) {
-  return make_handler(config ? *config : ailo_tts_http_config{}, nullptr, out,
-                      error);
+  return make_handler(config ? *config : ailo_tts_http_config{}, nullptr,
+                      nullptr, out, error);
 }
 
 AILO_PUBLIC ailo_status ailo_tts_http_handler_handle(

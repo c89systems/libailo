@@ -2,6 +2,7 @@
 #include "ailo_error_internal.h"
 #include "ailo_http_exchange_internal.h"
 #include "ailo_tts_http_internal.hpp"
+#include "ailo_tts_stream_internal.h"
 #include "server.hpp"
 
 #include <openssl/sha.h>
@@ -119,13 +120,16 @@ struct job {
   std::condition_variable changed;
   unsigned capacity = 0;
   std::atomic<bool> disconnected{false};
+  ailo_tts_stream *speech_stream = nullptr;
 
   void notify(bool closed) {
     {
       std::lock_guard<std::mutex> lock(mutex);
       ++capacity;
-      if (closed)
+      if (closed) {
         disconnected.store(true);
+        ailo_tts_stream_interrupt(speech_stream);
+      }
     }
     changed.notify_all();
   }
@@ -251,6 +255,14 @@ struct job {
     return AILO_OK;
   }
 
+  static void bind_stream(void *user, ailo_tts_stream *stream) {
+    auto &self = *static_cast<job *>(user);
+    std::lock_guard<std::mutex> lock(self.mutex);
+    self.speech_stream = stream;
+    if (self.disconnected.load() || knurl_task_cancelled(self.native))
+      ailo_tts_stream_interrupt(stream);
+  }
+
   knurl_status run() {
     if (disconnected.load())
       return KNURL_CANCELLED;
@@ -263,7 +275,8 @@ struct job {
     ailo_status status;
     if (route == AILO_ROUTE_SPEECH) {
       ailo_tts_http_handler *raw = nullptr;
-      status = tts::http_handler_new(resolve_voice, this, &raw, &diagnostic);
+      status = tts::http_handler_new(resolve_voice, bind_stream, this, &raw,
+                                     &diagnostic);
       const std::unique_ptr<ailo_tts_http_handler,
                             decltype(&ailo_tts_http_handler_destroy)>
           speech(raw, ailo_tts_http_handler_destroy);
