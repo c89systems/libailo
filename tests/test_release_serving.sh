@@ -9,7 +9,7 @@ root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 archive=$1
 build=$(realpath -- "$2")
 recognition_audio=$3
-for tool in curl jq openssl base64 ffmpeg rg; do
+for tool in curl jq openssl base64 python3 rg; do
   command -v "$tool" >/dev/null || {
     printf 'Release serving verification requires %s\n' "$tool" >&2
     exit 1
@@ -34,7 +34,7 @@ tar -xzf "$archive" -C "$work" -- "${name%.tar.gz}/bin/ailo"
 export XDG_CACHE_HOME="$work/cache"
 printf 'Acquiring pinned models for the staged server\n'
 vision=$(timeout 600 "$build/ailo_server_model_fixture")
-ffmpeg -nostdin -v error -i "$recognition_audio" -ac 1 -ar 16000 -f f32le "$work/asr.f32"
+python3 "$root/tests/speech_pcm_fixture.py" "$recognition_audio" "$work/asr.f32"
 
 store="$work/auth"
 "$binary" key init "$store"
