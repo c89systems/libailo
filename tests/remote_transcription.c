@@ -147,8 +147,58 @@ static int formatted_fragment(const char *url, const char *ca_file) {
 }
 
 #ifdef AILO_TEST_WS_BACKPRESSURE
+#include "ailo/audio_capture.h"
 #include <curl/curl.h>
 #include <opus.h>
+#include <stdint.h>
+
+static ailo_audio_capture short_capture;
+static int use_short_capture, short_capture_read;
+
+ailo_status __real_ailo_audio_capture_open(ailo_audio_capture **, ailo_error *);
+void __real_ailo_audio_capture_close(ailo_audio_capture *);
+void __real_ailo_audio_capture_stop(ailo_audio_capture *);
+uint64_t __real_ailo_audio_capture_epoch_ms(ailo_audio_capture *);
+
+static ailo_status read_short_capture(ailo_audio_capture *self, float *out,
+                                      size_t capacity, size_t *frames,
+                                      unsigned timeout, ailo_error *error) {
+  (void)self;
+  (void)timeout;
+  (void)error;
+  if (!capacity)
+    return AILO_INVALID_ARGUMENT;
+  *frames = short_capture_read ? 0 : 1;
+  if (*frames)
+    out[0] = 0.5f;
+  short_capture_read = 1;
+  return AILO_OK;
+}
+
+ailo_status __wrap_ailo_audio_capture_open(ailo_audio_capture **out,
+                                           ailo_error *error) {
+  if (!use_short_capture)
+    return __real_ailo_audio_capture_open(out, error);
+  short_capture.read = read_short_capture;
+  *out = &short_capture;
+  return AILO_OK;
+}
+
+void __wrap_ailo_audio_capture_close(ailo_audio_capture *capture) {
+  if (capture != &short_capture)
+    __real_ailo_audio_capture_close(capture);
+}
+
+void __wrap_ailo_audio_capture_stop(ailo_audio_capture *capture) {
+  if (capture != &short_capture)
+    __real_ailo_audio_capture_stop(capture);
+}
+
+uint64_t __wrap_ailo_audio_capture_epoch_ms(ailo_audio_capture *capture) {
+  return capture == &short_capture
+             ? 123456789U
+             : __real_ailo_audio_capture_epoch_ms(capture);
+}
 
 static enum { idle, arm_write, pending_write, retry_write } write_stage;
 static int control_opcode;
@@ -242,6 +292,12 @@ static int finish_fragment(const char *url, const char *ca_file,
   config.bearer_token = "fixture";
   config.ca_file = ca_file;
   config.timeout_ms = strcmp(mode, "slow-metadata") ? 2000 : 0;
+#ifdef AILO_TEST_WS_BACKPRESSURE
+  if (!strcmp(mode, "capture-short")) {
+    use_short_capture = 1;
+    config.input = AILO_SPEECH_INPUT_MICROPHONE;
+  }
+#endif
   if (!strcmp(mode, "startup-deadline")) {
     CHECK(ailo_remote_transcription_new(&config, observe, &out, &client,
                                         &error) == AILO_IO_FAILED);

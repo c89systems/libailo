@@ -99,6 +99,7 @@ struct receiver {
   int lookahead = 0;
   size_t used = 0;
   uint64_t turn = 1;
+  uint64_t capture_epoch = 0;
   std::array<float, AILO_TRANSCRIPTION_FRAME_SAMPLES> pcm;
   std::array<unsigned char, AILO_TRANSCRIPTION_MAX_PACKET_BYTES> packet;
   std::string pending, peer_close, ping, pong;
@@ -389,10 +390,9 @@ struct receiver {
 
   void encode() {
     if (!sent_audio && timed_server) {
-      const auto epoch =
-          capture ? ailo_audio_capture_epoch_ms(capture.get()) : 0;
       const auto delay = lookahead / (AILO_SPEECH_SAMPLE_RATE / 1000);
-      send("{\"type\":\"AudioClock\",\"epoch_ms\":" + std::to_string(epoch) +
+      send("{\"type\":\"AudioClock\",\"epoch_ms\":" +
+               std::to_string(capture_epoch) +
                ",\"pre_skip_ms\":" + std::to_string(delay) + "}",
            CURLWS_TEXT);
     }
@@ -408,6 +408,9 @@ struct receiver {
   }
 
   void push(const float *samples, size_t count) {
+    // A sub-frame capture may first be encoded after finish closes PipeWire.
+    if (count && timed_server && capture && !capture_epoch)
+      capture_epoch = ailo_audio_capture_epoch_ms(capture.get());
     while (count) {
       const size_t size = std::min(count, pcm.size() - used);
       std::copy_n(samples, size, pcm.data() + used);

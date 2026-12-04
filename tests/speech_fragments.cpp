@@ -1,15 +1,19 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #include "ailo/audio_ws.h"
+#include "ailo_audio_capture_internal.h"
 #include "ailo_speech_diarization.hpp"
 #include "ailo_speech_text_internal.hpp"
+#include <FLAC/stream_encoder.h>
 #include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <glint/glint.h>
 #include <memory>
 #include <opus.h>
 #include <string>
+#include <type_traits>
 #include <unistd.h>
 #include <vector>
 
@@ -173,6 +177,95 @@ void check_file_peaks(const char *fixture) {
   for (size_t i = 0; i < pcm.size(); ++i)
     CHECK(std::abs(decoded[i] - (i < 320 ? pcm[i] : pcm[i] / 1.5f)) < 0.00001f);
 }
+
+void check_mp3_peaks(const char *fixture) {
+  auto path = (std::filesystem::path(fixture).parent_path() / "mp3-peak.XXXXXX")
+                  .string();
+  const int fd = mkstemp(path.data());
+  CHECK(fd >= 0);
+  auto *file = fdopen(fd, "wb");
+  CHECK(file);
+  glint_config config{};
+  config.sample_rate = AILO_SPEECH_SAMPLE_RATE;
+  config.num_channels = 1;
+  config.mode = GLINT_MONO;
+  config.bitrate = 64;
+  config.quality = GLINT_QUALITY_NORMAL;
+  const std::unique_ptr<std::remove_pointer_t<glint_t>,
+                        decltype(&glint_destroy)>
+      encoder(glint_create(&config), glint_destroy);
+  CHECK(encoder);
+  std::vector<int16_t> pcm(glint_samples_per_frame(encoder.get()));
+  const int16_t *input = pcm.data();
+  for (size_t frame = 0; frame < 10; ++frame) {
+    // Transitions at full scale ring past full scale in MP3 synthesis.
+    for (size_t i = 0; i < pcm.size(); ++i)
+      pcm[i] = ((frame * pcm.size() + i) / 17) % 2 ? 32767 : -32768;
+    int bytes = 0;
+    const auto *packet = glint_encode(encoder.get(), &input, &bytes);
+    CHECK(bytes >= 0);
+    if (bytes)
+      CHECK(fwrite(packet, 1, bytes, file) == size_t(bytes));
+  }
+  int bytes = 0;
+  const auto *tail = glint_flush(encoder.get(), &bytes);
+  if (bytes > 0)
+    CHECK(fwrite(tail, 1, bytes, file) == size_t(bytes));
+  CHECK(fclose(file) == 0);
+
+  ailo_error error{};
+  unsigned normalized_blocks = 0, repeated_ceiling = 0;
+  const auto status = ailo::client::decode_audio_file(
+      path.c_str(),
+      [&](const float *samples, size_t count) {
+        bool normalized = false;
+        for (size_t i = 0; i < count; ++i) {
+          const auto sample = samples[i];
+          CHECK(std::isfinite(sample) && std::abs(sample) <= 1.0f);
+          normalized |= std::abs(sample) == 1.0f;
+          if (i && sample == samples[i - 1] && std::abs(sample) >= 0.999f)
+            ++repeated_ceiling;
+        }
+        normalized_blocks += normalized;
+        return AILO_OK;
+      },
+      &error);
+  CHECK(unlink(path.c_str()) == 0);
+  CHECK(status == AILO_OK && normalized_blocks && !repeated_ceiling);
+}
+
+void check_flac_length(const char *fixture) {
+  auto path =
+      (std::filesystem::path(fixture).parent_path() / "flac-count.XXXXXX")
+          .string();
+  const int fd = mkstemp(path.data());
+  CHECK(fd >= 0 && close(fd) == 0);
+  const std::unique_ptr<FLAC__StreamEncoder,
+                        decltype(&FLAC__stream_encoder_delete)>
+      encoder(FLAC__stream_encoder_new(), FLAC__stream_encoder_delete);
+  CHECK(encoder && FLAC__stream_encoder_set_channels(encoder.get(), 1) &&
+        FLAC__stream_encoder_set_bits_per_sample(encoder.get(), 16) &&
+        FLAC__stream_encoder_set_sample_rate(encoder.get(), 44100) &&
+        FLAC__stream_encoder_set_blocksize(encoder.get(), 1024));
+  CHECK(FLAC__stream_encoder_init_file(encoder.get(), path.c_str(), nullptr,
+                                       nullptr) ==
+        FLAC__STREAM_ENCODER_INIT_STATUS_OK);
+  std::array<FLAC__int32, 4096> pcm;
+  for (size_t i = 0; i < pcm.size(); ++i)
+    pcm[i] = (int(i % 51) - 25) * 1000;
+  CHECK(FLAC__stream_encoder_process_interleaved(encoder.get(), pcm.data(),
+                                                 pcm.size()));
+  CHECK(FLAC__stream_encoder_finish(encoder.get()));
+
+  ailo_error error{};
+  auto sink = [](const float *, size_t) { return AILO_OK; };
+  CHECK(ailo::client::decode_audio_file(path.c_str(), sink, &error) == AILO_OK);
+  const auto size = std::filesystem::file_size(path);
+  CHECK(size > 32 && truncate(path.c_str(), size - 10) == 0);
+  CHECK(ailo::client::decode_audio_file(path.c_str(), sink, &error) ==
+        AILO_INVALID_ARGUMENT);
+  CHECK(unlink(path.c_str()) == 0);
+}
 } // namespace
 
 // Supply exactly the recognizer snapshots needed to test text and metadata.
@@ -230,6 +323,11 @@ int main(int argc, char **argv) {
   CHECK(argc == 2);
   check_timed_pieces();
   check_file_peaks(argv[1]);
+  check_mp3_peaks(argv[1]);
+  check_flac_length(argv[1]);
+  // The graph buffer was queued 70 ms ago and took 45 ms to reach the stream.
+  CHECK(ailo_audio_frame_epoch_ms(2000000000, 1000000000, 930000000,
+                                  45000000) == 1885);
   for (const bool punctuate : {false, true}) {
     scripted = {};
     scripted.interim = {{"你好世界"}, {"你好世界你好"}};

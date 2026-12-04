@@ -100,6 +100,8 @@ struct codec_scope {
 #define MA_NO_NODE_GRAPH
 #define MA_NO_ENGINE
 #define MA_NO_GENERATION
+// Keep synthesis overshoot in float until the streamed file path can scale it.
+#define MA_DR_MP3_FLOAT_OUTPUT
 #define MA_API static
 /* Isolate miniaudio's one non-MA_API global from mtmd's decoder instance. */
 #define ma_atomic_global_lock ailo_media_decoder_atomic_lock
@@ -382,6 +384,14 @@ decode_audio_file(const char *path,
       ma_decoder &decoder;
       ~close_decoder() { ma_decoder_uninit(&decoder); }
     } close{decoder};
+    ma_uint64 flac_frames = 0;
+    // FLAC's STREAMINFO count and the backend cursor are in native frames.
+    // Query only FLAC here: a duration query may scan an unindexed MP3.
+    if (decoder.pBackendVTable == &g_ma_decoding_backend_vtable_flac &&
+        ma_data_source_get_length_in_pcm_frames(decoder.pBackend,
+                                                &flac_frames) != MA_SUCCESS)
+      return ailo_error_set(error, AILO_INVALID_ARGUMENT,
+                            "Cannot read the FLAC sample count");
     std::array<float, AILO_SPEECH_SAMPLE_RATE / 50> pcm;
     for (;;) {
       ma_uint64 frames = 0;
@@ -409,8 +419,15 @@ decode_audio_file(const char *path,
         if (status != AILO_OK)
           return status;
       }
-      if (result == MA_AT_END)
+      if (result == MA_AT_END) {
+        ma_uint64 cursor = 0;
+        if (flac_frames && (ma_data_source_get_cursor_in_pcm_frames(
+                                decoder.pBackend, &cursor) != MA_SUCCESS ||
+                            cursor < flac_frames))
+          return ailo_error_set(error, AILO_INVALID_ARGUMENT,
+                                "FLAC ended before its declared sample count");
         return AILO_OK;
+      }
     }
   } catch (const failure &problem) {
     return ailo_error_set(error, problem.status, problem.what());

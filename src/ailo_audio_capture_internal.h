@@ -3,6 +3,18 @@
 #define AILO_AUDIO_CAPTURE_INTERNAL_H
 #include "ailo/audio_capture.h"
 #include <stdint.h>
+
+/* Translate the capture cycle to wall time and subtract graph/device delay.
+ * Hold nanosecond precision through the conversion, then round down to ms. */
+static inline uint64_t ailo_audio_frame_epoch_ms(uint64_t real_ns,
+                                                 uint64_t monotonic_ns,
+                                                 uint64_t cycle_ns,
+                                                 double latency_ns) {
+  const double epoch =
+      (double)real_ns + ((double)cycle_ns - (double)monotonic_ns) - latency_ns;
+  return epoch > 0 ? (uint64_t)(epoch / 1000000.0) : 0;
+}
+
 #ifdef __cplusplus
 extern "C" {
 #endif

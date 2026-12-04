@@ -34,6 +34,13 @@ def receive(request):
 
 def finish(peer, mode, work):
     with peer.makefile("rb") as request, (work / "tail.packets").open("wb") as tail:
+        if mode == "capture-short":
+            opcode, payload = receive(request)
+            assert opcode == 0x81 and json.loads(payload) == {
+                "type": "AudioClock", "epoch_ms": 123456789, "pre_skip_ms": 6,
+            }
+            opcode, payload = receive(request)
+            assert opcode == 0x82 and len(payload) > 1
         if mode in ("blocked-keepalive", "blocked-finish"):
             peer.settimeout(15)
             opcode, payload = receive(request)
@@ -128,8 +135,11 @@ def serve(work, mode):
                 except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError):
                     pass
                 return
-            peer.sendall(frame(dict(type="Metadata", encoding="opus",
-                                    sample_rate=16000, channels=1)))
+            metadata = dict(type="Metadata", encoding="opus",
+                            sample_rate=16000, channels=1)
+            if mode == "capture-short":
+                metadata["timestamp_unit"] = "ms"
+            peer.sendall(frame(metadata))
             if mode == "formatted":
                 peer.sendall(frame(dict(type="Transcript", turn_id=1,
                                         text="A" + "a" * 4095 + "."))

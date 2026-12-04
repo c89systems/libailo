@@ -60,7 +60,8 @@ static void capture_format(void *user, uint32_t id,
 }
 
 static void capture_buffer(struct audio_capture_state *capture,
-                           const struct spa_buffer *buffer) {
+                           const struct pw_buffer *packet) {
+  const struct spa_buffer *buffer = packet->buffer;
   if (!buffer || buffer->n_datas != 1 || !buffer->datas ||
       !buffer->datas[0].chunk) {
     capture_fail(capture, "PipeWire delivered an invalid PCM buffer");
@@ -94,8 +95,21 @@ static void capture_buffer(struct audio_capture_state *capture,
                    "Could not read the wall clock for PipeWire capture");
       return;
     }
-    const uint64_t end = (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
-    capture->epoch_ms = end - count * 1000 / AILO_SPEECH_SAMPLE_RATE;
+    const uint64_t monotonic_ns = pw_stream_get_nsec(capture->stream);
+    const uint64_t real_ns =
+        (uint64_t)now.tv_sec * SPA_NSEC_PER_SEC + now.tv_nsec;
+    struct pw_time timing = {0};
+    /* Each input buffer carries its own cycle time, even when dispatch is
+     * late. The stream reports the graph and device latency in graph ticks. */
+    pw_stream_get_time_n(capture->stream, &timing, sizeof(timing));
+    const double delay = timing.rate.denom && timing.delay > 0
+                             ? (double)timing.delay * SPA_NSEC_PER_SEC *
+                                   timing.rate.num / timing.rate.denom
+                             : 0.0;
+    const uint64_t cycle_ns =
+        packet->time ? packet->time : (uint64_t)timing.now;
+    capture->epoch_ms = ailo_audio_frame_epoch_ms(
+        real_ns, monotonic_ns, cycle_ns ? cycle_ns : monotonic_ns, delay);
   }
   const size_t write_at = (capture->read_at + capture->queued) % CAPTURE_FRAMES;
   const size_t first = SPA_MIN(count, CAPTURE_FRAMES - write_at);
@@ -118,7 +132,7 @@ static void capture_process(void *user) {
   if (!buffer)
     return;
   if (!capture->failure)
-    capture_buffer(capture, buffer->buffer);
+    capture_buffer(capture, buffer);
   pw_stream_queue_buffer(capture->stream, buffer);
 }
 
