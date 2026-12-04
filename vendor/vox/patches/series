@@ -5,3 +5,4 @@
 0005-stream-sentences-and-cancel-cpu-work.patch
 0006-dispatch-avx-matmul-on-musl.patch
 0007-vectorize-kokoro-snake-on-avx2.patch
+0008-bound-kokoro-plain-text-sentences.patch

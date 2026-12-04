@@ -1,0 +1,190 @@
+Keep titles together, enforce the Kokoro text bound before commits, and disable G2P directives in plain text.
+
+diff --git a/src/engine.cpp b/src/engine.cpp
+index cfd8aac..cadbc2f 100644
+--- a/src/engine.cpp
++++ b/src/engine.cpp
+@@ -7,6 +7,7 @@
+ #include <cstring>
+ #include <chrono>
+ #include <future>
++#include <string_view>
+ 
+ #include "backend.hpp"
+ #include "family.hpp"
+@@ -354,7 +355,37 @@ bool profile_has_style(const Profile &p, const std::string &voice, const std::st
+ 
+ // Позиция (в байтах) конца последнего законченного предложения в pending; 0 — нет. Знак конца считается законченным, если за ним
+ // пробел/перевод строки (так "3.5" и "e.g." не рвутся посередине) или он полноширинный (。！？…); `final` — конец текста: любой знак в конце.
+-size_t sentence_cut(const std::string &t, bool final) {
++#ifdef VOX_KOKORO_ONLY
++constexpr size_t kokoro_pending_limit = 8192;
++
++void check_kokoro_pending(std::string_view text) {
++    if (text.size() <= kokoro_pending_limit) return;
++    const auto tail = text.substr(kokoro_pending_limit);
++    if (tail == "\r" || tail == "\n" || tail == "\r\n" ||
++        tail == "。" || tail == "！" || tail == "？" || tail == "…" ||
++        (tail.size() <= 3 && tail.find_first_not_of(".?!") == std::string_view::npos)) return;
++    fail(VOX_ERR_ARG, "Kokoro unfinished text exceeds 8192 bytes");
++}
++
++bool holds_title(std::string_view text, size_t period) {
++    size_t start = period;
++    while (start && period - start < 8) {
++        const unsigned char c = text[start - 1];
++        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '.')) break;
++        --start;
++    }
++    const auto word = text.substr(start, period + 1 - start);
++    if (word.size() == 2 && word[0] >= 'A' && word[0] <= 'Z') return true;
++    std::string lower(word);
++    for (auto &ch : lower) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
++    for (const char *name : {"dr.", "mr.", "mrs.", "ms.", "prof.", "rev.", "sr.",
++                             "jr.", "st.", "e.g.", "i.e.", "u.s.", "u.k."})
++        if (lower == name) return true;
++    return false;
++}
++#endif
++
++size_t sentence_cut(const std::string &t, bool final, size_t *sentence_end = nullptr) {
+     size_t best = 0;
+     for (size_t i = 0; i < t.size();) {
+         const unsigned char c = static_cast<unsigned char>(t[i]);
+@@ -378,7 +409,12 @@ size_t sentence_cut(const std::string &t, bool final) {
+                 const bool glued = !full && j == i + len && j < t.size() && (t[j] == '.' || t[j] == '!' || t[j] == '?');
+                 if (!glued) {
+ #ifdef VOX_KOKORO_ONLY
+-                    // Give each complete sentence to the model on its own.
++                    // Keep a title with the name even if the caller stops
++                    // typing immediately after its following space.
++                    if (c == '.' && holds_title(t, i)) { i += len; continue; }
++#endif
++                    if (sentence_end) *sentence_end = i + len;
++#ifdef VOX_KOKORO_ONLY
+                     return j;
+ #else
+                     best = j;
+@@ -444,6 +480,10 @@ void begin_segment(vox_session *s, const SegSpec &spec) {
+         const json eo = json::parse(spec.extra_opts);
+         for (auto it = eo.begin(); it != eo.end(); ++it) so.options[it.key()] = it.value();
+     }
++#ifdef VOX_KOKORO_ONLY
++    // The G2P has its own pronunciation directives as well as outer markup.
++    so.options["pronunciation_markup"] = s->mk.mode != MarkupParser::Off;
++#endif
+     const std::string lang = !s->language.empty() ? s->language : v->language;
+     s->st = e->backend->begin(*v, lang);
+     e->backend->configure(*s->st, so);
+@@ -602,16 +642,31 @@ bool next_segment(vox_session *s) {
+ // Возвращает число переданных байт.
+ size_t commit_pending(vox_session *s, bool force) {
+     std::string &t = s->pending;
++#ifdef VOX_KOKORO_ONLY
++    // A separator read in the next push must have the same treatment as
++    // the whitespace already present after a committed sentence.
++    const auto first = t.find_first_not_of(" \t\r\n");
++    if (first != 0) {
++        const auto skip = first == std::string::npos ? t.size() : first;
++        t.erase(0, skip);
++        s->committed_bytes += skip;
++    }
++#endif
+     if (t.empty()) return 0;
+-    size_t cut = 0;
++    size_t cut = 0, sentence_end = 0;
+     if (force) cut = t.size();
+     else switch (s->commit) {
+         case vox_session::Commit::Manual: cut = 0; break;
+-        case vox_session::Commit::Sentence: cut = sentence_cut(t, false); break;
++        case vox_session::Commit::Sentence: cut = sentence_cut(t, false, &sentence_end); break;
+         case vox_session::Commit::Auto: cut = s->direct ? t.size() : s->e->backend->text_safe_cut(t); break;
+     }
+     if (!force) cut = s->mk.safe_cut(t, cut);   // не рвём тег разметки и «имя:» в начале строки
+     if (cut == 0) return 0;
++#ifdef VOX_KOKORO_ONLY
++    // Validate before sealing: a terminator in the same push must not
++    // let oversized text through.
++    check_kokoro_pending(std::string_view(t).substr(0, sentence_end && sentence_end <= cut ? sentence_end : cut));
++#endif
+     const std::string piece = t.substr(0, cut);
+     t.erase(0, cut);
+     s->committed_bytes += cut;
+@@ -1454,11 +1509,7 @@ VOX_API vox_status vox_session_pull(vox_session *s, float *out, size_t cap, size
+                 // The backend finished its previous sentence. Pull the next
+                 // one only after the caller has consumed that sentence's PCM.
+                 if (commit_pending(s, false)) continue;
+-                constexpr size_t limit = 8192;
+-                if (s->pending.size() > limit &&
+-                    (s->pending.size() > limit + 3 ||
+-                     s->pending.find_first_not_of(".?!", limit) != std::string::npos))
+-                    fail(VOX_ERR_ARG, "Kokoro unfinished text exceeds 8192 bytes");
++                check_kokoro_pending(s->pending);
+ #endif
+                 result = VOX_AGAIN;  // ждёт текст
+                 return;
+diff --git a/src/backend_kokoro.cpp b/src/backend_kokoro.cpp
+index acb442d..5dc8392 100644
+--- a/src/backend_kokoro.cpp
++++ b/src/backend_kokoro.cpp
+@@ -42,7 +42,7 @@ struct KokoroState : GenState {
+     std::string voice;                  // speaker spec, or empty when the voice carries its own pack
+     std::vector<float> own_pack;        // [rows][256]
+     int own_rows = 0;
+-    bool british = false, phonemes = false;
++    bool british = false, phonemes = false, pronunciation_markup = true;
+     float speed = 1.0f;
+     uint64_t seed = 1;
+     std::string text;
+@@ -132,6 +132,7 @@ public:
+         KokoroState &s = static_cast<KokoroState &>(g);
+         s.seed = o.seed;
+         const json &op = o.options;
++        s.pronunciation_markup = op.value("pronunciation_markup", true);
+         if (op.contains("speed") && op["speed"].is_number()) s.speed = op["speed"].get<float>();
+         if (!(s.speed > 0.f && s.speed <= 4.f)) fail(VOX_ERR_ARG, "Kokoro: speed must be in (0, 4]");
+         if (op.contains("phonemes") && op["phonemes"].is_boolean()) s.phonemes = op["phonemes"].get<bool>();
+@@ -201,7 +202,7 @@ public:
+ 
+     std::vector<std::string> to_chunks(const KokoroState &s, const std::string &line) {
+         if (s.phonemes) return kokoro_chunks(kokoro_phoneme_tokens(line), true /* no ɾ → T for given phonemes */);
+-        return kokoro_chunks(g2p(s.british).tokens(line), s.british);
++        return kokoro_chunks(g2p(s.british).tokens(line, s.pronunciation_markup), s.british);
+     }
+ 
+     const KokoroG2P &g2p(bool british) {
+diff --git a/src/kokoro_g2p.hpp b/src/kokoro_g2p.hpp
+index 15ce1bd..0dc6c66 100644
+--- a/src/kokoro_g2p.hpp
++++ b/src/kokoro_g2p.hpp
+@@ -22,7 +22,7 @@ public:
+     KokoroG2P(const std::string &gold_json, const std::string &silver_json, bool british);
+     ~KokoroG2P();
+     // text → tokens with phonemes (misaki's G2P.__call__ with unk = "")
+-    std::vector<KToken> tokens(const std::string &text) const;
++    std::vector<KToken> tokens(const std::string &text, bool pronunciation_markup = true) const;
+     // phoneme string of the whole text
+     std::string phonemize(const std::string &text) const;
+ 
+diff --git a/src/kokoro_g2p_en.cpp b/src/kokoro_g2p_en.cpp
+index 955dc7c..cb0ef19 100644
+--- a/src/kokoro_g2p_en.cpp
++++ b/src/kokoro_g2p_en.cpp
+@@ -1133,7 +1133,7 @@ struct KokoroG2P::Impl {
+ KokoroG2P::KokoroG2P(const std::string &gold, const std::string &silver, bool british) : p_(new Impl(gold, silver, british)) {}
+ KokoroG2P::~KokoroG2P() = default;
+ 
+-std::vector<KToken> KokoroG2P::tokens(const std::string &text_in) const {
++std::vector<KToken> KokoroG2P::tokens(const std::string &text_in, bool pronunciation_markup) const {
+     const Lexicon &lex = p_->lex;
+     // preprocess: [word](/phonemes/), [word](-1 | 0.5 | 2 …) stress, [word](#flags#) — misaki's link syntax
+     std::string text;
+@@ -1143,7 +1143,7 @@ std::vector<KToken> KokoroG2P::tokens(const std::string &text_in) const {
+         size_t i = 0;
+         const std::string &s = text_in;
+         while (i < s.size()) {
+-            if (s[i] == '[') {
++            if (pronunciation_markup && s[i] == '[') {
+                 const size_t rb = s.find(']', i + 1), lp = rb == std::string::npos ? rb : rb + 1;
+                 if (rb != std::string::npos && lp < s.size() && s[lp] == '(') {
+                     const size_t rp = s.find(')', lp + 1);

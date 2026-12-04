@@ -121,13 +121,41 @@ static int fragmentation_test(const ailo_tts_model *model) {
                "Batching two terminated sentences changed their PCM", NULL);
 }
 
+static int abbreviation_test(const ailo_tts_model *model) {
+  const char sentence[] = "Dr. Smith will see you now. ";
+  const size_t title = sizeof("Dr. ") - 1;
+  audio result[2] = {{0}, {0}};
+  ailo_error error;
+  unsigned split;
+  for (split = 0; split < 2; ++split) {
+    ailo_tts_stream *stream = NULL;
+    int ok =
+        ailo_tts_stream_open(model, NULL, sink, &result[split], &stream,
+                             &error) == AILO_OK &&
+        stream->push(stream, sentence, split ? title : sizeof(sentence) - 1,
+                     &error) == AILO_OK;
+    if (ok && split)
+      ok = result[split].count == 0 &&
+           stream->push(stream, sentence + title, sizeof(sentence) - 1 - title,
+                        &error) == AILO_OK;
+    ok = ok && result[split].count && stream->finish(stream, &error) == AILO_OK;
+    ailo_tts_stream_close(stream);
+    if (!check(ok, "A title committed before the following name", &error))
+      return 0;
+  }
+  return check(result[0].count == result[1].count &&
+                   result[0].digest == result[1].digest,
+               "Splitting after a title changed the spoken sentence", NULL);
+}
+
 static int terminator_test(const ailo_tts_model *model) {
   ailo_error error;
   char block[512];
-  unsigned split, i;
-  for (split = 0; split < 2; ++split) {
+  unsigned scenario, i;
+  for (scenario = 0; scenario < 4; ++scenario) {
     ailo_tts_stream *stream = NULL;
     audio out = {0};
+    const int split = scenario % 2, too_long = scenario >= 2;
     int ok = ailo_tts_stream_open(model, NULL, sink, &out, &stream, &error) ==
              AILO_OK;
     memset(block, ' ', sizeof(block));
@@ -136,11 +164,16 @@ static int terminator_test(const ailo_tts_model *model) {
       ok = stream->push(stream, block, sizeof(block), &error) == AILO_OK;
       memset(block, ' ', 5);
     }
-    ok = ok && !out.count &&
-         stream->push(stream, ". ", split ? 1 : 2, &error) == AILO_OK &&
-         (!split ||
-          (!out.count && stream->push(stream, " ", 1, &error) == AILO_OK)) &&
-         out.count > 0 && stream->finish(stream, &error) == AILO_OK;
+    ok = ok && !out.count;
+    if (ok && too_long)
+      ok = stream->push(stream, split ? "A" : "A. ", split ? 1 : 3, &error) ==
+               AILO_INVALID_ARGUMENT &&
+           !out.count;
+    else if (ok)
+      ok = stream->push(stream, ". ", split ? 1 : 2, &error) == AILO_OK &&
+           (!split ||
+            (!out.count && stream->push(stream, " ", 1, &error) == AILO_OK)) &&
+           out.count > 0 && stream->finish(stream, &error) == AILO_OK;
     ailo_tts_stream_close(stream);
     if (!check(ok, "Pending limit depends on sentence terminator fragments",
                &error))
@@ -239,7 +272,8 @@ static int recognize_pcm(void *user, const float *pcm, size_t frames) {
 
 static int intelligibility_test(const ailo_tts_model_config *tts,
                                 const char *recognizer_path) {
-  const char *text = "Good morning. The sky is blue today.";
+  const char *text = "Good morning. The sky is blue today. Follow the "
+                     "[installation](/docs/setup) instructions.";
   ailo_speech_model_config asr = {0};
   ailo_speech_model *recognizer = NULL;
   ailo_tts_model *model = NULL;
@@ -268,7 +302,8 @@ static int intelligibility_test(const ailo_tts_model_config *tts,
     goto done;
   printf("Recognized: %s\n", heard.text);
   ok = check(strstr(heard.text, "good morning") != NULL &&
-                 strstr(heard.text, "sky is blue") != NULL,
+                 strstr(heard.text, "sky is blue") != NULL &&
+                 strstr(heard.text, "installation") != NULL,
              "Synthesized speech did not contain the expected words", NULL);
 done:
   ailo_tts_stream_close(stream);
@@ -485,7 +520,11 @@ static int run(int argc, char **argv) {
     goto done;
   ailo_tts_stream_close(stream);
   stream = NULL;
-  ok = fragmentation_test(model) && terminator_test(model);
+  ok = fragmentation_test(model);
+  if (!abbreviation_test(model))
+    ok = 0;
+  if (!terminator_test(model))
+    ok = 0;
 done:
   ailo_tts_stream_close(stream);
   if (model)

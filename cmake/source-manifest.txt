@@ -117,6 +117,7 @@ vendor/vox/patches/0004-join-workers-on-startup-failure.patch
 vendor/vox/patches/0005-stream-sentences-and-cancel-cpu-work.patch
 vendor/vox/patches/0006-dispatch-avx-matmul-on-musl.patch
 vendor/vox/patches/0007-vectorize-kokoro-snake-on-avx2.patch
+vendor/vox/patches/0008-bound-kokoro-plain-text-sentences.patch
 vendor/vox/patches/series
 vendor/licenses/pipewire-chromiumos.txt
 vendor/licenses/pipewire-webkit.txt
