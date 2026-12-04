@@ -37,6 +37,11 @@ enum class release_fault {
   unresolved
 };
 thread_local release_fault marker_release_fault = release_fault::none;
+thread_local bool roll_back_gc_alias = false;
+thread_local decltype(lc_lease::remove) gc_remove;
+thread_local decltype(lc_lease::release) gc_release;
+thread_local lc_client *gc_client;
+thread_local std::string gc_key;
 thread_local unsigned payload_leases = 0;
 thread_local bool measure_maintenance_gets = false;
 thread_local size_t maintenance_index_gets = 0;
@@ -55,9 +60,12 @@ client_methods client_originals(lc_client *client) {
 }
 int get(lc_client *c, const char *ns, const char *key, const lc_get_opts *opts,
         lc_sink *dst, lc_get_res *out, lc_error *error) {
-  if (measure_maintenance_gets && std::string_view(ns) == "ailo-index")
+  const auto status =
+      client_originals(c).get(c, ns, key, opts, dst, out, error);
+  if (measure_maintenance_gets && std::string_view(ns) == "ailo-index" &&
+      status == LC_OK && !out->no_content)
     ++maintenance_index_gets;
-  return client_originals(c).get(c, ns, key, opts, dst, out, error);
+  return status;
 }
 int describe(lc_client *c, const lc_describe_req *req, lc_describe_res *out,
              lc_error *error) {
@@ -77,6 +85,27 @@ int acquire(lc_client *c, const lc_acquire_req *r, lc_lease **out,
   const std::string_view key(r->key);
   if (key.substr(0, 2) == "b-")
     ++payload_leases;
+  if (roll_back_gc_alias && key.substr(0, 2) == "a-") {
+    gc_client = c;
+    gc_remove = (*out)->remove;
+    gc_release = (*out)->release;
+    (*out)->remove = [](lc_lease *lease, const lc_remove_req *req,
+                        lc_error *error) {
+      const auto status = gc_remove(lease, req, error);
+      if (status == LC_OK && std::exchange(roll_back_gc_alias, false)) {
+        gc_key = lease->key;
+        // Expired Pouch leases can roll back a staged removal and still
+        // return success. Reproduce that result without waiting for expiry.
+        lease->release = [](lc_lease *lease, const lc_release_req *,
+                            lc_error *error) {
+          lc_release_req rollback{};
+          rollback.rollback = 1;
+          return gc_release(lease, &rollback, error);
+        };
+      }
+      return status;
+    };
+  }
   if (key.substr(0, 2) == "c-") {
     if (std::exchange(fail_marker_observation, false))
       unobservable_marker = key;
@@ -305,6 +334,52 @@ void nested_read(const fs::path &work) {
   CHECK(!started && !pthread_join(worker, &result) && result == &layers.back());
   for (const auto &test : layers)
     r.close(test.record);
+}
+void garbage_collection_retry(const fs::path &work) {
+  const auto root = (work / "gc-retry").string();
+  const auto key = (work / "gc-retry-key/pouch.key").string();
+  auto policy = ailo_openai_default_config();
+  policy.state_directory = root.c_str();
+  policy.encryption_key_file = key.c_str();
+  uint64_t now = 1;
+  repository r(policy, [&] { return now; });
+  auto tx = r.reserve("expired", "tenant", 2);
+  const std::string body = R"({"id":"expired","text":"pinned"})";
+  r.write(tx, AILO_RECORD_OUTPUT, body);
+  r.commit(tx);
+  auto pinned = r.open("expired");
+
+  const auto alias_exists = [] {
+    lc_sink sink{};
+    sink.write = [](lc_sink *, const void *, size_t, lc_error *) { return 1; };
+    lc_get_res result{};
+    lc_error error{};
+    const auto status =
+        gc_client->get_in_namespace(gc_client, "ailo-index", gc_key.c_str(),
+                                    nullptr, &sink, &result, &error);
+    const bool present = !result.no_content;
+    lc_get_res_cleanup(&result);
+    lc_error_cleanup(&error);
+    CHECK(status == LC_OK);
+    return present;
+  };
+  now = 2;
+  roll_back_gc_alias = true;
+  bool removal_failed = false;
+  try {
+    collect_repository(r.owner);
+  } catch (const std::exception &error) {
+    CHECK(std::string_view(error.what()) ==
+          "Pouch released a removal without publishing it");
+    removal_failed = true;
+  }
+  CHECK(!roll_back_gc_alias && !gc_key.empty());
+  CHECK(r.missing("expired") && alias_exists());
+  collect_repository(r.owner);
+  CHECK(!alias_exists());
+  CHECK(removal_failed && r.read(pinned) == body);
+  r.close(pinned);
+  collect_repository(r.owner);
 }
 void checkpoint_limit(const fs::path &work, const char *model) {
   const auto root = (work / "checkpoint").string();
@@ -1209,6 +1284,7 @@ int main(int argc, char **argv) {
     fs::remove_all(work);
     fs::create_directories(work);
     nested_read(work);
+    garbage_collection_retry(work);
     inactivity(work);
     marker_deadline(work, argv[2]);
     archive_reuse_at_expiry(work);

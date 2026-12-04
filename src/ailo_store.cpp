@@ -505,13 +505,19 @@ void store::remove(const std::string &key) {
   try {
     checked(lease->remove(lease, nullptr, &error), error);
     checked(lease->release(lease, nullptr, &error), error);
-    lease = nullptr;
-    objects.erase(key);
   } catch (...) {
-    if (lease)
+    lc_release_req rollback{};
+    rollback.rollback = 1;
+    if (lease->release(lease, &rollback, &error) != LC_OK)
       lease->close(lease);
+    lc_error_cleanup(&error);
     throw;
   }
+  // An expired lease can report successful release after rolling back the
+  // removal. Keep the key in the retry inventory until the body is gone.
+  if (get(key, [](const void *, size_t) {}))
+    fail("Pouch released a removal without publishing it");
+  objects.erase(key);
 }
 std::vector<std::string> store::keys(const char *ns, const char *selector) {
   struct capture {
