@@ -1,0 +1,143 @@
+Vectorize Kokoro's Snake activation after CPU feature dispatch.
+
+diff --git a/src/kernels.hpp b/src/kernels.hpp
+index 0e009a9..bf57c69 100644
+--- a/src/kernels.hpp
++++ b/src/kernels.hpp
+@@ -14,6 +14,7 @@
+ namespace vox {
+ 
+ // ---------- потоки ----------
++bool cpu_has_avx2();
+ void set_num_threads(int n);   // размер общего пула (его используют вызовы вне PoolScope); 0 = все ядра
+ int num_threads();             // размер активного пула
+ // Настройка рабочих потоков пула: привязка к ядрам (рабочий i → ядро affinity[i % n]), приоритет (nice, Linux),
+diff --git a/src/kernels.cpp b/src/kernels.cpp
+index 3570127..9b51eea 100644
+--- a/src/kernels.cpp
++++ b/src/kernels.cpp
+@@ -443,7 +443,6 @@ VOX_MULTIVERSION static void mm_q8(const Mat &W, const float *x, int64_t m, floa
+ // musl does not provide GCC's IFUNC dispatch. Keep the ordinary entrypoints
+ // and all static initialization baseline, then select the accelerated tiles.
+ #  define VOX_MANUAL_X86_DISPATCH 1
+-static bool cpu_has_avx2();
+ __attribute__((target("avx2,fma")))
+ static void mm_f32_avx2(const Mat &W, const float *x, int64_t m, float *y, int64_t a, int64_t b) {
+     matmul_range_t<WType::F32>(W, x, m, y, a, b);
+@@ -547,12 +546,12 @@ __attribute__((target("avx2,fma"))) static float q8dot_avx2(const int8_t *wq, co
+     lo = _mm_add_ss(lo, _mm_shuffle_ps(lo, lo, 1));
+     return _mm_cvtss_f32(lo);
+ }
+-static bool cpu_has_avx2() {
++bool cpu_has_avx2() {
+     static const bool v = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+     return v;
+ }
+ #else
+-static bool cpu_has_avx2() { return false; }
++bool cpu_has_avx2() { return false; }
+ static float q8dot_avx2(const int8_t *a, const float *b, const int8_t *c, const float *d, int64_t n) { return q8dot_scalar(a, b, c, d, n); }
+ #endif
+ 
+diff --git a/src/nn.hpp b/src/nn.hpp
+index 4f6bd03..4dec5d3 100644
+--- a/src/nn.hpp
++++ b/src/nn.hpp
+@@ -21,20 +21,27 @@ Mat mat_of(const TensorView &t);
+ Mat mat_named(const TmodFile &f, const std::string &name);
+ 
+ inline float leaky(float x, float a) { return x >= 0.f ? x : a * x; }
+-// sin for Snake activations: Cody–Waite reduction by π (3 parts) and an odd minimax polynomial; |error| < 2e-7 for |x| < 1e5,
+-// branch-free so the compiler vectorizes the loop (std::sin was a third of the generator's time)
+-inline float fast_sin(float x) {
+-    const float q = std::nearbyint(x * 0.31830988618379067f);   // x / π
+-    float r = x - q * 3.140625f;
++// Cody–Waite reduction by π and an odd minimax polynomial, shared by
++// the scalar and vector Snake activations.
++template <class Float>
++#if defined(__GNUC__)
++__attribute__((always_inline))
++#endif
++inline Float sine_reduced(Float x, Float q) {
++    Float r = x - q * 3.140625f;
+     r = r - q * 9.67502593994140625e-4f;
+     r = r - q * 1.509957990978376432e-7f;
+-    const float r2 = r * r;
+-    float p = -2.39e-8f;
+-    p = p * r2 + 2.7526e-6f;
++    const Float r2 = r * r;
++    auto p = r2 * -2.39e-8f + 2.7526e-6f;
+     p = p * r2 - 1.98409e-4f;
+     p = p * r2 + 8.3333315e-3f;
+     p = p * r2 - 1.6666666e-1f;
+-    const float s = r + r * r2 * p;
++    return r + r * r2 * p;
++}
++
++inline float fast_sin(float x) {
++    const float q = std::nearbyint(x * 0.31830988618379067f);   // x / π
++    const float s = sine_reduced(x, q);
+     const int qi = int(q);
+     return (qi & 1) ? -s : s;
+ }
+diff --git a/src/kokoro.cpp b/src/kokoro.cpp
+index 2dfbe67..6662a4b 100644
+--- a/src/kokoro.cpp
++++ b/src/kokoro.cpp
+@@ -8,6 +8,10 @@
+ #include <cstring>
+ #include <mutex>
+ 
++#if defined(__GNUC__) && defined(__x86_64__)
++#  include <immintrin.h>
++#endif
++
+ #include "nn.hpp"
+ #include "sampling.hpp"
+ 
+@@ -233,14 +237,39 @@ struct AdaINResBlock1 {
+         }
+         C = c1[0].cin;
+     }
++    static void snake_row(float *x, const float *alpha, int channels) {
++        for (int c = 0; c < channels; ++c) {
++            const float s = fast_sin(alpha[c] * x[c]);
++            x[c] += (1.0f / alpha[c]) * (s * s);
++        }
++    }
++
++#if defined(__GNUC__) && defined(__x86_64__)
++    __attribute__((target("avx2,fma")))
++    static void snake_row_avx2(float *x, const float *alpha, int channels) {
++        int c = 0;
++        for (; c + 8 <= channels; c += 8) {
++            const auto v = _mm256_loadu_ps(x + c);
++            const auto scale = _mm256_loadu_ps(alpha + c);
++            const auto phase = scale * v;
++            const auto q = _mm256_round_ps(phase * 0.31830988618379067f,
++                                            _MM_FROUND_CUR_DIRECTION | _MM_FROUND_NO_EXC);
++            // Snake squares the sine, so the odd-period sign drops out.
++            const auto s = sine_reduced(phase, q);
++            _mm256_storeu_ps(x + c, v + (_mm256_set1_ps(1.0f) / scale) * (s * s));
++        }
++        if (c < channels) snake_row(x + c, alpha + c, channels - c);
++    }
++#endif
++
+     static void snake(std::vector<float> &x, int C, const std::vector<float> &al) {
++#if defined(__GNUC__) && defined(__x86_64__)
++        const auto row = cpu_has_avx2() ? snake_row_avx2 : snake_row;
++#else
++        const auto row = snake_row;
++#endif
+         parallel_for(int64_t(x.size() / size_t(C)), 256, [&](int64_t a, int64_t e) {
+-            for (int64_t t = a; t < e; ++t)
+-                for (int c = 0; c < C; ++c) {
+-                    float &v = x[size_t(t) * C + c];
+-                    const float s = fast_sin(al[size_t(c)] * v);
+-                    v = v + (1.0f / al[size_t(c)]) * (s * s);
+-                }
++            for (int64_t t = a; t < e; ++t) row(x.data() + size_t(t) * C, al.data(), C);
+         });
+     }
+     void forward(std::vector<float> &x, int T, const float *s) const {
