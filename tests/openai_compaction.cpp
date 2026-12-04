@@ -942,6 +942,52 @@ void import_checkpoint_conversation(const std::string &path,
           !delete_result);
   }
 
+  receiver = use_store("delete-result-copied-in-checkpoint");
+  const std::string copied_rows =
+      R"([{"id":"copy_note","role":"user","content":"Use the tool."},{"type":"function_call","id":"copy_call","call_id":"copy_pending","name":"lookup","arguments":"{}"},{"type":"function_call_output","id":"copy_result","call_id":"copy_pending","output":"old output"}])";
+  CHECK(handle("POST", "/v1/conversations",
+               "{\"items\":" + copied_rows + "}") == AILO_OK);
+  const std::string copied_id = info.id;
+  const auto copied_items = "/v1/conversations/" + copied_id + "/items";
+  const auto encode_replacement = [&](const std::string &rows,
+                                      const std::string &id) {
+    auto &self = *static_cast<state *>(receiver->state);
+    const auto request = "{\"input\":" + rows + "}";
+    openai_request replacement(openai_protocol::responses, request.data(),
+                               request.size(), self.id);
+    const auto window =
+        api_automatic_window(self, replacement.items, 0, {}, id);
+    ailo_item token{};
+    token.kind = AILO_ITEM_COMPACTION;
+    token.id = window.id.c_str();
+    token.encrypted_content = window.encrypted_content.c_str();
+    return "{\"items\":[" + encode_token(token) + "]}";
+  };
+  CHECK(handle("POST", copied_items, encode_replacement(copied_rows, {})) ==
+        AILO_OK);
+  CHECK(handle("DELETE", copied_items + "/copy_result", {}) == AILO_OK);
+  receiver = create(path, profile, owner, tool_template);
+  CHECK(handle("GET", copied_items + "/copy_call", {}) == AILO_OK);
+  CHECK(
+      handle(
+          "POST", "/v1/responses",
+          "{\"conversation\":\"" + copied_id +
+              R"(","input":"Continue.","store":false,"max_output_tokens":2})") ==
+      AILO_OK);
+
+  profile.max_record_bytes = 4096;
+  receiver = use_store("replacement-bookkeeping-budget");
+  CHECK(handle("POST", "/v1/conversations", "{}") == AILO_OK);
+  const auto budget_items =
+      std::string("/v1/conversations/") + info.id + "/items";
+  for (int i = 0; i < 28; ++i) {
+    const auto long_id = "cmp_" + std::string(175, 'a') + std::to_string(i);
+    CHECK(handle("POST", budget_items,
+                 encode_replacement(R"([{"role":"user","content":"Next."}])",
+                                    long_id)) == AILO_OK);
+  }
+  profile.max_record_bytes = default_record_limit;
+
   receiver = use_store("standalone-reimport");
   CHECK(handle("POST", "/v1/conversations", standalone_append) == AILO_OK);
   const std::string reimport_id = info.id;

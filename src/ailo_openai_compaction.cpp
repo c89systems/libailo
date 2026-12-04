@@ -259,6 +259,14 @@ bool api_expand_compaction(state &self, openai_request &request,
   const auto row_suppressed = [&](const ailo_item &item) {
     return deleted_tools && item.id && deleted_tools->rows.count(item.id);
   };
+  const auto copied_call_suppressed = [&](const ailo_item &item) {
+    if (!deleted_tools || !item.id || item.kind != AILO_ITEM_FUNCTION_CALL)
+      return false;
+    const auto &rows = deleted_tools->rows;
+    const auto found = rows.find(item.id);
+    return found != rows.end() && !found->second.empty() &&
+           found->second == conversation_item_fingerprint(item);
+  };
   size_t position = request.items.size();
   for (size_t i = 0; i < request.items.size(); ++i)
     if (request.items[i].kind == AILO_ITEM_COMPACTION)
@@ -449,7 +457,7 @@ bool api_expand_compaction(state &self, openai_request &request,
         omitted_archive.push_back(archive_row);
       return;
     }
-    if (deleted || matches_removed(item)) {
+    if (deleted || matches_removed(item) || copied_call_suppressed(item)) {
       if (item.kind == AILO_ITEM_FUNCTION_CALL && item.call_id)
         removed_calls.insert(item.call_id);
       return;

@@ -36,7 +36,7 @@ void read_record_handle(openai_state &, void *, ailo_record_section, byte_sink,
 void read_conversation_snapshot(openai_state &, const char *, byte_sink state,
                                 byte_sink header, bool header_only);
 void api_canonical_item(wire_json &, const ailo_item &,
-                        const char *status = nullptr);
+                        const char *status = nullptr, bool replacement = false);
 void api_prior_input(state &, openai_request &);
 using archive_input_index = std::function<void(const std::vector<size_t> &)>;
 // True when the authenticated window supersedes earlier conversation items.
@@ -88,6 +88,7 @@ struct conversation_snapshot {
   std::string id;
   uint64_t created = 0, revision = 0;
   bool deleted = false, rebuild = false, replacement_checkpoint = false;
+  bool imported_replacement = false;
   size_t archived_end = 0;
   // An absent hint needs discovery. An empty ID records an ordinary archive.
   std::optional<std::string> archive_checkpoint;

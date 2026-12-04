@@ -14,8 +14,9 @@ using removed_conversation_items =
 struct archive_tool_deletions {
   // Live archive rows omitted from replay. The IDs are released with their
   // rows.
-  std::set<std::string, std::less<>> rows;
-  // Replacement checkpoints, with the calls suppressed by result deletion.
+  // Calls carry their fingerprint to suppress exact copies inside checkpoints.
+  std::map<std::string, std::string, std::less<>> rows;
+  // Calls suppressed inside individual replacement checkpoints.
   removed_conversation_items checkpoint_calls;
 };
 enum class openai_protocol {
@@ -53,6 +54,7 @@ struct openai_request {
   std::string compaction_trigger_id;
   // Authenticated automatic payload or active replacement conversation state.
   bool record_automatic = false;
+  bool record_replacement_item = false;
   bool record_deleted = false, record_rebuild = false,
        include_reasoning = false;
   uint64_t record_revision = 0, record_created = 0;

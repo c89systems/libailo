@@ -99,6 +99,7 @@ struct item {
   bool encrypted_null = false, has_name = false, has_refusal = false;
   bool content_string = false;
   bool trigger_extra_fields = false;
+  bool replacement = false;
 };
 class decoder {
   openai_request &out;
@@ -537,6 +538,9 @@ class decoder {
           m.parts.push_back({chat ? "text" : "input_text", v, true});
         else if (k != kind::null || !chat)
           expect(k, kind::array);
+      } else if (selected_items && field == "ailo_replacement") {
+        expect(k, kind::boolean);
+        m.replacement = v == "1";
       } else if (!chat && field == "summary") {
         expect(k, kind::array);
         m.has_summary = true;
@@ -957,23 +961,25 @@ class decoder {
         out.record_archive_checkpoint = v;
       } else if (field == "ailo_suppressed_tool_rows" &&
                  !std::strcmp(selected_items, "__header__")) {
-        if (p.size() == 1)
-          expect(k, kind::array);
-        else {
+        if (p.size() == 1) {
+          expect(k, kind::object);
+        } else {
           expect(k, kind::string);
-          if (p.size() != 2)
-            invalid("Invalid archived tool item ID");
-          text_limit(v, 256, true);
-          out.record_tool_deletions.rows.insert(v);
+          if (p.size() != 2 ||
+              (!v.empty() &&
+               (v.size() != 64 ||
+                v.find_first_not_of("0123456789abcdef") != std::string::npos)))
+            invalid("Invalid archived tool row fingerprint");
+          text_limit(p[1], 256, true);
+          out.record_tool_deletions.rows.emplace(p[1], v);
         }
-      } else if (field == "ailo_replacement_checkpoint_calls" &&
+      } else if (field == "ailo_suppressed_checkpoint_calls" &&
                  !std::strcmp(selected_items, "__header__")) {
         if (p.size() == 1) {
           expect(k, kind::object);
         } else if (p.size() == 2) {
           text_limit(p[1], 256, true);
           expect(k, kind::array);
-          out.record_tool_deletions.checkpoint_calls.try_emplace(p[1]);
         } else {
           expect(k, kind::string);
           if (p.size() != 3)
@@ -1444,6 +1450,7 @@ class decoder {
           invalid("Compaction item has missing or incompatible fields");
         value.kind = AILO_ITEM_COMPACTION;
         value.encrypted_content = m.encrypted.c_str();
+        out.record_replacement_item |= m.replacement;
         append(value);
       } else
         unsupported();

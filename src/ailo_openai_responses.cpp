@@ -104,7 +104,7 @@ void probability_json(wire_json &out, const response_probability &p,
   out.end_object();
 }
 void canonical_item(wire_json &out, const ailo_item &item,
-                    const char *status = nullptr) {
+                    const char *status = nullptr, bool replacement = false) {
   out.object();
   if (item.id) {
     out.key("id");
@@ -115,6 +115,10 @@ void canonical_item(wire_json &out, const ailo_item &item,
     out.string("compaction");
     out.key("encrypted_content");
     out.string(item.encrypted_content);
+    if (replacement) {
+      out.key("ailo_replacement");
+      out.boolean(true);
+    }
   } else if (item.kind == AILO_ITEM_FUNCTION_CALL) {
     out.string("function_call");
     out.key("call_id");
@@ -1206,8 +1210,8 @@ public:
 };
 } // namespace
 void api_canonical_item(wire_json &out, const ailo_item &item,
-                        const char *status) {
-  canonical_item(out, item, status);
+                        const char *status, bool replacement) {
+  canonical_item(out, item, status, replacement);
 }
 void api_prior_input(state &self, openai_request &request) {
   prior_input(self, request);
@@ -1292,9 +1296,7 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
       }
       if (conversation && replaced_window) {
         conversation->replacement_checkpoint = true;
-        if (posted_checkpoint)
-          conversation->tool_deletions.checkpoint_calls.try_emplace(
-              *conversation->archive_checkpoint);
+        conversation->imported_replacement = posted_checkpoint;
       }
       api_expand_reasoning(call.self, request);
       if (!request.automatic_compaction || request.compaction_trigger)
