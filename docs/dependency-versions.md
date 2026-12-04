@@ -17,10 +17,11 @@ from `cmake/AiloDependencyBaselines.cmake`. The liblockdc range is
 changes the receiver layouts from ABI 9 to ABI 10.
 
 An isolated x86-64 musl probe also verified the 0.32.0 storage cutover. Pouch
-converted a test 0.31.0 directory into a mode-0600 container, preserving its
-encrypted data and external key. Newly created roots use the same file layout.
-Libailo requires a mode-0700 directory on each open, so adopting this SDK also
-requires updating root validation and testing reopen after migration.
+converted a test 0.31.0 directory into a mode-0600 container. The fixture
+payload matched byte for byte after migration and reopen, and the external key
+was unchanged. New roots also use the file layout. Libailo validates the root
+as a private directory on each open, so adopting this SDK requires updating
+root validation and testing reopen after migration.
 
 | Component | Previous pin | Selected release / evidence |
 | --- | --- | --- |
