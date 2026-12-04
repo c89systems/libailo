@@ -25,8 +25,8 @@ struct audio_capture_state {
   float pcm[CAPTURE_FRAMES];
   size_t read_at;
   size_t queued;
-  uint64_t first_cycle_ns;
-  double first_latency_ns;
+  uint64_t epoch_ms;
+  int epoch_sampled;
   const char *failure;
   int running;
 };
@@ -60,6 +60,26 @@ static void capture_format(void *user, uint32_t id,
                  "PipeWire input could not negotiate mono 16 kHz float PCM");
 }
 
+static uint64_t capture_epoch_ms(struct pw_stream *stream, uint64_t cycle_ns,
+                                 double delay) {
+  /* Sample the clock offset with the first buffer. A wall clock adjustment
+   * while PCM waits for the caller must not change its capture timestamp. */
+  for (unsigned attempt = 0; attempt < 3; ++attempt) {
+    struct timespec now;
+    const uint64_t before_ns = pw_stream_get_nsec(stream);
+    if (clock_gettime(CLOCK_REALTIME, &now) != 0)
+      return 0;
+    const uint64_t after_ns = pw_stream_get_nsec(stream);
+    const uint64_t real_ns =
+        (uint64_t)now.tv_sec * SPA_NSEC_PER_SEC + now.tv_nsec;
+    const uint64_t epoch = ailo_audio_frame_epoch_ms(
+        real_ns, before_ns, after_ns, cycle_ns ? cycle_ns : before_ns, delay);
+    if (epoch)
+      return epoch;
+  }
+  return 0;
+}
+
 static void capture_buffer(struct audio_capture_state *capture,
                            const struct pw_buffer *packet) {
   const struct spa_buffer *buffer = packet->buffer;
@@ -89,19 +109,20 @@ static void capture_buffer(struct audio_capture_state *capture,
   }
   if (count == 0)
     return;
-  if (!capture->first_cycle_ns) {
+  if (!capture->epoch_sampled) {
     struct pw_time timing = {0};
     /* Each input buffer carries its own cycle time, even when dispatch is
      * late. Graph/device latency is in graph ticks, while the resampler
      * reports buffered frames at the negotiated capture rate. */
     pw_stream_get_time_n(capture->stream, &timing, sizeof(timing));
-    capture->first_latency_ns = ailo_audio_capture_latency_ns(
+    const double delay = ailo_audio_capture_latency_ns(
         timing.delay, timing.rate.num, timing.rate.denom, timing.buffered);
-    capture->first_cycle_ns = packet->time;
-    if (!capture->first_cycle_ns)
-      capture->first_cycle_ns = timing.now > 0
-                                    ? (uint64_t)timing.now
-                                    : pw_stream_get_nsec(capture->stream);
+    uint64_t cycle_ns = packet->time;
+    if (!cycle_ns && timing.now > 0)
+      cycle_ns = (uint64_t)timing.now;
+    capture->epoch_ms = capture_epoch_ms(capture->stream, cycle_ns, delay);
+    /* A failed clock sample affects timed callers only. Always queue PCM. */
+    capture->epoch_sampled = 1;
   }
   const size_t write_at = (capture->read_at + capture->queued) % CAPTURE_FRAMES;
   const size_t first = SPA_MIN(count, CAPTURE_FRAMES - write_at);
@@ -271,27 +292,9 @@ void ailo_audio_capture_stop(ailo_audio_capture *self) {
 uint64_t ailo_audio_capture_epoch_ms(ailo_audio_capture *self) {
   struct audio_capture_state *capture = self->state;
   pw_thread_loop_lock(capture->loop);
-  const uint64_t cycle_ns = capture->first_cycle_ns;
-  const double delay = capture->first_latency_ns;
+  const uint64_t epoch = capture->epoch_ms;
   pw_thread_loop_unlock(capture->loop);
-  if (!cycle_ns)
-    return 0;
-  /* Only timed consumers need the clock correlation. Keep it off the capture
-   * thread so scheduler delays cannot stop or hold up ordinary PCM delivery. */
-  for (unsigned attempt = 0; attempt < 3; ++attempt) {
-    struct timespec now;
-    const uint64_t before_ns = pw_stream_get_nsec(capture->stream);
-    if (clock_gettime(CLOCK_REALTIME, &now) != 0)
-      return 0;
-    const uint64_t after_ns = pw_stream_get_nsec(capture->stream);
-    const uint64_t real_ns =
-        (uint64_t)now.tv_sec * SPA_NSEC_PER_SEC + now.tv_nsec;
-    const uint64_t epoch = ailo_audio_frame_epoch_ms(real_ns, before_ns,
-                                                     after_ns, cycle_ns, delay);
-    if (epoch)
-      return epoch;
-  }
-  return 0;
+  return epoch;
 }
 
 void ailo_audio_capture_close(ailo_audio_capture *self) {

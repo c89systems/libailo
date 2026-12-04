@@ -57,6 +57,19 @@ static int observe(void *user, const ailo_transcription_event *event) {
 }
 
 static volatile sig_atomic_t finish_requested;
+#ifdef AILO_TEST_WS_BACKPRESSURE
+static int step_wall_clock;
+int __real_clock_gettime(clockid_t, struct timespec *);
+
+int __wrap_clock_gettime(clockid_t clock, struct timespec *now) {
+  const int status = __real_clock_gettime(clock, now);
+  if (!status && clock == CLOCK_REALTIME &&
+      __atomic_load_n(&step_wall_clock, __ATOMIC_RELAXED))
+    now->tv_sec += 60;
+  return status;
+}
+#endif
+
 static void request_finish(int signal) {
   (void)signal;
   finish_requested = 1;
@@ -90,6 +103,10 @@ static int drain_capture(int mix) {
    * the server. The fixture signals after playing an utterance into it. */
   while (!finish_requested)
     sigsuspend(&previous);
+#ifdef AILO_TEST_WS_BACKPRESSURE
+  /* The first buffered frame predates this wall-clock step. */
+  __atomic_store_n(&step_wall_clock, 1, __ATOMIC_RELAXED);
+#endif
   CHECK(ailo_remote_transcription_finish(client, &error) == AILO_OK);
   if (!out.fragments || !strstr(out.text, "quilter"))
     fprintf(stderr, "Drained capture transcript: %s (%u fragments)\n", out.text,

@@ -614,6 +614,7 @@ if(AILO_BUILD_TESTS AND NOT APPLE)
         target_link_libraries(ailo_remote_transcription_${linkage}_test PRIVATE CURL::libcurl opus)
         target_link_options(ailo_remote_transcription_${linkage}_test PRIVATE
           "LINKER:--wrap=curl_ws_send" "LINKER:--wrap=curl_ws_recv"
+          "LINKER:--wrap=clock_gettime"
           "LINKER:--wrap=ailo_audio_capture_open" "LINKER:--wrap=ailo_audio_capture_close"
           "LINKER:--wrap=ailo_audio_capture_stop" "LINKER:--wrap=ailo_audio_capture_epoch_ms")
       endif()
