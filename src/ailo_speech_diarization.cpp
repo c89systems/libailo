@@ -103,32 +103,39 @@ group_speech_tokens(const std::vector<pk::TokenInfo> &tokens,
     const bool joined = result.empty() && first_joined;
     auto first = word.tok_first;
     if (has_unspaced(word.text)) {
-      const auto append = [&](int through, float end) {
-        std::vector<int32_t> ids;
-        for (auto i = first; i <= through; ++i)
-          ids.push_back(tokens[i].id);
+      std::string_view remaining = word.text;
+      const auto append = [&](std::string_view text, int through, float end) {
         const auto start = first == word.tok_first
                                ? word.start
                                : static_cast<float>(tokens[first].frame);
         pk::Word piece = word;
-        piece.text = pk::detokenize(pieces, ids);
+        piece.text = text;
         piece.tok_first = first;
         piece.tok_last = through;
         piece.start = start;
         piece.end = end;
         result.push_back({std::move(piece), first != word.tok_first || joined});
       };
-      // Only a token that starts with a complete scalar marks a new piece.
-      // Tokens without that guarantee remain attached to their neighbors.
+      // Timing comes from token boundaries, but group_words owns the text.
+      // Its normalized words can omit tokens such as '_' before punctuation.
+      std::vector<int32_t> ids{tokens[first].id};
       for (auto i = first + 1; i <= word.tok_last; ++i) {
-        if (!starts_unspaced(pieces[tokens[i].id]))
-          continue;
-        append(i - 1,
-               static_cast<float>(tokens[i - 1].frame + tokens[i - 1].span));
-        first = i;
+        if (starts_unspaced(pieces[tokens[i].id])) {
+          const auto prefix = pk::detokenize(pieces, ids);
+          if (!prefix.empty() && prefix.size() < remaining.size() &&
+              remaining.substr(0, prefix.size()) == prefix) {
+            append(
+                remaining.substr(0, prefix.size()), i - 1,
+                static_cast<float>(tokens[i - 1].frame + tokens[i - 1].span));
+            remaining.remove_prefix(prefix.size());
+            first = i;
+            ids.clear();
+          }
+        }
+        ids.push_back(tokens[i].id);
       }
       if (first != word.tok_first) {
-        append(word.tok_last, word.end);
+        append(remaining, word.tok_last, word.end);
         continue;
       }
     }

@@ -143,6 +143,19 @@ static int abbreviation_test(const ailo_tts_model *model) {
     if (!check(ok, "A title committed before the following name", &error))
       return 0;
   }
+  {
+    static const char option[] = "Choose option A. ";
+    ailo_tts_stream *stream = NULL;
+    audio out = {0};
+    const int ok =
+        ailo_tts_stream_open(model, NULL, sink, &out, &stream, &error) ==
+            AILO_OK &&
+        stream->push(stream, option, sizeof(option) - 1, &error) == AILO_OK &&
+        out.count > 0;
+    ailo_tts_stream_close(stream);
+    if (!check(ok, "A complete option sentence did not stream", &error))
+      return 0;
+  }
   return check(result[0].count == result[1].count &&
                    result[0].digest == result[1].digest,
                "Splitting after a title changed the spoken sentence", NULL);

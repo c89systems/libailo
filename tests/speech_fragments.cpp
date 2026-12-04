@@ -110,6 +110,11 @@ void check_timed_pieces() {
   const auto held =
       ailo::speech::group_speech_tokens({tokens[4]}, vocab, groups[4].joined);
   CHECK(held.size() == 1 && held[0].word.text == "界" && held[0].joined);
+  const auto punctuated = ailo::speech::group_speech_tokens(
+      {{0, 0, 1, 1}, {1, 1, 1, 1}, {2, 2, 1, 1}, {3, 3, 1, 1}},
+      {"▁你", "好", "_", "!"}, false);
+  CHECK(punctuated.size() == 2 && punctuated[0].word.text == "你" &&
+        punctuated[1].joined && punctuated[1].word.text == "好!");
 }
 } // namespace
 
