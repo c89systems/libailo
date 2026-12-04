@@ -23,6 +23,19 @@ namespace {
 std::atomic<bool> fail_marker{false};
 std::atomic<ailo_client *> cancel_marker{nullptr};
 thread_local std::function<void()> after_marker_acquire;
+thread_local std::function<void()> after_marker_stage;
+thread_local decltype(lc_lease::update) marker_update;
+thread_local decltype(lc_lease::release) marker_release;
+thread_local lc_client *marker_client;
+thread_local bool fail_marker_observation;
+thread_local std::string unobservable_marker;
+enum class release_fault {
+  none,
+  fail_before_commit,
+  rollback,
+  fail_after_commit
+};
+thread_local release_fault marker_release_fault = release_fault::none;
 thread_local unsigned payload_leases = 0;
 thread_local bool measure_maintenance_gets = false;
 thread_local size_t maintenance_index_gets = 0;
@@ -31,6 +44,7 @@ using get_fn = decltype(lc_client::get_in_namespace);
 struct client_methods {
   acquire_fn acquire;
   get_fn get;
+  decltype(lc_client::describe) describe;
 };
 std::mutex method_mutex;
 std::map<lc_client *, client_methods> client_functions;
@@ -44,6 +58,16 @@ int get(lc_client *c, const char *ns, const char *key, const lc_get_opts *opts,
     ++maintenance_index_gets;
   return client_originals(c).get(c, ns, key, opts, dst, out, error);
 }
+int describe(lc_client *c, const lc_describe_req *req, lc_describe_res *out,
+             lc_error *error) {
+  if (req->key == unobservable_marker) {
+    unobservable_marker.clear();
+    return lc_error_set(error, LC_ERR_TRANSPORT, 0,
+                        "injected Pouch observation failure", nullptr, nullptr,
+                        nullptr);
+  }
+  return client_originals(c).describe(c, req, out, error);
+}
 int acquire(lc_client *c, const lc_acquire_req *r, lc_lease **out,
             lc_error *e) {
   const auto rc = client_originals(c).acquire(c, r, out, e);
@@ -53,6 +77,8 @@ int acquire(lc_client *c, const lc_acquire_req *r, lc_lease **out,
   if (key.substr(0, 2) == "b-")
     ++payload_leases;
   if (key.substr(0, 2) == "c-") {
+    if (std::exchange(fail_marker_observation, false))
+      unobservable_marker = key;
     if (auto callback = std::exchange(after_marker_acquire, {}))
       callback();
     if (auto *client = cancel_marker.exchange(nullptr))
@@ -64,6 +90,54 @@ int acquire(lc_client *c, const lc_acquire_req *r, lc_lease **out,
                             "injected commit write failure", nullptr, nullptr,
                             nullptr);
       };
+    if (after_marker_stage) {
+      marker_update = (*out)->update;
+      (*out)->update = [](lc_lease *lease, lc_source *src,
+                          const lc_update_opts *opts, lc_error *error) {
+        const auto status = marker_update(lease, src, opts, error);
+        if (status == LC_OK)
+          if (auto callback = std::exchange(after_marker_stage, {}))
+            callback();
+        return status;
+      };
+    }
+    if (marker_release_fault != release_fault::none) {
+      marker_client = c;
+      marker_release = (*out)->release;
+      (*out)->release = [](lc_lease *lease, const lc_release_req *req,
+                           lc_error *error) {
+        if (req && req->rollback)
+          return marker_release(lease, req, error);
+        const auto mode =
+            std::exchange(marker_release_fault, release_fault::none);
+        if (mode == release_fault::fail_before_commit)
+          return lc_error_set(error, LC_ERR_TRANSPORT, 0,
+                              "injected Pouch release failure", nullptr,
+                              nullptr, nullptr);
+        if (mode == release_fault::rollback) {
+          lc_release_req rollback{};
+          rollback.rollback = 1;
+          return marker_release(lease, &rollback, error);
+        }
+        if (mode == release_fault::fail_after_commit) {
+          // Use the client operation to commit while retaining the local
+          // handle, as required by the failed receiver-release contract.
+          lc_release_op request{};
+          request.lease = {lease->ns, lease->key, lease->lease_id,
+                           lease->txn_id, lease->fencing_token};
+          lc_release_res result{};
+          const auto status =
+              marker_client->release(marker_client, &request, &result, error);
+          lc_release_res_cleanup(&result);
+          if (status != LC_OK)
+            return status;
+          return lc_error_set(error, LC_ERR_TRANSPORT, 0,
+                              "injected error after Pouch commit", nullptr,
+                              nullptr, nullptr);
+        }
+        return marker_release(lease, req, error);
+      };
+    }
   }
   return rc;
 }
@@ -844,9 +918,21 @@ void marker_deadline(const fs::path &work, const char *model) {
       R"([{"id":"late-item","wire":{"type":"message","id":"late-item"},"canonical":null}])";
   const ailo_record_metadata response{
       "tenant", "late-response", AILO_RECORD_RESPONSE, {}, {}, 2 * 1024 * 1024};
-  enum scenario { expiry, acquired_and_cancelled, clock_and_cancelled };
+  enum scenario {
+    expiry,
+    acquired_and_cancelled,
+    clock_and_cancelled,
+    expired_after_stage,
+    cancelled_after_stage,
+    failed_release,
+    successful_rollback,
+    recovered_release,
+    failed_observation
+  };
   for (const auto when :
-       {expiry, acquired_and_cancelled, clock_and_cancelled}) {
+       {expiry, acquired_and_cancelled, clock_and_cancelled,
+        expired_after_stage, cancelled_after_stage, failed_release,
+        successful_rollback, recovered_release, failed_observation}) {
     ailo_client *raw = nullptr;
     CHECK(ailo_client_new(&client_config, &raw, nullptr) == AILO_OK);
     const std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> client(
@@ -859,8 +945,10 @@ void marker_deadline(const fs::path &work, const char *model) {
       return time.load();
     };
     auto config = ailo_openai_default_config();
-    const char *directories[] = {"expire-at-marker", "cancel-at-marker",
-                                 "cancel-during-clock"};
+    const char *directories[] = {
+        "expire-at-marker",   "cancel-at-marker",   "cancel-during-clock",
+        "expire-after-stage", "cancel-after-stage", "release-failure",
+        "release-rollback",   "release-recovered",  "observation-failed"};
     const auto directory = work / directories[when];
     const auto root = (directory / "store").string();
     const auto key = (directory / "key/pouch.key").string();
@@ -879,28 +967,65 @@ void marker_deadline(const fs::path &work, const char *model) {
       r.state(t, 2);
       r.write(t, AILO_RECORD_OUTPUT, "{\"id\":\"late-response\"}");
       r.write(t, AILO_RECORD_CONVERSATION_ITEMS, items);
-      after_marker_acquire = [&] {
-        if (when == clock_and_cancelled)
-          during_clock_read = [&] { ailo_client_cancel(client.get()); };
-        else
-          time = deadline;
-      };
+      if (when <= clock_and_cancelled)
+        after_marker_acquire = [&] {
+          if (when == clock_and_cancelled)
+            during_clock_read = [&] { ailo_client_cancel(client.get()); };
+          else
+            time = deadline;
+        };
       if (when == acquired_and_cancelled)
         cancel_marker = client.get();
+      if (when == expired_after_stage)
+        after_marker_stage = [&] { time = deadline; };
+      if (when == cancelled_after_stage)
+        after_marker_stage = [&] { ailo_client_cancel(client.get()); };
+      if (when == failed_release)
+        marker_release_fault = release_fault::fail_before_commit;
+      if (when == successful_rollback)
+        marker_release_fault = release_fault::rollback;
+      if (when == recovered_release)
+        marker_release_fault = release_fault::fail_after_commit;
+      if (when == failed_observation)
+        fail_marker_observation = true;
+      const ailo_status expected[] = {
+          AILO_NOT_FOUND, AILO_CANCELLED, AILO_CANCELLED,
+          AILO_NOT_FOUND, AILO_CANCELLED, AILO_IO_FAILED,
+          AILO_IO_FAILED, AILO_OK,        AILO_IO_FAILED};
       const auto *request = static_cast<ailo::client::state *>(client->state);
-      CHECK(commit_local_repository(t, request, nullptr) ==
-            (when == expiry ? AILO_NOT_FOUND : AILO_CANCELLED));
+      CHECK(commit_local_repository(t, request, nullptr) == expected[when]);
       CHECK(!after_marker_acquire && !during_clock_read &&
-            !cancel_marker.load());
-      r.api.abort(r.api.user_data, t);
+            !after_marker_stage && !cancel_marker.load() &&
+            marker_release_fault == release_fault::none &&
+            unobservable_marker.empty() && !fail_marker_observation);
+      if (expected[when] != AILO_OK)
+        r.api.abort(r.api.user_data, t);
+      if (when == failed_observation) {
+        void *out = nullptr;
+        ailo_u64 expiry{};
+        CHECK(r.api.open(r.api.user_data, "tenant", AILO_RECORD_RESPONSE,
+                         "late-response", &out, &expiry,
+                         nullptr) == AILO_IO_FAILED &&
+              !out);
+        CHECK(r.api.reserve(r.api.user_data, &response, &out, nullptr) ==
+                  AILO_IO_FAILED &&
+              !out);
+      }
     }
     // Reopen before collection can remove the failed transaction's aliases.
     // A published marker would expose the response and renew the parent.
     repository r(config, clock);
-    if (when == clock_and_cancelled)
-      CHECK(r.expiry("idle") == deadline);
-    else
+    if (when == recovered_release || when == failed_observation) {
+      auto reply = r.open("late-response");
+      CHECK(r.read(reply) == "{\"id\":\"late-response\"}");
+      r.close(reply);
+      CHECK(r.expiry("idle") > deadline);
+      continue;
+    }
+    if (time == deadline)
       CHECK(r.missing("idle", AILO_RECORD_CONVERSATION));
+    else
+      CHECK(r.expiry("idle") == deadline);
     CHECK(r.missing("late-response"));
     auto t = r.conversation("replacement");
     r.state(t, 1);
@@ -1015,9 +1140,11 @@ extern "C" int __wrap_lc_client_open(const lc_client_config *c, lc_client **out,
   const auto rc = __real_lc_client_open(c, out, e);
   if (rc == LC_OK) {
     std::lock_guard<std::mutex> lock(method_mutex);
-    client_functions[*out] = {(*out)->acquire, (*out)->get_in_namespace};
+    client_functions[*out] = {(*out)->acquire, (*out)->get_in_namespace,
+                              (*out)->describe};
     (*out)->acquire = acquire;
     (*out)->get_in_namespace = get;
+    (*out)->describe = describe;
   }
   return rc;
 }

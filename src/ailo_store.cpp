@@ -140,9 +140,14 @@ struct store {
   size_t reserved_bytes = 0;
   std::array<unsigned char, 32> replay_key{};
   bool replay_key_loaded = false;
+  bool write_outcome_unknown = false;
   std::thread maintenance;
   explicit store(std::string, std::string, std::function<uint64_t()>);
   uint64_t now() const { return clock(); }
+  void require_consistent() const {
+    if (write_outcome_unknown)
+      fail("Pouch write outcome is unknown; reopen the store");
+  }
   ~store();
   void initialize();
   bool get(const std::string &, byte_sink, const char *ns = nullptr);
@@ -345,6 +350,7 @@ void attributes(store &s, record &r) {
 }
 void store::put(const std::string &key, std::string_view text, const char *ns,
                 const state *request, uint64_t deadline) {
+  require_consistent();
   if (deadline && deadline <= now())
     fail("Conversation expired before publication", AILO_NOT_FOUND);
   lc_error error{};
@@ -356,6 +362,23 @@ void store::put(const std::string &key, std::string_view text, const char *ns,
   lc_lease *lease = nullptr;
   checked(client->acquire(client, &req, &lease, &error), error);
   lc_source *source = nullptr;
+  auto rollback = [&] {
+    lc_release_req options{};
+    options.rollback = 1;
+    lc_error ignored{};
+    const bool released = lease->release(lease, &options, &ignored) == LC_OK;
+    if (!released)
+      lease->close(lease);
+    lease = nullptr;
+    lc_error_cleanup(&ignored);
+    return released;
+  };
+  auto check_deadline_and_cancellation = [&] {
+    const bool expired = deadline && deadline <= now();
+    check_publication_cancelled(request);
+    if (expired)
+      fail("Conversation expired before publication", AILO_NOT_FOUND);
+  };
   try {
     checked(lc_source_from_memory(text.data(), text.size(), &source, &error),
             error);
@@ -363,30 +386,56 @@ void store::put(const std::string &key, std::string_view text, const char *ns,
     opts.content_type = "application/json";
     if (!ns)
       objects.insert(key);
-    // Taking the marker lease can cross the conversation deadline. Check
-    // after preparation, then honor cancellation before publishing.
-    const bool expired = deadline && deadline <= now();
-    check_publication_cancelled(request);
-    if (expired)
-      fail("Conversation expired before publication", AILO_NOT_FOUND);
+    check_deadline_and_cancellation();
     checked(lease->update(lease, source, &opts, &error), error);
+    const lc_version staged_version = lease->version;
     source->close(source);
     source = nullptr;
-    // update is the durable publication boundary. Lease cleanup must never
-    // turn a successfully published commit marker into a reported failure.
-    if (lease->release(lease, nullptr, &error) != LC_OK)
-      lease->close(lease);
+    // Pouch stages an ordinary lease update. The non-rollback release decides
+    // and publishes it. Cancellation or expiry during staging must roll back.
+    check_deadline_and_cancellation();
+    std::exception_ptr release_failure;
+    const auto rc = lease->release(lease, nullptr, &error);
+    bool released = rc == LC_OK;
+    if (released)
+      lease = nullptr;
+    try {
+      checked(rc, error);
+    } catch (...) {
+      release_failure = std::current_exception();
+      // A rollback request cannot reverse an already durable COMMIT, but can
+      // roll back an undecided write or finish replay of a committed decision.
+      released = rollback();
+    }
+
+    // Even successful release can have rolled back an expired lease. Check
+    // public metadata without fetching the staged document or its payload.
+    lc_describe_req describe_request{req.ns, req.key};
+    lc_describe_res observation{};
+    const auto observed =
+        client->describe(client, &describe_request, &observation, &error);
+    const bool absent = observed == LC_ERR_SERVER && error.http_status == 404;
+    const bool settled = absent || (observed == LC_OK && !observation.lease_id);
+    const bool published =
+        observed == LC_OK && settled && observation.version == staged_version;
+    lc_describe_res_cleanup(&observation);
+    if (!settled || (!released && !published)) {
+      write_outcome_unknown = true;
+      checked(observed, error);
+      require_consistent();
+    }
     lc_error_cleanup(&error);
-    lease = nullptr;
+    if (!published) {
+      if (release_failure)
+        std::rethrow_exception(release_failure);
+      check_deadline_and_cancellation();
+      fail("Pouch released a write without publishing it");
+    }
   } catch (...) {
     if (source)
       source->close(source);
-    if (lease) {
-      lc_error ignored{};
-      if (lease->release(lease, nullptr, &ignored) != LC_OK)
-        lease->close(lease);
-      lc_error_cleanup(&ignored);
-    }
+    if (lease)
+      rollback();
     throw;
   }
 }
@@ -530,6 +579,7 @@ void store::read(const blob &b, byte_sink sink) {
 }
 std::shared_ptr<record> store::find(const char *ns, int protocol,
                                     const char *id, uint64_t now) {
+  require_consistent();
   auto p = records.find(alias(ns, protocol, id));
   if (p == records.end() || (p->second->expires && p->second->expires <= now))
     fail("Stored record was not found", AILO_NOT_FOUND);
@@ -760,6 +810,7 @@ store::~store() {
   OPENSSL_cleanse(replay_key.data(), replay_key.size());
 }
 void store::collect() {
+  require_consistent();
   std::vector<std::string> expired;
   std::set<std::pair<std::string, std::string>> conversations;
   const auto time = now();
@@ -961,6 +1012,7 @@ template <class F> ailo_status boundary(ailo_error *error, F work) noexcept {
   }
 }
 std::unique_ptr<transaction> begin(std::shared_ptr<store> s, size_t size) {
+  s->require_consistent();
   auto tx = std::make_unique<transaction>(std::move(s), 0);
   tx->maximum = size;
   // Destructor only releases admitted bytes.
@@ -1257,6 +1309,7 @@ std::shared_ptr<void> default_repository(const ailo_openai_config &config,
     return storage::boundary(e, [&] {
       auto s = static_cast<provider *>(u)->get();
       std::lock_guard<std::mutex> lock(s->mutex);
+      s->require_consistent();
       auto r = std::make_unique<reader>();
       *expiry = {};
       if (q->id) {
