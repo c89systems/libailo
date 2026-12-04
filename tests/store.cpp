@@ -840,49 +840,67 @@ void marker_deadline(const fs::path &work, const char *model) {
   auto client_config = ailo_client_default_config();
   client_config.source.local_path = model;
   client_config.lazy = 1;
-  ailo_client *raw = nullptr;
-  CHECK(ailo_client_new(&client_config, &raw, nullptr) == AILO_OK);
-  const std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> client(
-      raw, ailo_client_destroy);
-  const auto *request = static_cast<ailo::client::state *>(client->state);
   const char *items =
       R"([{"id":"late-item","wire":{"type":"message","id":"late-item"},"canonical":null}])";
   const ailo_record_metadata response{
       "tenant", "late-response", AILO_RECORD_RESPONSE, {}, {}, 2 * 1024 * 1024};
-  for (const bool cancel : {false, true}) {
+  enum scenario { expiry, acquired_and_cancelled, clock_and_cancelled };
+  for (const auto when :
+       {expiry, acquired_and_cancelled, clock_and_cancelled}) {
+    ailo_client *raw = nullptr;
+    CHECK(ailo_client_new(&client_config, &raw, nullptr) == AILO_OK);
+    const std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> client(
+        raw, ailo_client_destroy);
     std::atomic<uint64_t> time{1000};
-    auto clock = [&] { return time.load(); };
+    thread_local std::function<void()> during_clock_read;
+    auto clock = [&] {
+      if (auto callback = std::exchange(during_clock_read, {}))
+        callback();
+      return time.load();
+    };
     auto config = ailo_openai_default_config();
-    const auto directory =
-        work / (cancel ? "cancel-at-marker" : "expire-at-marker");
+    const char *directories[] = {"expire-at-marker", "cancel-at-marker",
+                                 "cancel-during-clock"};
+    const auto directory = work / directories[when];
     const auto root = (directory / "store").string();
     const auto key = (directory / "key/pouch.key").string();
     config.state_directory = root.c_str();
     config.encryption_key_file = key.c_str();
+    uint64_t deadline = 0;
     {
       repository r(config, clock);
       auto t = r.conversation("idle");
       r.state(t, 1);
       r.write(t, AILO_RECORD_OUTPUT, "{\"id\":\"idle\"}");
       r.commit(t);
-      const auto deadline = r.expiry("idle");
+      deadline = r.expiry("idle");
       time = deadline - 1;
       t = r.conversation("idle", 1, &response);
       r.state(t, 2);
       r.write(t, AILO_RECORD_OUTPUT, "{\"id\":\"late-response\"}");
       r.write(t, AILO_RECORD_CONVERSATION_ITEMS, items);
-      after_marker_acquire = [&] { time = deadline; };
-      if (cancel)
+      after_marker_acquire = [&] {
+        if (when == clock_and_cancelled)
+          during_clock_read = [&] { ailo_client_cancel(client.get()); };
+        else
+          time = deadline;
+      };
+      if (when == acquired_and_cancelled)
         cancel_marker = client.get();
-      CHECK(commit_local_repository(t, cancel ? request : nullptr, nullptr) ==
-            (cancel ? AILO_CANCELLED : AILO_NOT_FOUND));
-      CHECK(time == deadline && !after_marker_acquire && !cancel_marker.load());
+      const auto *request = static_cast<ailo::client::state *>(client->state);
+      CHECK(commit_local_repository(t, request, nullptr) ==
+            (when == expiry ? AILO_NOT_FOUND : AILO_CANCELLED));
+      CHECK(!after_marker_acquire && !during_clock_read &&
+            !cancel_marker.load());
       r.api.abort(r.api.user_data, t);
     }
     // Reopen before collection can remove the failed transaction's aliases.
     // A published marker would expose the response and renew the parent.
     repository r(config, clock);
-    CHECK(r.missing("idle", AILO_RECORD_CONVERSATION));
+    if (when == clock_and_cancelled)
+      CHECK(r.expiry("idle") == deadline);
+    else
+      CHECK(r.missing("idle", AILO_RECORD_CONVERSATION));
     CHECK(r.missing("late-response"));
     auto t = r.conversation("replacement");
     r.state(t, 1);
