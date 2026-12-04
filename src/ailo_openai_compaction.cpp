@@ -72,6 +72,8 @@ public:
   void retain(const ailo_item &item) {
     if (item.kind == AILO_ITEM_FUNCTION_CALL && item.call_id)
       calls.insert(item.call_id);
+    else if (item.kind == AILO_ITEM_FUNCTION_RESULT && item.call_id)
+      calls.erase(item.call_id);
   }
   bool orphan(const ailo_item &item) const {
     return item.kind == AILO_ITEM_FUNCTION_RESULT && item.call_id &&
@@ -248,16 +250,14 @@ bool api_compaction_referenced_ids(state &self, const ailo_item &item,
   return true;
 }
 
-bool api_expand_compaction(
-    state &self, openai_request &request, bool automatic_only,
-    const removed_conversation_items *removed, size_t archived_end,
-    const archive_input_index &index_archive,
-    const std::set<std::string, std::less<>> *deleted_results) {
-  const auto group_deleted = [&](const ailo_item &item) {
-    return deleted_results && item.call_id &&
-           (item.kind == AILO_ITEM_FUNCTION_CALL ||
-            item.kind == AILO_ITEM_FUNCTION_RESULT) &&
-           deleted_results->count(item.call_id);
+bool api_expand_compaction(state &self, openai_request &request,
+                           bool automatic_only,
+                           const removed_conversation_items *removed,
+                           size_t archived_end,
+                           const archive_input_index &index_archive,
+                           const archive_tool_deletions *deleted_tools) {
+  const auto row_suppressed = [&](const ailo_item &item) {
+    return deleted_tools && item.id && deleted_tools->rows.count(item.id);
   };
   size_t position = request.items.size();
   for (size_t i = 0; i < request.items.size(); ++i)
@@ -267,7 +267,7 @@ bool api_expand_compaction(
     std::vector<size_t> omitted;
     archived_tool_calls calls;
     for (size_t i = request.instruction_items; i < archived_end; ++i) {
-      if (group_deleted(request.items[i]) || calls.orphan(request.items[i]))
+      if (row_suppressed(request.items[i]) || calls.orphan(request.items[i]))
         omitted.push_back(i);
       else
         calls.retain(request.items[i]);
@@ -298,6 +298,19 @@ bool api_expand_compaction(
   if (cut == count && !decoded.record_automatic)
     invalid();
   const bool archived = position < archived_end;
+  const auto *checkpoint_calls = [&]() -> const std::set<std::string> * {
+    if (!archived || !deleted_tools || !request.items[position].id)
+      return nullptr;
+    const auto &calls = deleted_tools->checkpoint_calls;
+    const auto found = calls.find(request.items[position].id);
+    return found == calls.end() ? nullptr : &found->second;
+  }();
+  const auto checkpoint_suppressed = [&](const ailo_item &item) {
+    return checkpoint_calls && item.call_id &&
+           (item.kind == AILO_ITEM_FUNCTION_CALL ||
+            item.kind == AILO_ITEM_FUNCTION_RESULT) &&
+           checkpoint_calls->count(item.call_id);
+  };
   const bool has_removals = removed && !removed->empty();
   const auto matches_removed = [&](const ailo_item &item) {
     if (!has_removals || !item.id)
@@ -380,7 +393,7 @@ bool api_expand_compaction(
     suffix = offset;
   }
   const bool keep_summary =
-      !has_removals && (!deleted_results || deleted_results->empty());
+      !has_removals && (!checkpoint_calls || checkpoint_calls->empty());
   sealed_summary native;
   if (cut < count) {
     auto payload = self.compactor->open(decoded.items[cut].id,
@@ -423,13 +436,15 @@ bool api_expand_compaction(
   std::vector<size_t> omitted_archive;
   const bool filter_archived_results = archived;
   const auto append = [&](const ailo_item &item) {
-    if (filter_archived_results)
-      archived_calls.retain(item);
     add(expanded, item);
+    // The decoded output window is destroyed before replay reaches the suffix.
+    if (filter_archived_results)
+      archived_calls.retain(expanded.items.back()->view());
   };
   const auto restore = [&](const ailo_item &item, bool deleted = false,
                            size_t archive_row = SIZE_MAX) {
-    if (group_deleted(item)) {
+    if (checkpoint_suppressed(item) ||
+        (archive_row != SIZE_MAX && row_suppressed(item))) {
       if (index_archive && archive_row != SIZE_MAX)
         omitted_archive.push_back(archive_row);
       return;
@@ -475,7 +490,7 @@ bool api_expand_compaction(
     // that call from the opaque window or from its archived suffix. Validate
     // fresh input normally, including any result whose call is now missing.
     if (filter_archived_results && i < archived_end &&
-        (group_deleted(item) || archived_calls.orphan(item))) {
+        (row_suppressed(item) || archived_calls.orphan(item))) {
       if (index_archive)
         omitted_archive.push_back(i);
       continue;

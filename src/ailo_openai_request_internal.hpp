@@ -11,6 +11,13 @@ inline constexpr size_t openai_item_limit = 4096;
 inline constexpr size_t openai_replay_limit = 64 * 1024 * 1024;
 using removed_conversation_items =
     std::map<std::string, std::set<std::string>, std::less<>>;
+struct archive_tool_deletions {
+  // Live archive rows omitted from replay. The IDs are released with their
+  // rows.
+  std::set<std::string, std::less<>> rows;
+  // Replacement checkpoints, with the calls suppressed by result deletion.
+  removed_conversation_items checkpoint_calls;
+};
 enum class openai_protocol {
   chat,
   responses,
@@ -52,7 +59,7 @@ struct openai_request {
   std::string record_id, after;
   std::optional<std::string> record_archive_checkpoint;
   removed_conversation_items record_removed_items;
-  std::set<std::string, std::less<>> record_deleted_result_calls;
+  archive_tool_deletions record_tool_deletions;
   size_t page_limit = 20;
   bool descending = true;
   bool capture_wire = false;

@@ -409,9 +409,11 @@ deleted text. The response input page for that reconstruction retains the
 opaque checkpoint and omits the same archived tool results as inference.
 Standalone archive replay verifies the surviving bound items in order and carries
 their assigned archive IDs into resealed checkpoints. Ordinary archive replay
-also skips results whose calls were deleted. If a result is deleted, its
-completed call is skipped during replay. After the last imported checkpoint is
-deleted, call IDs whose archived calls are gone are available for reuse. A new
+also skips results whose calls were deleted. Deleting a result suppresses its
+completed call in the window where it ran. Deleting a replacement checkpoint
+suppresses results that depended on it, even when an older call reused the same
+call ID. After the last imported checkpoint is deleted, call IDs whose archived
+calls are gone are available for reuse. A new
 summary built from the remaining history replays normally. Surviving rows
 remain available through the conversation item API. Deleting a wire-only row
 preserves existing replay summaries. Automatic replacements count only their

@@ -955,16 +955,31 @@ class decoder {
         expect(k, kind::string);
         text_limit(v, 256, false);
         out.record_archive_checkpoint = v;
-      } else if (field == "ailo_deleted_result_calls" &&
+      } else if (field == "ailo_suppressed_tool_rows" &&
                  !std::strcmp(selected_items, "__header__")) {
         if (p.size() == 1)
           expect(k, kind::array);
         else {
           expect(k, kind::string);
           if (p.size() != 2)
-            invalid("Invalid archived tool call ID");
+            invalid("Invalid archived tool item ID");
           text_limit(v, 256, true);
-          out.record_deleted_result_calls.insert(v);
+          out.record_tool_deletions.rows.insert(v);
+        }
+      } else if (field == "ailo_replacement_checkpoint_calls" &&
+                 !std::strcmp(selected_items, "__header__")) {
+        if (p.size() == 1) {
+          expect(k, kind::object);
+        } else if (p.size() == 2) {
+          text_limit(p[1], 256, true);
+          expect(k, kind::array);
+          out.record_tool_deletions.checkpoint_calls.try_emplace(p[1]);
+        } else {
+          expect(k, kind::string);
+          if (p.size() != 3)
+            invalid("Invalid checkpoint tool call ID");
+          text_limit(v, 256, true);
+          out.record_tool_deletions.checkpoint_calls[p[1]].insert(v);
         }
       } else if (field == "ailo_removed_items" &&
                  !std::strcmp(selected_items, "__header__")) {

@@ -643,7 +643,7 @@ void import_checkpoint_conversation(const std::string &path,
     }
   } cleanup{work};
   std::string store, key;
-  const auto use_store = [&](const char *name) {
+  const auto use_store = [&](const std::string &name) {
     store = work + "/" + name;
     CHECK(std::filesystem::create_directory(store));
     std::filesystem::permissions(store, std::filesystem::perms::owner_all);
@@ -873,6 +873,74 @@ void import_checkpoint_conversation(const std::string &path,
           "POST", path_items,
           R"({"items":[{"type":"function_call_output","call_id":"call_pending","output":"new result"}]})") ==
       AILO_OK);
+
+  enum class deletion { old_result, replacement, replacement_with_pending };
+  for (const auto scenario : {deletion::old_result, deletion::replacement,
+                              deletion::replacement_with_pending}) {
+    receiver = use_store("checkpoint-tool-deletion-" +
+                         std::to_string(static_cast<int>(scenario)));
+    const bool delete_result = scenario == deletion::old_result;
+    const bool older_pending = scenario == deletion::replacement_with_pending;
+    const std::string older_result =
+        R"({"id":"older_result","type":"function_call_output","call_id":"call_pending","output":"older tool result"})";
+    std::string original =
+        R"({"items":[{"role":"user","content":"Use the old tool first."},{"id":"embedded_call","type":"function_call","call_id":"call_pending","name":"lookup","arguments":"{\"old\":true}"})";
+    if (!older_pending)
+      original += ',' + older_result;
+    CHECK(handle("POST", "/v1/conversations", original + "]}") == AILO_OK);
+    const std::string conversation = info.id;
+    const auto items = "/v1/conversations/" + conversation + "/items";
+    std::string replacement_token = encoded;
+    if (delete_result) {
+      CHECK(handle("DELETE", items + "/embedded_call", {}) == AILO_OK);
+      // Exercise replay of a call restored from the checkpoint's output.
+      auto &self = *static_cast<state *>(receiver->state);
+      const std::string body =
+          R"({"input":[{"role":"user","content":"Use the new tool."},{"type":"function_call","id":"embedded_call","call_id":"call_pending","name":"lookup","arguments":"{}"}]})";
+      openai_request replacement(openai_protocol::responses, body.data(),
+                                 body.size(), self.id);
+      const auto window = api_automatic_window(self, {replacement.items[0]}, 0,
+                                               {replacement.items[1]}, {});
+      ailo_item token{};
+      token.kind = AILO_ITEM_COMPACTION;
+      token.id = window.id.c_str();
+      token.encrypted_content = window.encrypted_content.c_str();
+      replacement_token = encode_token(token);
+    }
+    const std::string newer_result =
+        R"({"id":"newer_result","type":"function_call_output","call_id":"call_pending","output":"newer tool result"})";
+    if (older_pending) {
+      CHECK(handle("POST", "/v1/responses",
+                   "{\"conversation\":\"" + conversation + "\",\"input\":[" +
+                       replacement_token + ',' + newer_result +
+                       R"(],"store":true,"max_output_tokens":2})") == AILO_OK);
+    } else {
+      CHECK(handle("POST", items, "{\"items\":[" + replacement_token + "]}") ==
+            AILO_OK);
+      CHECK(handle("POST", items, "{\"items\":[" + newer_result + "]}") ==
+            AILO_OK);
+    }
+    CHECK(handle("DELETE",
+                 items + "/" + (delete_result ? "older_result" : checkpoint.id),
+                 {}) == AILO_OK);
+    receiver = create(path, profile, owner, tool_template);
+    CHECK(handle("GET", items + "/newer_result", {}) == AILO_OK);
+    if (older_pending)
+      CHECK(handle("POST", items, "{\"items\":[" + older_result + "]}") ==
+            AILO_OK);
+    CHECK(
+        handle(
+            "POST", "/v1/responses",
+            "{\"conversation\":\"" + conversation +
+                R"(","input":"Continue.","store":true,"max_output_tokens":2})") ==
+        AILO_OK);
+    const auto response = std::string("/v1/responses/") + info.id;
+    CHECK(handle("GET", response + "/input_items?limit=100", {}) == AILO_OK);
+    CHECK((seen.bytes.find("newer_result") != std::string::npos) ==
+          delete_result);
+    CHECK((seen.bytes.find("older_result") != std::string::npos) ==
+          !delete_result);
+  }
 
   receiver = use_store("standalone-reimport");
   CHECK(handle("POST", "/v1/conversations", standalone_append) == AILO_OK);

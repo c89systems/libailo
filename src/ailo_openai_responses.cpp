@@ -1260,7 +1260,7 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
         api_replay_conversation(call.self, request, *conversation, true);
         replaced_window = api_expand_compaction(
             call.self, request, true, &conversation->removed_items, 0, {},
-            &conversation->deleted_result_calls);
+            &conversation->tool_deletions);
       }
       if (conversation && !replaced_window)
         api_replay_conversation(call.self, request, *conversation);
@@ -1288,10 +1288,14 @@ AILO_PUBLIC ailo_status ailo_client_responses(ailo_client *client,
             call.self, request, false,
             apply_deletions ? &conversation->removed_items : nullptr,
             archived_end, index_archive,
-            apply_deletions ? &conversation->deleted_result_calls : nullptr);
+            apply_deletions ? &conversation->tool_deletions : nullptr);
       }
-      if (conversation && replaced_window)
+      if (conversation && replaced_window) {
         conversation->replacement_checkpoint = true;
+        if (posted_checkpoint)
+          conversation->tool_deletions.checkpoint_calls.try_emplace(
+              *conversation->archive_checkpoint);
+      }
       api_expand_reasoning(call.self, request);
       if (!request.automatic_compaction || request.compaction_trigger)
         output.preflight_retained_media(!request.compaction_trigger);

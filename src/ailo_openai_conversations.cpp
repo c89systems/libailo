@@ -77,9 +77,6 @@ void incoming(const openai_request &request, conversation_snapshot &snapshot,
     }
     if (!ids.insert(item.id).second)
       throw failure(AILO_INVALID_ARGUMENT, "Duplicate conversation input ID");
-    if (item.kind == AILO_ITEM_FUNCTION_CALL && item.call_id &&
-        snapshot.deleted_result_calls.count(item.call_id))
-      throw failure(AILO_INVALID_ARGUMENT, "Function call IDs must be unique");
     if (replayable && item.kind == AILO_ITEM_COMPACTION)
       snapshot.archive_checkpoint = item.id;
     add(snapshot.incoming, item);
@@ -232,7 +229,7 @@ load_conversation(openai_state &owner, const char *id,
   s->record_identity = std::move(state.record_identity);
   s->archive_checkpoint = std::move(state.record_archive_checkpoint);
   s->removed_items = std::move(state.record_removed_items);
-  s->deleted_result_calls = std::move(state.record_deleted_result_calls);
+  s->tool_deletions = std::move(state.record_tool_deletions);
   if (!s->revision || s->revision == std::numeric_limits<uint64_t>::max())
     throw failure(AILO_OUT_OF_RANGE,
                   "Invalid or exhausted conversation revision");
@@ -301,12 +298,24 @@ void api_write_conversation_replay_state(wire_json &out,
     out.key("ailo_archive_checkpoint");
     out.string(*s.archive_checkpoint);
   }
-  if (!s.deleted_result_calls.empty()) {
-    out.key("ailo_deleted_result_calls");
+  if (!s.tool_deletions.rows.empty()) {
+    out.key("ailo_suppressed_tool_rows");
     out.array();
-    for (const auto &call : s.deleted_result_calls)
-      out.string(call);
+    for (const auto &row : s.tool_deletions.rows)
+      out.string(row);
     out.end_array();
+  }
+  if (!s.tool_deletions.checkpoint_calls.empty()) {
+    out.key("ailo_replacement_checkpoint_calls");
+    out.object();
+    for (const auto &window : s.tool_deletions.checkpoint_calls) {
+      out.key(window.first);
+      out.array();
+      for (const auto &call : window.second)
+        out.string(call);
+      out.end_array();
+    }
+    out.end_object();
   }
   if (s.removed_items.empty())
     return;
@@ -523,8 +532,9 @@ enum class archive_search { skip, found, stop };
 template <class Select>
 std::string find_archive_item(openai_state &owner,
                               const conversation_snapshot &s, size_t limit,
-                              const char *before, Select select) {
-  std::string cursor = before ? before : "", match;
+                              const char *after, Select select,
+                              bool descending = true) {
+  std::string cursor = after ? after : "", match;
   size_t inspected = 0;
   struct search_complete {};
   while (inspected < limit) {
@@ -532,7 +542,7 @@ std::string find_archive_item(openai_state &owner,
     const size_t page = std::min(size_t(64), limit - inspected);
     try {
       query_history(owner, s, cursor.empty() ? nullptr : cursor.c_str(), page,
-                    true, [&](const auto &item) {
+                    descending, [&](const auto &item) {
                       if (inspected++ < limit) {
                         const auto decision = select(item);
                         if (decision != archive_search::skip) {
@@ -566,48 +576,6 @@ std::string find_archive_checkpoint(openai_state &owner,
   });
 }
 
-bool has_archived_call_for_result(openai_state &owner,
-                                  const conversation_snapshot &s,
-                                  const char *result_id, const char *call_id) {
-  // Search before the result. A later call may already have reused the same
-  // call ID after the original call was deleted.
-  return !find_archive_item(
-              owner, s, SIZE_MAX, result_id,
-              [&](const auto &item) {
-                if (item.type == "function_call" && item.call_id == call_id)
-                  return archive_search::found;
-                if ((item.type == "message" && item.role != "assistant") ||
-                    item.type == "reasoning" ||
-                    (item.type == "function_call_output" &&
-                     item.call_id == call_id))
-                  return archive_search::stop;
-                return archive_search::skip;
-              })
-              .empty();
-}
-
-void release_unarchived_calls(openai_state &owner,
-                              conversation_snapshot &snapshot) {
-  decltype(snapshot.deleted_result_calls) retained;
-  std::string cursor;
-  while (retained.size() < snapshot.deleted_result_calls.size()) {
-    std::string last;
-    query_history(owner, snapshot, cursor.empty() ? nullptr : cursor.c_str(),
-                  64, true, [&](const auto &item) {
-                    if (item.type == "function_call" &&
-                        snapshot.deleted_result_calls.count(item.call_id))
-                      retained.insert(item.call_id);
-                    last = item.id;
-                  });
-    if (last.empty())
-      break;
-    if (last == cursor)
-      throw failure(AILO_IO_FAILED, "Conversation cursor did not advance");
-    cursor = std::move(last);
-  }
-  snapshot.deleted_result_calls = std::move(retained);
-}
-
 std::shared_ptr<const owned_item>
 read_archived_checkpoint(state &self, const conversation_snapshot &s,
                          const std::string &id) {
@@ -619,6 +587,53 @@ read_archived_checkpoint(state &self, const conversation_snapshot &s,
       !token.items.front().id || id != token.items.front().id)
     throw failure(AILO_IO_FAILED, "Invalid archived compaction item");
   return token.input.items.front();
+}
+
+void suppress_result_call(openai_state &owner, conversation_snapshot &s,
+                          const ailo_item &result) {
+  // A result belongs to a preceding call or to the automatic checkpoint
+  // that supplied it. A newer window can reuse both item and call IDs.
+  auto &checkpoints = s.tool_deletions.checkpoint_calls;
+  auto match =
+      find_archive_item(owner, s, SIZE_MAX, result.id, [&](const auto &item) {
+        if (item.type == "compaction")
+          return checkpoints.count(item.id) ? archive_search::found
+                                            : archive_search::skip;
+        if ((item.type == "message" && item.role != "assistant") ||
+            item.type == "reasoning")
+          return archive_search::stop;
+        if (item.call_id != result.call_id ||
+            s.tool_deletions.rows.count(item.id))
+          return archive_search::skip;
+        return item.type == "function_call" ? archive_search::found
+                                            : archive_search::stop;
+      });
+  const auto checkpoint = checkpoints.find(match);
+  if (checkpoint != checkpoints.end())
+    checkpoint->second.insert(result.call_id);
+  else if (!match.empty())
+    s.tool_deletions.rows.insert(std::move(match));
+}
+
+void suppress_checkpoint_results(openai_state &owner, conversation_snapshot &s,
+                                 const char *checkpoint) {
+  if (!s.tool_deletions.checkpoint_calls.erase(checkpoint))
+    return;
+  // A surviving result remains readable, but it cannot attach to a call
+  // from before the removed replacement window.
+  std::set<std::string> calls;
+  find_archive_item(
+      owner, s, SIZE_MAX, checkpoint,
+      [&](const auto &item) {
+        if (item.type == "compaction")
+          return archive_search::stop;
+        if (item.type == "function_call")
+          calls.insert(item.call_id);
+        if (item.type == "function_call_output" && !calls.erase(item.call_id))
+          s.tool_deletions.rows.insert(item.id);
+        return archive_search::skip;
+      },
+      false);
 }
 
 bool prune_unreferenced_deletions(state &self, conversation_snapshot &s,
@@ -742,7 +757,7 @@ void validate_history(state &self, const conversation_snapshot &snapshot,
                   try {
                     // A result admitted by the repository can lose
                     // its call through an explicit archive deletion.
-                    if (!snapshot.deleted_result_calls.count(item.call_id) &&
+                    if (!snapshot.tool_deletions.rows.count(item.id) &&
                         (item.type != "function_call_output" ||
                          history.has_call(item.call_id)))
                       validate(item);
@@ -772,7 +787,7 @@ void validate_history(state &self, const conversation_snapshot &snapshot,
           bind(replay, std::move(archive));
           api_expand_compaction(self, replay, false, &snapshot.removed_items,
                                 replay.items.size(), {},
-                                &snapshot.deleted_result_calls);
+                                &snapshot.tool_deletions);
           history = {};
           for (const auto &item : replay.items)
             if (item.id && ids.count(item.id))
@@ -840,9 +855,10 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     imported_checkpoint = compacted(request.items);
     if (imported_checkpoint)
       api_require_replay_storage(self, true);
-    replaced_window =
-        api_expand_compaction(self, request, false, &s->removed_items, 0, {},
-                              &s->deleted_result_calls);
+    replaced_window = api_expand_compaction(
+        self, request, false, &s->removed_items, 0, {}, &s->tool_deletions);
+    if (replaced_window)
+      s->tool_deletions.checkpoint_calls.try_emplace(*s->archive_checkpoint);
     if (appending && imported_checkpoint && !replaced_window) {
       // This complete standalone window was authenticated at its supplied
       // offsets. Any archived canonical prefix would shift its bound positions.
@@ -863,7 +879,7 @@ void manage(state &self, ailo_conversation_action action, const char *id,
     s->record_identity.clear();
     s->archive_checkpoint.reset();
     s->removed_items.clear();
-    s->deleted_result_calls.clear();
+    s->tool_deletions = {};
   }
   std::string surviving_checkpoint;
   bool preserve_checkpoint_on_delete = false;
@@ -873,20 +889,16 @@ void manage(state &self, ailo_conversation_action action, const char *id,
       if (!s->archive_checkpoint || *s->archive_checkpoint == item_id) {
         s->archive_checkpoint =
             find_archive_checkpoint(owner, *s, SIZE_MAX, item_id);
-        if (s->archive_checkpoint->empty())
-          release_unarchived_calls(owner, *s);
       }
       surviving_checkpoint = *s->archive_checkpoint;
       if (surviving_checkpoint.empty())
         s->removed_items.clear();
       const auto item = stored->view();
-      if (item.kind == AILO_ITEM_FUNCTION_RESULT && item.call_id &&
-          (!surviving_checkpoint.empty() ||
-           has_archived_call_for_result(owner, *s, item_id, item.call_id)))
-        s->deleted_result_calls.insert(item.call_id);
-      if (item.kind == AILO_ITEM_FUNCTION_CALL && item.call_id &&
-          surviving_checkpoint.empty())
-        s->deleted_result_calls.erase(item.call_id);
+      const bool suppressed = s->tool_deletions.rows.erase(item_id) != 0;
+      if (item.kind == AILO_ITEM_FUNCTION_RESULT && item.call_id && !suppressed)
+        suppress_result_call(owner, *s, item);
+      if (item.kind == AILO_ITEM_COMPACTION)
+        suppress_checkpoint_results(owner, *s, item_id);
       if (!surviving_checkpoint.empty())
         s->removed_items[item_id].insert(
             item.kind == AILO_ITEM_COMPACTION || item.encrypted_content
