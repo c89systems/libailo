@@ -401,8 +401,10 @@ struct receiver {
       const bool received = drain();
       ensure_open();
       const auto now = clock_type::now();
-      if (now >= keep_alive)
+      if (now >= keep_alive) {
         send(R"({"type":"KeepAlive"})", CURLWS_TEXT);
+        ensure_open();
+      }
       const auto next = std::min(deadline, keep_alive);
       if (!capture) {
         if (received || !ready(POLLIN, next)) {

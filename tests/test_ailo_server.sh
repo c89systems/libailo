@@ -71,7 +71,7 @@ for invalid_model in org/model 'org\model' 'model:1' 'model?' 'model%' . ..; do
 done
 if [[ -n "$remote_sdk" && "$mode" == full ]]; then
   for fragment_mode in formatted silent complete truncated joined \
-      tail-aligned tail-partial tail-short ping peer-close blocked-ping blocked-close \
+      tail-aligned tail-partial tail-short ping peer-close blocked-ping blocked-close blocked-keepalive \
       finish-error slow-metadata; do
     : >"$work/transcript-port"
     python3 "$(dirname "$0")/remote_transcript_fixture.py" "$work" "$fragment_mode" >"$work/server.log" 2>&1 &

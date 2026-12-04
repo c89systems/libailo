@@ -142,6 +142,7 @@ static int formatted_fragment(const char *url, const char *ca_file) {
 
 static enum { idle, arm_write, pending_write, retry_write } write_stage;
 static int control_opcode;
+static unsigned int pending_opcode;
 
 CURLcode __real_curl_ws_send(CURL *, const void *, size_t, size_t *, curl_off_t,
                              unsigned int);
@@ -152,8 +153,8 @@ CURLcode __wrap_curl_ws_send(CURL *curl, const void *bytes, size_t size,
                              size_t *sent, curl_off_t total,
                              unsigned int flags) {
   if ((write_stage == arm_write || write_stage == retry_write) &&
-      flags != CURLWS_BINARY) {
-    fputs("Control write overtook pending Opus frame\n", stderr);
+      flags != pending_opcode) {
+    fputs("Control write overtook pending data frame\n", stderr);
     abort();
   }
   if (write_stage == arm_write) {
@@ -206,9 +207,20 @@ static int finish_fragment(const char *url, const char *ca_file,
   out.client = client;
   out.turn = 1;
 #ifdef AILO_TEST_WS_BACKPRESSURE
-  if (!strncmp(mode, "blocked-", 8)) {
+  if (!strcmp(mode, "blocked-keepalive")) {
+    const struct timespec delay = {10, 100000000L};
+    CHECK(nanosleep(&delay, NULL) == 0);
+    control_opcode = CURLWS_CLOSE;
+    pending_opcode = CURLWS_TEXT;
+    write_stage = arm_write;
+    CHECK(client->poll(client, 0, &error) == AILO_IO_FAILED);
+    CHECK(write_stage == idle && strstr(error.message, "closed the stream"));
+    client->destroy(client);
+    return 0;
+  } else if (!strncmp(mode, "blocked-", 8)) {
     const int close_during_write = !strcmp(mode, "blocked-close");
     control_opcode = close_during_write ? CURLWS_CLOSE : CURLWS_PING;
+    pending_opcode = CURLWS_BINARY;
     write_stage = arm_write;
     CHECK(client->push(client, pcm, AILO_TRANSCRIPTION_FRAME_SAMPLES, &error) ==
           (close_during_write ? AILO_IO_FAILED : AILO_OK));
