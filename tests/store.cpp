@@ -108,8 +108,12 @@ int acquire(lc_client *c, const lc_acquire_req *r, lc_lease **out,
       (*out)->release = [](lc_lease *lease, const lc_release_req *req,
                            lc_error *error) {
         if (marker_release_fault == release_fault::unresolved) {
-          if (req && req->rollback)
+          if (req && req->rollback) {
             marker_release_fault = release_fault::none;
+            return lc_error_set(error, LC_ERR_TRANSPORT, 0,
+                                "injected Pouch rollback refusal", nullptr,
+                                nullptr, nullptr);
+          }
           return lc_error_set(error, LC_ERR_TRANSPORT, 0,
                               "injected unresolved Pouch release", nullptr,
                               nullptr, nullptr);
@@ -1029,6 +1033,9 @@ void marker_deadline(const fs::path &work, const char *model) {
                                ? "injected Pouch observation failure"
                                : "injected unresolved Pouch release") !=
               std::string_view::npos);
+        if (when == unresolved_release)
+          CHECK(message.find("injected Pouch rollback refusal") ==
+                std::string_view::npos);
         void *out = nullptr;
         ailo_u64 expiry{};
         CHECK(r.api.open(r.api.user_data, "tenant", AILO_RECORD_RESPONSE,
