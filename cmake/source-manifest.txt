@@ -92,6 +92,8 @@ src/ailo_kokoro_prepare.cpp
 src/ailo_kokoro_layout.inc
 tests/test_kokoro_prepare.sh
 tests/kokoro_fixture.sh
+tests/kokoro_prepare.cpp
+tests/kokoro_asset_fixture.py
 tests/test_speech_example.sh
 tests/test_tts_playback.sh
 tests/test_tts_cache.sh

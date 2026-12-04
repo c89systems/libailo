@@ -8,12 +8,11 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cfenv>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
 #include <limits>
-#include <memory>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -117,31 +116,25 @@ ailo_artifact_source pinned(const ailo_artifact_source &options,
   return source;
 }
 
-fd open_asset(const ailo_artifact_source &source, transport_policy policy) {
-  char *located = nullptr;
-  ailo_error error{};
-  const auto status =
-      acquire(&source, &located, &error, policy, validation::artifact);
-  if (status != AILO_OK)
-    throw failure(status, error.message);
-  const std::unique_ptr<char, decltype(&ailo_string_free)> location(
-      located, ailo_string_free);
-  fd input(
-      open(location.get(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
-  if (!input)
-    io_failure("Cannot open verified Kokoro archive");
-  return input;
+fd cached_asset(const plan &policy) {
+  const auto &name = policy.files.front().name;
+  const auto separator = name.rfind('/');
+  const auto root = directory(policy.directory, false);
+  if (separator == std::string::npos)
+    return existing_file(root.get(), name);
+  const auto parent =
+      child_directory(root.get(), name.substr(0, separator), false);
+  return existing_file(parent.get(), name.substr(separator + 1));
 }
 
-fd open_weights(int derived, const plan &policy,
-                const transport_policy &transport) {
-  const auto &weights = policy.files.front();
+fd open_asset(int derived, const plan &policy,
+              const transport_policy &transport, bool transient_weights) {
+  const auto &entry = policy.files.front();
   fd input;
   try {
-    const auto shared = directory(policy.directory, false);
-    input = existing_file(shared.get(), weights.name);
+    input = cached_asset(policy);
     if (input) {
-      validate_file(input.get(), weights, policy, 1);
+      validate_file(input.get(), entry, policy, 1);
       return input;
     }
   } catch (const failure &error) {
@@ -151,12 +144,21 @@ fd open_weights(int derived, const plan &policy,
   }
   if (!policy.allow_download)
     throw failure(AILO_DOWNLOAD_FAILED,
-                  "Cached Kokoro weights are missing in offline mode");
-  // Leave the shared cache entry alone. Unlink the fresh checkpoint before
-  // download so the kernel releases it even if preparation is interrupted.
-  input = partial_file(derived, weights.name).take_unlinked();
-  download(input.get(), weights, policy, 1, transport);
-  validate_file(input.get(), weights, policy, 1);
+                  transient_weights
+                      ? "Cached Kokoro weights are missing in offline mode"
+                      : "Cached Kokoro asset is missing in offline mode");
+  if (!input && !transient_weights) {
+    acquire_files(policy, transport);
+    input = cached_asset(policy);
+    if (!input)
+      io_failure("Cannot open verified Kokoro archive");
+    return input;
+  }
+  // Use fresh verified bytes without replacing existing shared entries.
+  // Newly fetched raw weights are also transient once the model is prepared.
+  input = partial_file(derived, entry.name).take_unlinked();
+  download(input.get(), entry, policy, 1, transport);
+  validate_file(input.get(), entry, policy, 1);
   return input;
 }
 
@@ -208,6 +210,20 @@ void lexicon(int input, int output, const entry &item, buffers &scratch) {
 
 void normalize(unsigned char *bytes, size_t count, size_t row,
                const unsigned char *gain) {
+  // The canonical conversion digest assumes nearest-even arithmetic. Keep
+  // the caller's rounding mode and exception flags outside each tensor block.
+  struct rounding {
+    std::fenv_t saved{};
+    rounding() {
+      if (std::feholdexcept(&saved))
+        throw failure(AILO_INTERNAL_ERROR, "Cannot save Kokoro rounding mode");
+      if (std::fesetround(FE_TONEAREST)) {
+        std::fesetenv(&saved);
+        throw failure(AILO_INTERNAL_ERROR, "Cannot set Kokoro rounding mode");
+      }
+    }
+    ~rounding() { std::fesetenv(&saved); }
+  } environment;
   for (size_t base = 0; base < count; base += row, gain += 4) {
     double sum = 0;
     auto *weights = bytes + 4 * base;
@@ -286,7 +302,12 @@ bool verified_output(const fd &handle, const plan &policy) {
   }
 }
 
-std::string prepare(const ailo_artifact_source &options) {
+} // namespace
+
+std::string
+ailo::model::prepare_kokoro(const ailo_artifact_source &options,
+                            const transport_policy &hugging_face,
+                            const transport_policy &wheel_transport) {
   const char *const weights_digest[]{weights_sha};
   const char *const voice_digest[]{voice_sha};
   const char *const wheel_digest[]{lexicons_sha};
@@ -323,16 +344,18 @@ std::string prepare(const ailo_artifact_source &options) {
                     "Invalid prepared Kokoro model belongs to another user");
   }
 
-  const transport_policy hugging_face{"https://huggingface.co", nullptr};
-  const auto checkpoint = open_weights(cache.get(), policy, hugging_face);
-  const auto voice = open_asset(
-      pinned(options, repo, revision, "voices/af_heart.pt", voice_digest),
-      hugging_face);
+  const auto checkpoint = open_asset(cache.get(), policy, hugging_face, true);
+  const auto voice_source =
+      pinned(options, repo, revision, "voices/af_heart.pt", voice_digest);
+  const auto voice =
+      open_asset(cache.get(), make_plan(&voice_source, validation::artifact),
+                 hugging_face, false);
   auto wheel = pinned(options, "hexgrad/misaki", "0.9.4-pypi",
                       "misaki-0.9.4-py3-none-any.whl", wheel_digest);
   wheel.bearer_token = nullptr;
-  const auto dictionaries = open_asset(
-      wheel, {"https://files.pythonhosted.org", nullptr, wheel_path});
+  const auto dictionaries =
+      open_asset(cache.get(), make_plan(&wheel, validation::artifact),
+                 wheel_transport, false);
 
   partial_file output(cache.get(), model_file);
   if (ftruncate(output.get(), static_cast<off_t>(model_size)) != 0)
@@ -357,7 +380,6 @@ std::string prepare(const ailo_artifact_source &options) {
   output.publish(model_file, bool(ready));
   return location + "/" + model_file;
 }
-} // namespace
 
 extern "C" __attribute__((visibility("default"))) ailo_status
 ailo_tts_model_acquire(const ailo_tts_model_config *config, char **out,
@@ -378,7 +400,9 @@ ailo_tts_model_acquire(const ailo_tts_model_config *config, char **out,
         error, AILO_INVALID_ARGUMENT,
         "Use a supplied Kokoro .tmod for a different speaker");
   try {
-    const auto model = prepare(source);
+    const auto model =
+        prepare_kokoro(source, {"https://huggingface.co", nullptr},
+                       {"https://files.pythonhosted.org", nullptr, wheel_path});
     *out = static_cast<char *>(std::malloc(model.size() + 1));
     if (!*out)
       throw std::bad_alloc();

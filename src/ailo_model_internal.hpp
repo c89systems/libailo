@@ -94,6 +94,9 @@ struct transport_policy {
   const char *ca_file;
   const char *exact_path = nullptr;
 };
+std::string prepare_kokoro(const ailo_artifact_source &,
+                           const transport_policy &weights_and_voice,
+                           const transport_policy &lexicons);
 void download(int destination, const file &f, const plan &p, unsigned shard,
               const transport_policy &policy);
 std::string download_metadata(const plan &p, const transport_policy &policy);

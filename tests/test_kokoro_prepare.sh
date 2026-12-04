@@ -5,8 +5,14 @@ example=$1
 reference=$2
 upstream=$3
 lexicons=$4
+probe=${6:-}
 work=$(mktemp -d "$5/kokoro-native.XXXXXXXX")
-trap 'rm -rf -- "$work"' EXIT
+server=
+cleanup() {
+  if [[ -n "$server" ]]; then kill -TERM "$server" 2>/dev/null || :; wait "$server" || :; fi
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
 
 root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 source "$root/tests/kokoro_fixture.sh"
@@ -22,7 +28,11 @@ fi
 
 ailo_test_kokoro_assets "$TTS_CACHE_DIR" "$upstream" "$lexicons"
 
-model=$("$example" --prepare)
+if [[ -n "$probe" ]]; then
+  model=$("$probe" "$TTS_CACHE_DIR")
+else
+  model=$("$example" --prepare)
+fi
 cmp "$model" "$reference"
 [[ -n $(find "$TTS_CACHE_DIR/models" -name kokoro-v1_0.pth -type f -print -quit) ]]
 mv "$TTS_CACHE_DIR/models" "$work/raw"
@@ -61,6 +71,41 @@ if cmp -s "$model" "$reference"; then
 fi
 [[ $("$example" --prepare) == "$model" ]]
 cmp "$model" "$reference"
+
+if [[ -n "$probe" ]]; then
+  # Discarded shared-cache files must be left intact during online repair.
+  voice=$(find "$TTS_CACHE_DIR/models" -name af_heart.pt -type f -print -quit)
+  wheel=$(find "$TTS_CACHE_DIR/models" -name misaki-0.9.4-py3-none-any.whl -type f -print -quit)
+  printf 'damaged voice\n' >"$voice"
+  printf 'damaged lexicons\n' >"$wheel"
+  truncate -s 64 "$model"
+  if "$example" --prepare >"$work/corrupt-assets.log" 2>&1; then
+    printf 'Damaged cached voice was unexpectedly accepted offline\n' >&2
+    exit 1
+  fi
+  rg -Fq 'Model SHA-256 mismatch' "$work/corrupt-assets.log"
+  [[ $(wc -c <"$model") == 64 ]]
+
+  source "$root/tests/tls_fixture.sh"
+  ailo_test_tls "$work"
+  python3 "$root/tests/kokoro_asset_fixture.py" "$work" \
+    "$upstream/voices/af_heart.pt" "$lexicons" >"$work/asset-server.log" 2>&1 &
+  server=$!
+  for ((attempt=0; attempt<100; ++attempt)); do
+    [[ ! -s "$work/port" ]] || break
+    kill -0 "$server" || break
+    sleep 0.02
+  done
+  read -r port <"$work/port"
+  [[ $(NO_PROXY=localhost no_proxy=localhost \
+    "$probe" "$TTS_CACHE_DIR" "https://localhost:$port" "$work/ca.pem") == "$model" ]]
+  cmp "$model" "$reference"
+  grep -Fxq 'damaged voice' "$voice"
+  grep -Fxq 'damaged lexicons' "$wheel"
+  kill -TERM "$server"
+  wait "$server" || :
+  server=
+fi
 
 # Offline repair must still reject a damaged shared checkpoint.
 checkpoint=$(find "$TTS_CACHE_DIR/models" -name kokoro-v1_0.pth -type f -print -quit)
