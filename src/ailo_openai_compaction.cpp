@@ -9,6 +9,7 @@
 #include "ailo_tools_internal.hpp"
 #include <algorithm>
 #include <openssl/crypto.h>
+#include <optional>
 #include <set>
 
 #define AILO_PUBLIC extern "C" __attribute__((visibility("default")))
@@ -337,6 +338,21 @@ bool api_expand_compaction(state &self, openai_request &request,
                     "comparable fingerprint");
     return true;
   };
+  std::optional<openai_request> automatic_output;
+  std::set<std::string_view> copied_calls_with_deleted_results;
+  if (decoded.record_automatic) {
+    automatic_output.emplace(openai_protocol::responses, plain.bytes.data(),
+                             plain.bytes.size(), self.id, "output");
+    if (has_removals) {
+      // Recompaction can copy a completed pair into a different checkpoint.
+      // A deleted result identifies its call in this window only.
+      for (const auto *window : {&decoded.items, &automatic_output->items})
+        for (const auto &item : *window)
+          if (item.kind == AILO_ITEM_FUNCTION_RESULT && item.call_id &&
+              matches_removed(item))
+            copied_calls_with_deleted_results.insert(item.call_id);
+    }
+  }
   size_t suffix = position + 1;
   std::vector<bool> omitted(count);
   std::vector<const char *> assigned;
@@ -378,7 +394,10 @@ bool api_expand_compaction(state &self, openai_request &request,
         auto supplied = stored;
         if (!expected.id)
           supplied.id = nullptr; // The archive assigns IDs to anonymous items.
-        if (fingerprint(expected) == fingerprint(supplied)) {
+        // A live row carrying a deleted anonymous item's assigned ID can
+        // belong to the suffix even when it copies the original content.
+        if (fingerprint(expected) == fingerprint(supplied) &&
+            (!archive || expected.id || !matches_removed(stored))) {
           if (!expected.id)
             assigned[i] = stored.id;
           if (offset < archived_end)
@@ -459,7 +478,9 @@ bool api_expand_compaction(state &self, openai_request &request,
         omitted_archive.push_back(archive_row);
       return;
     }
-    if (deleted || matches_removed(item) || copied_call_suppressed(item)) {
+    if (deleted || matches_removed(item) || copied_call_suppressed(item) ||
+        (item.kind == AILO_ITEM_FUNCTION_CALL && item.call_id &&
+         copied_calls_with_deleted_results.count(item.call_id))) {
       if (item.kind == AILO_ITEM_FUNCTION_CALL && item.call_id)
         removed_calls.insert(item.call_id);
       return;
@@ -488,12 +509,9 @@ bool api_expand_compaction(state &self, openai_request &request,
     restore(item, omitted[i],
             archive_rows.empty() ? SIZE_MAX : archive_rows[i]);
   }
-  if (decoded.record_automatic) {
-    openai_request output(openai_protocol::responses, plain.bytes.data(),
-                          plain.bytes.size(), self.id, "output");
-    for (const auto &i : output.items)
+  if (automatic_output)
+    for (const auto &i : automatic_output->items)
       restore(i);
-  }
   for (size_t i = suffix; i < request.items.size(); ++i) {
     const auto &item = request.items[i];
     // The repository admitted these results with a call. A deletion can remove

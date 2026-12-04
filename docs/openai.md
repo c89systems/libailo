@@ -408,9 +408,11 @@ has no comparable fingerprint. Replay drops older summaries that may contain
 deleted text. The response input page for that reconstruction retains the
 opaque checkpoint and omits the same archived tool results as inference.
 Standalone archive replay verifies the surviving bound items in order and carries
-their assigned archive IDs into resealed checkpoints. Ordinary archive replay
-also skips results whose calls were deleted. Deleting a result suppresses its
-completed call in the window where it ran. Deleting a replacement checkpoint
+their assigned archive IDs into resealed checkpoints. An identical item that
+reuses a deleted anonymous item's archive ID remains in the suffix. Ordinary
+archive replay also skips results whose calls were deleted. Deleting a result
+suppresses its completed call in its original window and in checkpoints that
+copied the pair. Deleting a replacement checkpoint
 suppresses results that depended on it, even when an older call reused the same
 call ID. After the last imported checkpoint is deleted, call IDs whose archived
 calls are gone are available for reuse. A new

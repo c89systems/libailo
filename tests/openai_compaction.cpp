@@ -974,7 +974,85 @@ void import_checkpoint_conversation(const std::string &path,
           "{\"conversation\":\"" + copied_id +
               R"(","input":"Continue.","store":false,"max_output_tokens":2})") ==
       AILO_OK);
-
+  {
+    receiver = use_store("recompact-deleted-result");
+    CHECK(handle("POST", "/v1/conversations", "{}") == AILO_OK);
+    const std::string conversation = info.id;
+    const auto items = "/v1/conversations/" + conversation + "/items";
+    CHECK(
+        handle(
+            "POST", items,
+            encode_replacement(
+                R"([{"id":"pending_note","role":"user","content":"Use the tool."},{"type":"function_call","id":"pending_call","call_id":"copied_pending","name":"lookup","arguments":"{}"}])",
+                {})) == AILO_OK);
+    CHECK(
+        handle(
+            "POST", items,
+            R"({"items":[{"type":"function_call_output","id":"durable_result","call_id":"copied_pending","output":"remove this result"}]})") ==
+        AILO_OK);
+    CHECK(
+        handle(
+            "POST", "/v1/responses",
+            "{\"conversation\":\"" + conversation +
+                R"(","input":[{"type":"compaction_trigger"}],"store":false})") ==
+            AILO_OK &&
+        info.run.usage.compaction_passes == 0);
+    openai_request replacement(openai_protocol::responses, seen.bytes.data(),
+                               seen.bytes.size(), "local-model", "output");
+    CHECK(replacement.items.size() == 1 &&
+          replacement.items.front().kind == AILO_ITEM_COMPACTION);
+    const auto &token = replacement.items.front();
+    CHECK(handle("DELETE", items + "/" + token.id, {}) == AILO_OK);
+    CHECK(handle("POST", items, "{\"items\":[" + encode_token(token) + "]}") ==
+          AILO_OK);
+    CHECK(handle("DELETE", items + "/durable_result", {}) == AILO_OK);
+    receiver = create(path, profile, owner, tool_template);
+    CHECK(handle("GET", items + "/durable_result", {}) == AILO_NOT_FOUND);
+    CHECK(handle("POST", items,
+                 R"({"items":[{"role":"user","content":"Continue."}]})") ==
+          AILO_OK);
+  }
+  {
+    receiver = use_store("standalone-reuse-anonymous-call");
+    history source;
+    ailo_item call{};
+    call.role = AILO_ROLE_ASSISTANT;
+    call.kind = AILO_ITEM_FUNCTION_CALL;
+    call.call_id = "reused_pending";
+    call.name = "lookup";
+    call.arguments = "{}";
+    source.items.push_back(call);
+    CHECK(handle("POST", "/v1/responses/compact",
+                 request(source.items, nullptr, true)) == AILO_OK);
+    openai_request standalone(openai_protocol::responses, seen.bytes.data(),
+                              seen.bytes.size(), "local-model", "output");
+    CHECK(!standalone.items.empty() &&
+          standalone.items.back().kind == AILO_ITEM_FUNCTION_CALL &&
+          !standalone.items.back().id);
+    std::string initial = "{\"items\":[";
+    for (const auto &row : standalone.items) {
+      if (initial.back() != '[')
+        initial += ',';
+      initial += encode_token(row);
+    }
+    initial += "]}";
+    CHECK(handle("POST", "/v1/conversations", initial) == AILO_OK);
+    const auto items = std::string("/v1/conversations/") + info.id + "/items";
+    CHECK(handle("GET", items + "?order=asc", {}) == AILO_OK);
+    const auto page = storage::parse(seen.bytes, 128 * 1024);
+    const auto assigned = page.at("data").elements.back().at("id").str();
+    CHECK(handle("DELETE", items + "/" + assigned, {}) == AILO_OK);
+    call.id = assigned.c_str();
+    CHECK(handle("POST", items, "{\"items\":[" + encode_token(call) + "]}") ==
+          AILO_OK);
+    receiver = create(path, profile, owner, tool_template);
+    CHECK(
+        handle(
+            "POST", items,
+            R"({"items":[{"type":"function_call_output","id":"new_result","call_id":"reused_pending","output":"new result"}]})") ==
+        AILO_OK);
+    CHECK(handle("GET", items + "/new_result", {}) == AILO_OK);
+  }
   {
     receiver = use_store("delete-result-before-checkpoint");
     CHECK(handle("POST", "/v1/conversations",
