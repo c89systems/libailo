@@ -28,6 +28,8 @@ the configured TLS name and trusted by your clients. `/v1/models`,
 configured LLM. Keep the Pouch state directory and its encryption key to retain
 stored records and replay encrypted Responses items after a restart. Replay
 is scoped to the authenticated client ID and the configured model.
+Choose a single URL path segment for `--model-id` so clients can retrieve it
+through `/v1/models/{model}`.
 The server loads CPU weights on the first inference request and reuses them
 until restart. Requests use independent inference contexts, with prompt-cache
 reuse scoped to the authenticated client ID.

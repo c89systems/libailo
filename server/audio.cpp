@@ -416,6 +416,14 @@ knurl_status headers(knurl_request *request, knurl_request_plan *plan,
       app.options.issuer ? KNURL_AUTH_MACHINE : KNURL_AUTH_BEARER;
   if (!identity || identity->method != expected || !identity->subject[0])
     return KNURL_STATE;
+  if constexpr (Speak) {
+    const auto raw = knurl_request_query(request);
+    if (raw.length &&
+        !audio_ws::supports_speak_query(
+            {static_cast<const char *>(raw.data), raw.length}, "kokoro"))
+      return reply(request, plan, 400, "Unsupported Speak query options\n",
+                   error);
+  }
   if (app.active_audio == audio_sessions)
     return reply(request, plan, 503, "Audio workers are busy\n", error);
   try {

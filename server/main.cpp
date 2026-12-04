@@ -4,6 +4,7 @@
 #include "ailo_model_internal.hpp"
 #include "server.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <charconv>
@@ -106,6 +107,17 @@ bool parse(int argc, char **argv, settings &options) {
   }
   if (!options.cert || !options.key)
     return false;
+  const std::string_view model(options.model_id);
+  if (model == "." || model == ".." ||
+      std::any_of(model.begin(), model.end(), [](unsigned char ch) {
+        // Knurl validates the decoded path, so escaping these is insufficient.
+        return ch == '/' || ch == '\\' || ch == ':' || ch == '?' || ch == '%' ||
+               ch < 32 || ch == 127;
+      })) {
+    std::fputs("ailo: --model-id must be one addressable URL path segment\n",
+               stderr);
+    return false;
+  }
   return options.issuer
              ? options.audience && options.oauth_scope && !options.auth_store
              : !options.audience && !options.jwks && !options.oauth_ca &&

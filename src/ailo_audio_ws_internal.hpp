@@ -8,5 +8,6 @@ namespace ailo::audio_ws {
 // Clear or Close. Use the same command grammar as the session.
 enum class interrupt { none, clear, close };
 interrupt parse_interrupt(std::string_view) noexcept;
+bool supports_speak_query(std::string_view, std::string_view model) noexcept;
 } // namespace ailo::audio_ws
 #endif

@@ -1,6 +1,7 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #define _POSIX_C_SOURCE 200809L
 #include "ailo/audio_ws.h"
+#include "ailo/routes.h"
 #include <ctype.h>
 #include <opus.h>
 #include <pthread.h>
@@ -209,6 +210,7 @@ static void speak(const char *path) {
   ailo_tts_model_config model_config = {0};
   ailo_tts_model *model = NULL;
   ailo_speak_ws_config config = {0};
+  ailo_routes routes = {0};
   struct observations out = {0};
   ailo_audio_ws_transport transport = {NULL, send, closed};
   ailo_error error;
@@ -224,13 +226,19 @@ static void speak(const char *path) {
   config.model_name = "local";
   config.stream.speed = 1.4f;
   cancel_before_pcm(&config, transport);
+  routes.speak = &config;
+  CHECK(ailo_routes_audio_open(&routes, "/v1/speak?encoding=opus", &transport,
+                               &out.session, &error) == AILO_INVALID_ARGUMENT);
+  CHECK(!out.session && !out.metadata);
   CHECK(ailo_speak_ws_new(&config, &transport, &out.session, &error) ==
         AILO_CANCELLED);
   CHECK(!out.session && out.metadata == 1);
   out.metadata = 0;
   out.accept = 1;
-  CHECK(ailo_speak_ws_new(&config, &transport, &out.session, &error) ==
-        AILO_OK);
+  CHECK(ailo_routes_audio_open(
+            &routes,
+            "/v1/speak?model=local&encoding=linear16&sample_rate=24000",
+            &transport, &out.session, &error) == AILO_OK);
   CHECK(out.metadata == 1);
   CHECK(text(out.session, "{\"type\":\"Speak\",\"type\":\"Close\"}") ==
         AILO_INVALID_JSON);

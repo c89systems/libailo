@@ -1,5 +1,6 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #include "ailo/routes.h"
+#include "ailo_audio_ws_internal.hpp"
 #include "ailo_error_internal.h"
 #include "ailo_roboflow_routes.hpp"
 
@@ -7,6 +8,30 @@
 #include <string_view>
 
 #define AILO_PUBLIC extern "C" __attribute__((visibility("default")))
+
+bool ailo::audio_ws::supports_speak_query(std::string_view query,
+                                          std::string_view model) noexcept {
+  bool encoding = false, sample_rate = false, named_model = false;
+  while (!query.empty()) {
+    const auto next = query.find('&');
+    const auto pair = query.substr(0, next);
+    if (pair == "encoding=linear16" && !encoding)
+      encoding = true;
+    else if (pair == "sample_rate=24000" && !sample_rate)
+      sample_rate = true;
+    else if (pair.substr(0, 6) == "model=" && pair.substr(6) == model &&
+             !named_model)
+      named_model = true;
+    else
+      return false;
+    if (next == std::string_view::npos)
+      return true;
+    query.remove_prefix(next + 1);
+    if (query.empty())
+      return false;
+  }
+  return true;
+}
 
 AILO_PUBLIC ailo_route ailo_route_for_target(const char *target) {
   constexpr size_t limit = 16384;
@@ -99,8 +124,17 @@ ailo_routes_audio_open(const ailo_routes *routes, const char *target,
     return ailo_error_set(error, AILO_INVALID_ARGUMENT,
                           "Invalid WebSocket dispatch arguments");
   const auto route = ailo_route_for_target(target);
-  if (route == AILO_ROUTE_SPEAK && routes->speak)
+  if (route == AILO_ROUTE_SPEAK && routes->speak) {
+    const std::string_view origin(target);
+    const auto delimiter = origin.find('?');
+    if (delimiter != std::string_view::npos &&
+        !ailo::audio_ws::supports_speak_query(
+            origin.substr(delimiter + 1),
+            routes->speak->model_name ? routes->speak->model_name : "kokoro"))
+      return ailo_error_set(error, AILO_INVALID_ARGUMENT,
+                            "Unsupported Speak query options");
     return ailo_speak_ws_new(routes->speak, transport, session, error);
+  }
   if (route == AILO_ROUTE_LISTEN && routes->listen)
     return ailo_listen_ws_new(routes->listen, transport, session, error);
   return ailo_error_set(error, AILO_NOT_FOUND, "WebSocket route is unclaimed");

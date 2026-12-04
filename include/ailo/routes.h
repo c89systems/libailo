@@ -46,7 +46,9 @@ ailo_status ailo_routes_handle(const ailo_routes *, const ailo_http_request *,
 /* Open the selected audio handler after the embedding host has authenticated
  * and upgraded a GET request. Reuse its WebSocket framing for the transport
  * and run this call on the inference worker. The new session remains owned
- * by the caller and uses the lifetime contracts in audio_ws.h. */
+ * by the caller and uses the lifetime contracts in audio_ws.h. Speak accepts
+ * the advertised model and the fixed linear16 / 24000 settings as optional
+ * query values. Unsupported settings fail before audio metadata is sent. */
 ailo_status ailo_routes_audio_open(const ailo_routes *, const char *target,
                                    const ailo_audio_ws_transport *,
                                    ailo_audio_ws **, ailo_error *);

@@ -48,6 +48,15 @@ dynamic=$("$readelf" --dynamic "$binary")
 
 source "$(dirname "$0")/tls_fixture.sh"
 ailo_test_tls "$work"
+for invalid_model in org/model 'org\model' 'model:1' 'model?' 'model%' . ..; do
+  bad_model_status=0
+  timeout 5 "$binary" serve --port 0 --tls-cert "$work/cert.pem" \
+    --tls-key "$work/key.pem" --auth-store "$work/invalid-model-auth" \
+    --model-id "$invalid_model" --offline >"$work/invalid-model.log" 2>&1 ||
+    bad_model_status=$?
+  [[ "$bad_model_status" == 2 ]]
+  rg -Fq -- '--model-id must be one addressable URL path segment' "$work/invalid-model.log"
+done
 if [[ -n "$remote_sdk" ]]; then
   for fragment_mode in formatted silent complete truncated \
       tail-aligned tail-partial tail-short ping peer-close finish-error; do
@@ -315,7 +324,12 @@ else
   fi
 fi
 if [[ -n "$tts_model" && -n "$audio_fixture" ]]; then
-  "$audio_fixture" speak "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$next_alice"
+  request 400 "$next_alice" '/v1/speak?encoding=opus&sample_rate=16000' \
+    --header 'Connection: Upgrade' --header 'Upgrade: websocket' \
+    --header 'Sec-WebSocket-Version: 13' \
+    --header 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=='
+  rg -Fxq 'Unsupported Speak query options' "$work/body"
+  "$audio_fixture" speak "wss://localhost:$port/v1/speak?encoding=linear16&sample_rate=24000&model=kokoro" "$work/ca.pem" <<<"$next_alice"
   "$audio_fixture" invalid "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$next_alice"
   "$audio_fixture" overload "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$next_alice"
   "$audio_fixture" drop "wss://localhost:$port/v1/speak" "$work/ca.pem" <<<"$next_alice"
