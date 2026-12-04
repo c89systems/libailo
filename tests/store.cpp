@@ -617,8 +617,13 @@ void conversation_item_admission(const fs::path &work, const char *model) {
 void inactivity(const fs::path &work) {
   constexpr uint64_t ttl = 90 * 24 * 60 * 60;
   std::atomic<uint64_t> time{1000};
+  std::atomic<unsigned> advance_on_call{0};
   std::atomic<uint64_t> deadline{time + ttl};
-  auto clock = [&]() -> uint64_t { return time.load(); };
+  auto clock = [&]() -> uint64_t {
+    if (advance_on_call && --advance_on_call == 0)
+      time = deadline.load();
+    return time;
+  };
   auto config = ailo_openai_default_config();
   const auto root = (work / "inactivity").string();
   const auto key = (work / "inactivity-key/pouch.key").string();
@@ -763,21 +768,16 @@ void inactivity(const fs::path &work) {
               AILO_NOT_FOUND &&
           !absent);
     q.namespace_id = "tenant";
-    // The marker lease can return after the deadline, even when the aliases
-    // were staged while the conversation was live.
-    const ailo_record_metadata late_response{
-        "tenant", "late-response", AILO_RECORD_RESPONSE, {},
-        {},       2 * 1024 * 1024};
+    // Reject a writer admitted before expiry, including crossing the deadline
+    // during descriptor/alias publication immediately before the commit marker.
     time = deadline - 1;
-    t = r.conversation("idle", 6, &late_response);
+    t = r.conversation("idle", 6);
     r.state(t, 7);
-    r.write(t, AILO_RECORD_OUTPUT, "{\"id\":\"late-response\"}");
     r.write(t, AILO_RECORD_CONVERSATION_ITEMS, item("too-late"));
-    after_marker_acquire = [&] { time = deadline.load(); };
+    advance_on_call = 2;
     CHECK(r.api.commit(r.api.user_data, t, nullptr) == AILO_NOT_FOUND);
     r.api.abort(r.api.user_data, t);
     CHECK(time == deadline && r.missing("idle", AILO_RECORD_CONVERSATION));
-    CHECK(r.missing("late-response"));
     c.id = "idle";
     c.action = AILO_CONVERSATION_APPEND;
     c.revision = ailo_u64_from_ulong(6);
@@ -797,11 +797,6 @@ void inactivity(const fs::path &work) {
     r.state(t, 1);
     r.write(t, AILO_RECORD_OUTPUT, "{\"id\":\"replacement\"}");
     r.write(t, AILO_RECORD_CONVERSATION_ITEMS, item("kept"));
-    r.commit(t);
-    t = r.conversation("late-item-reuse");
-    r.state(t, 1);
-    r.write(t, AILO_RECORD_OUTPUT, "{}");
-    r.write(t, AILO_RECORD_CONVERSATION_ITEMS, item("too-late"));
     r.commit(t);
     CHECK(r.read(page) == history);
     r.close(old);
@@ -824,7 +819,6 @@ void inactivity(const fs::path &work) {
     repository r(config, clock);
     CHECK(r.missing("startup", AILO_RECORD_CONVERSATION));
     CHECK(r.missing("idle", AILO_RECORD_CONVERSATION));
-    CHECK(r.missing("late-response"));
     CHECK(r.expiry("deleted") == 0);
     // Startup maintenance releases expired item IDs as well as their parent.
     auto t = r.conversation("after-startup");
@@ -839,6 +833,62 @@ void inactivity(const fs::path &work) {
     CHECK(r.api.commit(r.api.user_data, t, nullptr) == AILO_OUT_OF_RANGE);
     r.api.abort(r.api.user_data, t);
     CHECK(r.missing("overflow", AILO_RECORD_CONVERSATION));
+  }
+}
+
+void marker_deadline(const fs::path &work, const char *model) {
+  auto client_config = ailo_client_default_config();
+  client_config.source.local_path = model;
+  client_config.lazy = 1;
+  ailo_client *raw = nullptr;
+  CHECK(ailo_client_new(&client_config, &raw, nullptr) == AILO_OK);
+  const std::unique_ptr<ailo_client, decltype(&ailo_client_destroy)> client(
+      raw, ailo_client_destroy);
+  const auto *request = static_cast<ailo::client::state *>(client->state);
+  const char *items =
+      R"([{"id":"late-item","wire":{"type":"message","id":"late-item"},"canonical":null}])";
+  const ailo_record_metadata response{
+      "tenant", "late-response", AILO_RECORD_RESPONSE, {}, {}, 2 * 1024 * 1024};
+  for (const bool cancel : {false, true}) {
+    std::atomic<uint64_t> time{1000};
+    auto clock = [&] { return time.load(); };
+    auto config = ailo_openai_default_config();
+    const auto directory =
+        work / (cancel ? "cancel-at-marker" : "expire-at-marker");
+    const auto root = (directory / "store").string();
+    const auto key = (directory / "key/pouch.key").string();
+    config.state_directory = root.c_str();
+    config.encryption_key_file = key.c_str();
+    {
+      repository r(config, clock);
+      auto t = r.conversation("idle");
+      r.state(t, 1);
+      r.write(t, AILO_RECORD_OUTPUT, "{\"id\":\"idle\"}");
+      r.commit(t);
+      const auto deadline = r.expiry("idle");
+      time = deadline - 1;
+      t = r.conversation("idle", 1, &response);
+      r.state(t, 2);
+      r.write(t, AILO_RECORD_OUTPUT, "{\"id\":\"late-response\"}");
+      r.write(t, AILO_RECORD_CONVERSATION_ITEMS, items);
+      after_marker_acquire = [&] { time = deadline; };
+      if (cancel)
+        cancel_marker = client.get();
+      CHECK(commit_local_repository(t, cancel ? request : nullptr, nullptr) ==
+            (cancel ? AILO_CANCELLED : AILO_NOT_FOUND));
+      CHECK(time == deadline && !after_marker_acquire && !cancel_marker.load());
+      r.api.abort(r.api.user_data, t);
+    }
+    // Reopen before collection can remove the failed transaction's aliases.
+    // A published marker would expose the response and renew the parent.
+    repository r(config, clock);
+    CHECK(r.missing("idle", AILO_RECORD_CONVERSATION));
+    CHECK(r.missing("late-response"));
+    auto t = r.conversation("replacement");
+    r.state(t, 1);
+    r.write(t, AILO_RECORD_OUTPUT, "{}");
+    r.write(t, AILO_RECORD_CONVERSATION_ITEMS, items);
+    r.commit(t);
   }
 }
 } // namespace
@@ -872,6 +922,7 @@ int main(int argc, char **argv) {
     fs::create_directories(work);
     nested_read(work);
     inactivity(work);
+    marker_deadline(work, argv[2]);
     checkpoint_limit(work, argv[2]);
     chat_pages(work);
     chat_update_wire_limit(work, argv[2]);

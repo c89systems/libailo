@@ -344,6 +344,8 @@ void attributes(store &s, record &r) {
 }
 void store::put(const std::string &key, std::string_view text, const char *ns,
                 const state *request, uint64_t deadline) {
+  if (deadline && deadline <= now())
+    fail("Conversation expired before publication", AILO_NOT_FOUND);
   lc_error error{};
   lc_acquire_req req{};
   req.ns = ns ? ns : space(key);
@@ -360,11 +362,11 @@ void store::put(const std::string &key, std::string_view text, const char *ns,
     opts.content_type = "application/json";
     if (!ns)
       objects.insert(key);
+    check_publication_cancelled(request);
     // Taking the marker lease can cross the conversation deadline. Check
     // after preparation and before handing publication to the SDK.
     if (deadline && deadline <= now())
       fail("Conversation expired before publication", AILO_NOT_FOUND);
-    check_publication_cancelled(request);
     checked(lease->update(lease, source, &opts, &error), error);
     source->close(source);
     source = nullptr;
