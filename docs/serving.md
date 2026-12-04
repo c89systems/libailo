@@ -14,6 +14,8 @@ synthesis and `/v1/listen` for transcription. The static x86-64 Linux musl
 server is packaged as `ailo-VERSION-x86_64-linux-musl.tar.gz`. It uses libknurl
 for opaque Bearer API keys and optional M2M OAuth2. See `server/README.md` in
 the checkout or `share/doc/ailo-server/README.md` in the server archive for setup.
+The server release build uses an AVX2-class CPU baseline with SSE4.2, AVX,
+BMI2, FMA and F16C. The paired SDK built in that preset shares the same CPU backend.
 
 Applications with their own listener can use `ailo/routes.h` to dispatch
 HTTP requests and open audio sessions after upgrading the connection.

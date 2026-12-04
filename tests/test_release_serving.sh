@@ -9,7 +9,7 @@ root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 archive=$1
 build=$(realpath -- "$2")
 recognition_audio=$3
-for tool in curl jq openssl base64 python3 rg cmake ctest od awk; do
+for tool in curl jq openssl base64 python3 rg cmake ctest od awk qemu-x86_64; do
   command -v "$tool" >/dev/null || {
     printf 'Release serving verification requires %s\n' "$tool" >&2
     exit 1
@@ -68,18 +68,28 @@ store="$work/auth"
 text=$("$binary" key set "$store" release-text)
 voice=$("$binary" key set "$store" release-voice)
 speech=$("$binary" key set "$store" release-speech)
-XDG_CACHE_HOME="$model_cache" "$binary" serve --port 0 --tls-cert "$work/cert.pem" --tls-key "$work/key.pem" \
-  --auth-store "$store" --state-dir "$work/state" --store-key "$work/pouch.key" \
-  --offline --asr-diarization --rfdetr-model "$vision" >"$work/port" 2>"$work/server.log" &
-server=$!
-for ((attempt=0; attempt<100; ++attempt)); do
-  [[ ! -s "$work/port" ]] || break
-  kill -0 "$server" || break
-  sleep 0.05
-done
-read -r program listening on port_label port <"$work/port"
-[[ "$program $listening $on $port_label" == 'ailo listening on port' && "$port" =~ ^[0-9]+$ ]]
-base="https://localhost:$port"
+start() {
+  local attempt program listening on port_label
+  : >"$work/port"
+  XDG_CACHE_HOME="$model_cache" "$@" "$binary" serve --port 0 \
+    --tls-cert "$work/cert.pem" --tls-key "$work/key.pem" \
+    --auth-store "$store" --state-dir "$work/state" --store-key "$work/pouch.key" \
+    --offline --asr-diarization --rfdetr-model "$vision" >"$work/port" 2>"$work/server.log" &
+  server=$!
+  for ((attempt=0; attempt<100; ++attempt)); do
+    [[ ! -s "$work/port" ]] || break
+    kill -0 "$server" || break
+    sleep 0.05
+  done
+  read -r program listening on port_label port <"$work/port"
+  [[ "$program $listening $on $port_label" == 'ailo listening on port' && "$port" =~ ^[0-9]+$ ]]
+  base="https://localhost:$port"
+}
+stop() {
+  kill -TERM "$server"
+  wait "$server"
+  server=
+}
 post() {
   local token=$1 route=$2
   shift 2
@@ -87,6 +97,7 @@ post() {
     curl --silent --show-error --fail-with-body --noproxy '*' --cacert "$work/ca.pem" \
       --resolve "localhost:$port:127.0.0.1" --max-time 60 --config - "$base$route" "$@"
 }
+start
 post "$voice" /v1/audio/speech --dump-header "$work/headers" \
   --json '{"model":"kokoro","voice":"alloy","input":"The window is open. Please take a moment to listen carefully.","response_format":"pcm"}' \
   >"$work/voice.pcm"
@@ -113,7 +124,14 @@ jq -n --rawfile image "$work/image.b64" \
 post "$text" /infer/object_detection --json "@$work/image.json" |
   jq -e '.image.width == 720 and .image.height == 1280 and
     any(.predictions[]; .class == "dog" and .width > 0 and .height > 0)' >/dev/null
-kill -TERM "$server"
-wait "$server"
-server=
+stop
 printf 'Staged server passed HTTPS speech, concurrent Chat/Speak/Listen and RF-DETR inference\n'
+
+# Execute model operators at the advertised CPU floor as well as on the
+# developer's host, which may have newer instructions.
+start qemu-x86_64 -cpu Haswell-noTSX
+post "$text" /v1/chat/completions \
+  --json '{"model":"ailo","messages":[{"role":"user","content":"Say hello."}],"temperature":0,"max_tokens":3}' |
+  jq -e '.choices[0].message.content | length > 0' >/dev/null
+stop
+printf 'Staged server completed model-backed Chat on AVX2-class Haswell\n'

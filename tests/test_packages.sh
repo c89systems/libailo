@@ -57,6 +57,12 @@ if [[ ${#mode[@]} -gt 0 ]]; then
     mkdir "$work/server-baseline"
     tar -xzf "$work/first/$server" -C "$work/server-baseline"
     [[ $(qemu-x86_64 -cpu Nehalem "$work/server-baseline/$server_dir/bin/ailo" --version) == "$version" ]]
+    status=0
+    qemu-x86_64 -cpu qemu64 "$work/server-baseline/$server_dir/bin/ailo" serve \
+      >"$work/baseline-result" 2>&1 || status=$?
+    [[ "$status" == 2 ]]
+    rg -Fxq 'ailo serve requires SSE4.2, AVX, AVX2, BMI2, FMA and F16C' \
+      "$work/baseline-result"
   fi
   mkdir -p "$root/build/$stale_preset/install"
   settings="$root/build/$preset/install/test-settings.txt"

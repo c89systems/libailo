@@ -131,6 +131,17 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build native dependencies as separate arch
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(GGML_NATIVE OFF CACHE BOOL "Portable CPU instructions" FORCE)
 set(GGML_CPU ON CACHE BOOL "Required CPU backend" FORCE)
+if(AILO_BUILD_SERVER AND AILO_TARGET_ID STREQUAL "x86_64-linux-musl")
+  # Match the serving CPU check even when cross-building or building with
+  # SOURCE_DATE_EPOCH, which changes GGML's optional ISA defaults.
+  foreach(isa SSE42 AVX AVX2 BMI2 FMA F16C)
+    set(GGML_${isa} ON CACHE BOOL "Static server CPU minimum" FORCE)
+  endforeach()
+  foreach(isa AVX_VNNI AVX512 AVX512_VBMI AVX512_VNNI AVX512_BF16
+      AMX_TILE AMX_INT8 AMX_BF16)
+    set(GGML_${isa} OFF CACHE BOOL "Above the static server CPU minimum" FORCE)
+  endforeach()
+endif()
 if(APPLE)
   set(GGML_METAL OFF CACHE BOOL "CPU-first Darwin backend" FORCE)
   set(GGML_ACCELERATE OFF CACHE BOOL "Portable CPU closure" FORCE)

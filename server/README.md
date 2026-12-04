@@ -2,6 +2,7 @@
 
 The x86-64 Linux musl archive contains the static `bin/ailo` server. Run
 `ailo --help` for model, listener, TLS, and optional OAuth2 settings.
+`ailo serve` requires SSE4.2, AVX, AVX2, BMI2, FMA and F16C.
 
 ```sh
 ailo key init ./auth-state
