@@ -90,6 +90,8 @@ if(NOT EXISTS "${ailo_vox_source}/CMakeLists.txt")
   message(FATAL_ERROR "Prepare the pinned Vox dependency through scripts/build.sh")
 endif()
 set(VOX_KOKORO_ONLY ON)
+# Keep static initialization on the baseline ISA. Vox dispatches optimized
+# kernels at runtime so the SDK and server can start without AVX.
 set(VOX_NATIVE OFF)
 set(VOX_PYTHON OFF)
 set(VOX_TESTS OFF)
@@ -98,10 +100,6 @@ add_subdirectory("${ailo_vox_source}" "${CMAKE_CURRENT_BINARY_DIR}/vendor/vox" E
 add_library(ailo-vox ALIAS vox_core)
 set_target_properties(vox_core PROPERTIES OUTPUT_NAME ailo-vox)
 target_compile_options(vox_core PRIVATE "-ffile-prefix-map=${ailo_vox_source}=vox")
-if(AILO_TARGET_ID MATCHES "^x86_64-")
-  # Match the SDK's x86-64 inference baseline across glibc and musl.
-  target_compile_options(vox_core PRIVATE -mavx2 -mfma -mf16c)
-endif()
 
 add_library(ailo-tts OBJECT src/ailo_tts.c src/ailo_tts_wav.c)
 target_include_directories(ailo-tts PRIVATE include)

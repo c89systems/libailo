@@ -3,3 +3,4 @@
 0003-synchronize-kokoro-metrics.patch
 0004-join-workers-on-startup-failure.patch
 0005-stream-sentences-and-cancel-cpu-work.patch
+0006-dispatch-avx-matmul-on-musl.patch

@@ -53,6 +53,11 @@ if [[ ${#mode[@]} -gt 0 ]]; then
   artifacts=("$server" "$name")
   stale_source=$server
   rg -Fq "Verified static server archive $server" "$work/standalone.log"
+  if command -v qemu-x86_64 >/dev/null; then
+    mkdir "$work/server-baseline"
+    tar -xzf "$work/first/$server" -C "$work/server-baseline"
+    [[ $(qemu-x86_64 -cpu Nehalem "$work/server-baseline/$server_dir/bin/ailo" --version) == "$version" ]]
+  fi
   mkdir -p "$root/build/$stale_preset/install"
   settings="$root/build/$preset/install/test-settings.txt"
   cp "$settings" "$root/build/$stale_preset/install/test-settings.txt"

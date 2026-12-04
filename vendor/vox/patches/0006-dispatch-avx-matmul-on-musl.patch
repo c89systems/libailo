@@ -1,0 +1,43 @@
+Keep Vox baseline startup and dispatch accelerated matrix tiles on musl.
+
+diff --git a/src/kernels.cpp b/src/kernels.cpp
+index 1a775a3..3570127 100644
+--- a/src/kernels.cpp
++++ b/src/kernels.cpp
+@@ -439,11 +439,34 @@ VOX_MULTIVERSION static void mm_bf16(const Mat &W, const float *x, int64_t m, fl
+ VOX_MULTIVERSION static void mm_f16(const Mat &W, const float *x, int64_t m, float *y, int64_t a, int64_t b) { matmul_range_any<WType::F16>(W, x, m, y, a, b); }
+ VOX_MULTIVERSION static void mm_q8(const Mat &W, const float *x, int64_t m, float *y, int64_t a, int64_t b) { matmul_range_any<WType::Q8>(W, x, m, y, a, b); }
+ 
++#if defined(__linux__) && defined(__x86_64__) && defined(__GNUC__) && !defined(__GLIBC__)
++// musl does not provide GCC's IFUNC dispatch. Keep the ordinary entrypoints
++// and all static initialization baseline, then select the accelerated tiles.
++#  define VOX_MANUAL_X86_DISPATCH 1
++static bool cpu_has_avx2();
++__attribute__((target("avx2,fma")))
++static void mm_f32_avx2(const Mat &W, const float *x, int64_t m, float *y, int64_t a, int64_t b) {
++    matmul_range_t<WType::F32>(W, x, m, y, a, b);
++}
++__attribute__((target("avx2,fma")))
++static void mm_bf16_avx2(const Mat &W, const float *x, int64_t m, float *y, int64_t a, int64_t b) {
++    matmul_range_any<WType::BF16>(W, x, m, y, a, b);
++}
++#endif
++
+ static void matmul_q4(const Mat &W, const float *x, int64_t m, float *y);
+ static void matmul_range(const Mat &W, const float *x, int64_t m, float *y, int64_t r0, int64_t r1) {
+     switch (W.type) {
+-        case WType::F32: mm_f32(W, x, m, y, r0, r1); break;
+-        case WType::BF16: mm_bf16(W, x, m, y, r0, r1); break;
++        case WType::F32:
++#ifdef VOX_MANUAL_X86_DISPATCH
++            if (cpu_has_avx2()) { mm_f32_avx2(W, x, m, y, r0, r1); break; }
++#endif
++            mm_f32(W, x, m, y, r0, r1); break;
++        case WType::BF16:
++#ifdef VOX_MANUAL_X86_DISPATCH
++            if (cpu_has_avx2()) { mm_bf16_avx2(W, x, m, y, r0, r1); break; }
++#endif
++            mm_bf16(W, x, m, y, r0, r1); break;
+         case WType::F16:
+ #ifdef VOX_F16C
+             if (g_f16c) { mm_f16_fast(W, x, m, y, r0, r1); break; }
