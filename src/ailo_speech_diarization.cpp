@@ -121,12 +121,23 @@ group_speech_tokens(const std::vector<pk::TokenInfo> &tokens,
       std::vector<int32_t> ids{tokens[first].id};
       for (auto i = first + 1; i <= word.tok_last; ++i) {
         if (starts_unspaced(pieces[tokens[i].id])) {
-          const auto prefix = pk::detokenize(pieces, ids);
-          if (!prefix.empty() && prefix.size() < remaining.size() &&
-              remaining.substr(0, prefix.size()) == prefix) {
-            append(
-                remaining.substr(0, prefix.size()), i - 1,
-                static_cast<float>(tokens[i - 1].frame + tokens[i - 1].span));
+          auto prefix = pk::detokenize(pieces, ids);
+          const auto matches = [&] {
+            return !prefix.empty() && prefix.size() < remaining.size() &&
+                   remaining.substr(0, prefix.size()) == prefix;
+          };
+          auto end =
+              static_cast<float>(tokens[i - 1].frame + tokens[i - 1].span);
+          if (!matches()) {
+            const auto normalized = pk::group_words(
+                {tokens.begin() + first, tokens.begin() + i}, pieces, 1.0f);
+            if (normalized.size() == 1) {
+              prefix = normalized.front().text;
+              end = normalized.front().end;
+            }
+          }
+          if (matches()) {
+            append(remaining.substr(0, prefix.size()), i - 1, end);
             remaining.remove_prefix(prefix.size());
             first = i;
             ids.clear();

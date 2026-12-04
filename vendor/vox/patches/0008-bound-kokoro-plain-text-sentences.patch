@@ -12,7 +12,7 @@ index cfd8aac..cadbc2f 100644
  
  #include "backend.hpp"
  #include "family.hpp"
-@@ -354,7 +355,36 @@ bool profile_has_style(const Profile &p, const std::string &voice, const std::st
+@@ -354,7 +355,42 @@ bool profile_has_style(const Profile &p, const std::string &voice, const std::st
  
  // Позиция (в байтах) конца последнего законченного предложения в pending; 0 — нет. Знак конца считается законченным, если за ним
  // пробел/перевод строки (так "3.5" и "e.g." не рвутся посередине) или он полноширинный (。！？…); `final` — конец текста: любой знак в конце.
@@ -30,19 +30,25 @@ index cfd8aac..cadbc2f 100644
 +}
 +
 +bool holds_title(std::string_view text, size_t period) {
-+    size_t start = period;
-+    while (start && period - start < 8) {
-+        const unsigned char c = text[start - 1];
-+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '.')) break;
-+        --start;
++    for (;;) {
++        size_t start = period;
++        while (start && period - start < 8) {
++            const unsigned char c = text[start - 1];
++            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '.')) break;
++            --start;
++        }
++        const auto word = text.substr(start, period + 1 - start);
++        std::string lower(word);
++        for (auto &ch : lower) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
++        for (const char *name : {"dr.", "mr.", "mrs.", "ms.", "prof.", "rev.", "sr.",
++                                 "jr.", "st.", "e.g.", "i.e.", "u.s.", "u.k."})
++            if (lower == name) return true;
++        // A series of initials belongs to a name when a title precedes it.
++        if (word.size() != 2 || word[0] < 'A' || word[0] > 'Z' || !start) return false;
++        const auto previous = text.find_last_not_of(" \t", start - 1);
++        if (previous == std::string_view::npos || text[previous] != '.') return false;
++        period = previous;
 +    }
-+    const auto word = text.substr(start, period + 1 - start);
-+    std::string lower(word);
-+    for (auto &ch : lower) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
-+    for (const char *name : {"dr.", "mr.", "mrs.", "ms.", "prof.", "rev.", "sr.",
-+                             "jr.", "st.", "e.g.", "i.e.", "u.s.", "u.k."})
-+        if (lower == name) return true;
-+    return false;
 +}
 +#endif
 +
@@ -50,7 +56,7 @@ index cfd8aac..cadbc2f 100644
      size_t best = 0;
      for (size_t i = 0; i < t.size();) {
          const unsigned char c = static_cast<unsigned char>(t[i]);
-@@ -378,7 +408,12 @@ size_t sentence_cut(const std::string &t, bool final) {
+@@ -378,7 +414,12 @@ size_t sentence_cut(const std::string &t, bool final) {
                  const bool glued = !full && j == i + len && j < t.size() && (t[j] == '.' || t[j] == '!' || t[j] == '?');
                  if (!glued) {
  #ifdef VOX_KOKORO_ONLY
@@ -64,7 +70,7 @@ index cfd8aac..cadbc2f 100644
                      return j;
  #else
                      best = j;
-@@ -444,6 +479,10 @@ void begin_segment(vox_session *s, const SegSpec &spec) {
+@@ -444,6 +485,10 @@ void begin_segment(vox_session *s, const SegSpec &spec) {
          const json eo = json::parse(spec.extra_opts);
          for (auto it = eo.begin(); it != eo.end(); ++it) so.options[it.key()] = it.value();
      }
@@ -75,7 +81,7 @@ index cfd8aac..cadbc2f 100644
      const std::string lang = !s->language.empty() ? s->language : v->language;
      s->st = e->backend->begin(*v, lang);
      e->backend->configure(*s->st, so);
-@@ -602,16 +641,31 @@ bool next_segment(vox_session *s) {
+@@ -602,16 +647,31 @@ bool next_segment(vox_session *s) {
  // Возвращает число переданных байт.
  size_t commit_pending(vox_session *s, bool force) {
      std::string &t = s->pending;
@@ -109,7 +115,7 @@ index cfd8aac..cadbc2f 100644
      const std::string piece = t.substr(0, cut);
      t.erase(0, cut);
      s->committed_bytes += cut;
-@@ -1454,11 +1508,7 @@ VOX_API vox_status vox_session_pull(vox_session *s, float *out, size_t cap, size
+@@ -1454,11 +1514,7 @@ VOX_API vox_status vox_session_pull(vox_session *s, float *out, size_t cap, size
                  // The backend finished its previous sentence. Pull the next
                  // one only after the caller has consumed that sentence's PCM.
                  if (commit_pending(s, false)) continue;

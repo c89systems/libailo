@@ -122,8 +122,8 @@ static int fragmentation_test(const ailo_tts_model *model) {
 }
 
 static int abbreviation_test(const ailo_tts_model *model) {
-  const char sentence[] = "Dr. Smith will see you now. ";
-  const size_t title = sizeof("Dr. ") - 1;
+  const char sentence[] = "Dr. A. Smith will see you now. ";
+  const size_t title = sizeof("Dr. A. ") - 1;
   audio result[2] = {{0}, {0}};
   ailo_error error;
   unsigned split;

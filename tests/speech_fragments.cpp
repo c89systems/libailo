@@ -115,6 +115,15 @@ void check_timed_pieces() {
       {"▁你", "好", "_", "!"}, false);
   CHECK(punctuated.size() == 2 && punctuated[0].word.text == "你" &&
         punctuated[1].joined && punctuated[1].word.text == "好!");
+  const auto internal_punctuation = ailo::speech::group_speech_tokens(
+      {{0, 0, 1, 1}, {1, 1, 1, 1}, {2, 2, 1, 1}, {3, 3, 1, 1}},
+      {"▁你", "_", "!", "好"}, false);
+  CHECK(internal_punctuation.size() == 2 &&
+        internal_punctuation[0].word.text == "你!" &&
+        internal_punctuation[0].word.end == 1 &&
+        internal_punctuation[1].joined &&
+        internal_punctuation[1].word.text == "好" &&
+        internal_punctuation[1].word.start == 3);
 }
 } // namespace
 
