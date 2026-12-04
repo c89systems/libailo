@@ -48,6 +48,22 @@ int main(int argc, char **argv) {
     CHECK(argc == 2);
     const auto chat = openai_protocol::chat,
                responses = openai_protocol::responses;
+    {
+      const size_t count = 16 * openai_item_limit + 33;
+      std::string stored = R"({"input":[],"ailo_suppressed_tool_rows":{)";
+      for (size_t i = 0; i < count; ++i) {
+        if (i)
+          stored += ',';
+        stored += "\"row_" + std::to_string(i) + "\":\"\"";
+      }
+      stored += "}}";
+      openai_request header(responses, stored.data(), stored.size(), "",
+                            "__header__");
+      CHECK(header.record_tool_deletions.rows.size() == count);
+      openai_request replay(responses, stored.data(), stored.size(), "",
+                            "input");
+      CHECK(replay.items.empty());
+    }
     std::string base =
         R"({"model":"local-model","messages":[{"role":"user","content":"Hi"})";
     // Same ordinary prompt mapped from both protocols, then run through the

@@ -401,7 +401,9 @@ bool api_expand_compaction(state &self, openai_request &request,
     suffix = offset;
   }
   const bool keep_summary =
-      !has_removals && (!checkpoint_calls || checkpoint_calls->empty());
+      !has_removals && (!checkpoint_calls || checkpoint_calls->empty()) &&
+      !std::any_of(decoded.items.begin(), decoded.items.end(),
+                   copied_call_suppressed);
   sealed_summary native;
   if (cut < count) {
     auto payload = self.compactor->open(decoded.items[cut].id,

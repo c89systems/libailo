@@ -321,10 +321,15 @@ class decoder {
       // the smaller bound for arbitrary caller-supplied request JSON.
       const size_t limit =
           self.selected_items ? 16 * openai_item_limit + 32 : 32768;
+      const auto root_field =
+          p->segment_count == 1
+              ? std::string_view(p->segments[0].data, p->segments[0].len)
+              : std::string_view{};
       const bool removal_ledger =
-          self.selected_items && p->segment_count == 1 &&
-          std::string_view(p->segments[0].data, p->segments[0].len) ==
-              "ailo_removed_items";
+          self.selected_items &&
+          (root_field == "ailo_removed_items" ||
+           root_field == "ailo_suppressed_tool_rows" ||
+           root_field == "ailo_suppressed_checkpoint_calls");
       // The response's diagnostics have a separate bound. Their types and
       // per-token alternatives are still checked by the message decoder.
       if (self.logprob_object(*p)) {

@@ -975,6 +975,51 @@ void import_checkpoint_conversation(const std::string &path,
               R"(","input":"Continue.","store":false,"max_output_tokens":2})") ==
       AILO_OK);
 
+  {
+    receiver = use_store("delete-result-before-checkpoint");
+    CHECK(handle("POST", "/v1/conversations",
+                 "{\"items\":" + copied_rows + "}") == AILO_OK);
+    const std::string deletion_first_id = info.id;
+    const auto deletion_first_items =
+        "/v1/conversations/" + deletion_first_id + "/items";
+    CHECK(handle("DELETE", deletion_first_items + "/copy_result", {}) ==
+          AILO_OK);
+    auto &self = *static_cast<state *>(receiver->state);
+    identify_cache(self, true);
+    const auto bound = "{\"input\":" + copied_rows + "}";
+    openai_request retained(openai_protocol::responses, bound.data(),
+                            bound.size(), self.id);
+    compaction_payload copied_summary;
+    copied_summary.summary =
+        R"({"facts":[{"source":0,"kind":"message","role":"user","id":"","call_id":"","name":"","category":"finding","text":"Earlier topic."}]})";
+    copied_summary.cut = 0;
+    copied_summary.source_items = retained.items.size() + 1;
+    copied_summary.removed_items = 1;
+    for (const auto &row : retained.items)
+      copied_summary.retained.push_back(fingerprint(row));
+    const auto copied_native =
+        self.compactor->seal(copied_summary, self.conversation_identity);
+    ailo_item copied_summary_item{};
+    copied_summary_item.kind = AILO_ITEM_COMPACTION;
+    copied_summary_item.id = copied_native.id.c_str();
+    copied_summary_item.encrypted_content =
+        copied_native.encrypted_content.c_str();
+    retained.items.insert(retained.items.begin(), copied_summary_item);
+    const auto signed_copy =
+        api_automatic_window(self, retained.items, 0, {}, {});
+    copied_summary_item.id = signed_copy.id.c_str();
+    copied_summary_item.encrypted_content =
+        signed_copy.encrypted_content.c_str();
+    CHECK(handle("POST", deletion_first_items,
+                 "{\"items\":[" + encode_token(copied_summary_item) + "]}") ==
+          AILO_OK);
+    CHECK(
+        handle(
+            "POST", "/v1/responses",
+            "{\"conversation\":\"" + deletion_first_id +
+                R"(","input":"Continue.","store":false,"max_output_tokens":2})") ==
+        AILO_OK);
+  }
   profile.max_record_bytes = 4096;
   receiver = use_store("replacement-bookkeeping-budget");
   CHECK(handle("POST", "/v1/conversations", "{}") == AILO_OK);
