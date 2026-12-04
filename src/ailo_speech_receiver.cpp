@@ -6,6 +6,7 @@
 #include "ailo_error_internal.h"
 #include "ailo_model_defaults.hpp"
 #include "ailo_speech_punctuation_internal.hpp"
+#include "ailo_speech_text_internal.hpp"
 
 #include <array>
 #include <atomic>
@@ -64,17 +65,8 @@ size_t previous_text_boundary(std::string_view text, size_t end) {
     const auto first = static_cast<unsigned char>(text[start]);
     if (first == ' ')
       break;
-    if (stop - start > 1 && stop - start <= 4) {
-      uint32_t scalar = first & (0x7fU >> (stop - start));
-      for (size_t i = start + 1; i < stop; ++i)
-        scalar = (scalar << 6) | (static_cast<unsigned char>(text[i]) & 63);
-      // These scripts commonly put multiple words in one space-free run.
-      // Keep one complete scalar of lookahead, and preserve the original join.
-      if ((scalar >= 0x2e80 && scalar <= 0x9fff) ||
-          (scalar >= 0x20000 && scalar <= 0x323af) ||
-          (scalar >= 0x0e00 && scalar <= 0x0e7f))
-        return stop == end ? start : stop;
-    }
+    if (ailo::speech::starts_unspaced(text.substr(start, stop - start)))
+      return stop == end ? start : stop;
     stop = start;
   }
   return previous_word_end(text, end);
@@ -121,6 +113,9 @@ int receiver_state::turn(void *opaque, ailo_speech_event event,
                          size_t size) {
   auto &self = *static_cast<receiver_state *>(opaque);
   const std::string_view input{text, size};
+  // The formatter needs space-aligned words. Preserve live recognizer
+  // output when a turn contains a script it cannot segment.
+  const bool format = self.formatter && !ailo::speech::has_unspaced(input);
   size_t end = size;
   const auto pending_metadata = [&] {
     if (!self.committed_bytes ||
@@ -133,14 +128,14 @@ int receiver_state::turn(void *opaque, ailo_speech_event event,
   if (event == AILO_SPEECH_INTERIM) {
     // Raw ASR snapshots extend within each turn, but the last word can
     // still gain subword tokens. Hold extra words for punctuation context.
-    const size_t hold = self.formatter ? punctuation_lookahead_words : 1;
+    const size_t hold = format ? punctuation_lookahead_words : 1;
     for (size_t word = 0; word < hold; ++word)
-      end = self.formatter ? previous_word_end(input, end)
-                           : previous_text_boundary(input, end);
+      end = format ? previous_word_end(input, end)
+                   : previous_text_boundary(input, end);
     if (end <= self.committed_bytes)
       return pending_metadata();
     // Batch subsequent punctuation calls when only one more word is ready.
-    if (self.formatter && self.committed_bytes &&
+    if (format && self.committed_bytes &&
         previous_word_end(input, end) <= self.committed_bytes)
       return pending_metadata();
     event = AILO_SPEECH_DELTA;
@@ -165,7 +160,7 @@ int receiver_state::turn(void *opaque, ailo_speech_event event,
   self.last_flags = flags;
   if (!emitted)
     return self.sink(self.user, event, speaker, flags, "", 0);
-  if (!self.formatter) {
+  if (!format) {
     if (previous && begin == previous)
       flags |= AILO_SPEECH_TURN_CONTIGUOUS;
     return self.sink(self.user, event, speaker, flags, text + begin,

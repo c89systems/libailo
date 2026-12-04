@@ -1,7 +1,9 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #include "ailo_speech_diarization.hpp"
 #include "ailo/speech.h"
+#include "ailo_speech_text_internal.hpp"
 #include "ggml_graph.hpp"
+#include "tokenizer.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -93,23 +95,68 @@ void Diarization::decode(const std::vector<pk::TokenInfo> &tokens, int frames) {
     group(false);
 }
 
+std::vector<TimedSpeechPiece>
+group_speech_tokens(const std::vector<pk::TokenInfo> &tokens,
+                    const std::vector<std::string> &pieces, bool first_joined) {
+  std::vector<TimedSpeechPiece> result;
+  for (auto &word : pk::group_words(tokens, pieces, 1.0f)) {
+    const bool joined = result.empty() && first_joined;
+    auto first = word.tok_first;
+    if (has_unspaced(word.text)) {
+      const auto append = [&](int through, float end) {
+        std::vector<int32_t> ids;
+        for (auto i = first; i <= through; ++i)
+          ids.push_back(tokens[i].id);
+        const auto start = first == word.tok_first
+                               ? word.start
+                               : static_cast<float>(tokens[first].frame);
+        pk::Word piece = word;
+        piece.text = pk::detokenize(pieces, ids);
+        piece.tok_first = first;
+        piece.tok_last = through;
+        piece.start = start;
+        piece.end = end;
+        result.push_back({std::move(piece), first != word.tok_first || joined});
+      };
+      // Only a token that starts with a complete scalar marks a new piece.
+      // Tokens without that guarantee remain attached to their neighbors.
+      for (auto i = first + 1; i <= word.tok_last; ++i) {
+        if (!starts_unspaced(pieces[tokens[i].id]))
+          continue;
+        append(i - 1,
+               static_cast<float>(tokens[i - 1].frame + tokens[i - 1].span));
+        first = i;
+      }
+      if (first != word.tok_first) {
+        append(word.tok_last, word.end);
+        continue;
+      }
+    }
+    result.push_back({std::move(word), joined});
+  }
+  return result;
+}
+
 void Diarization::group(bool flush) {
-  const auto grouped = pk::group_words(open_word_, pieces_, 1.0f);
+  const auto grouped = group_speech_tokens(open_word_, pieces_, open_joined_);
   const size_t keep = !flush && !grouped.empty() ? 1 : 0;
   for (size_t i = 0; i < grouped.size() - keep; ++i) {
-    const auto &word = grouped[i];
+    const auto &[word, joined] = grouped[i];
     if (!word.text.empty())
       words_.push_back(
           {word.text,
            word_origin_ + static_cast<long long>(word.start) * stride_,
-           word_origin_ + static_cast<long long>(word.end) * stride_});
+           word_origin_ + static_cast<long long>(word.end) * stride_, 0, 0,
+           joined});
   }
   if (!keep) {
     open_word_.clear();
+    open_joined_ = false;
     return;
   }
   open_word_.erase(open_word_.begin(),
-                   open_word_.begin() + grouped.back().tok_first);
+                   open_word_.begin() + grouped.back().word.tok_first);
+  open_joined_ = grouped.back().joined;
   const int offset = open_word_.front().frame;
   word_origin_ += offset * stride_;
   for (auto &token : open_word_)

@@ -255,7 +255,7 @@ ailo_status speech_stream_state::publish_turns(ailo_error *error) {
       continue;
     speaker = word.speaker;
     turn_flags |= word.flags;
-    if (!utterance.empty())
+    if (!utterance.empty() && !word.joined)
       utterance += ' ';
     utterance += word.text;
     const auto status = cap_utterance(error);

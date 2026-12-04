@@ -36,8 +36,10 @@ The receiver uses the shared model cache. `ailo/artifact.h` provides the same
 download and cache operations for other file formats, with SHA-256 required
 for remote artifacts. For punctuation, supply `punctuation_model` (MNN) and
 `punctuation_vocabulary` (GGUF) sources and set `enable_punctuation`. The
-receiver acquires both. The upstream Horizon checkpoint is ONNX and JSON;
-the bundled conversion script below prepares the files for publishing.
+receiver acquires both. For turns containing unspaced Han, kana or Thai,
+the receiver streams the recognizer's text directly. The upstream Horizon
+checkpoint is ONNX and JSON. The bundled conversion script below prepares the
+files for publishing.
 
 `ailo/audio_capture.h` reads the default microphone or the monitor of the
 default PipeWire playback sink in the same format. The bounded capture queue

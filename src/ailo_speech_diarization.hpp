@@ -17,7 +17,17 @@ struct SpeakerWord {
   long long end = 0;
   unsigned speaker = 0;
   unsigned flags = 0;
+  bool joined = false;
 };
+
+struct TimedSpeechPiece {
+  pk::Word word;
+  bool joined;
+};
+
+std::vector<TimedSpeechPiece>
+group_speech_tokens(const std::vector<pk::TokenInfo> &,
+                    const std::vector<std::string> &, bool first_joined);
 
 class Diarization {
 public:
@@ -43,6 +53,7 @@ private:
   const long long stride_;
   long long decoded_sample_ = 0;
   long long word_origin_ = 0;
+  bool open_joined_ = false;
   std::vector<pk::TokenInfo> open_word_;
   std::deque<SpeakerWord> words_;
 };

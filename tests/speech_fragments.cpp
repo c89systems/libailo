@@ -1,5 +1,6 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #include "ailo/audio_ws.h"
+#include "ailo_speech_diarization.hpp"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -59,7 +60,7 @@ struct session {
   ailo_error error{};
   std::array<unsigned char, AILO_TRANSCRIPTION_MAX_PACKET_BYTES> opus;
   size_t length = 0;
-  session(const char *fixture, bool diarize) {
+  session(const char *fixture, bool diarize, bool punctuate = false) {
     int status = OPUS_OK;
     const std::unique_ptr<OpusEncoder, decltype(&opus_encoder_destroy)> encoder(
         opus_encoder_create(AILO_SPEECH_SAMPLE_RATE, 1, OPUS_APPLICATION_VOIP,
@@ -77,6 +78,8 @@ struct session {
     config.recognizer = &source;
     config.enable_diarization = diarize;
     config.diarization = &source;
+    config.enable_punctuation = punctuate;
+    config.punctuation_model = config.punctuation_vocabulary = &source;
     const ailo_audio_ws_transport transport{&output, wire::send, wire::close};
     CHECK(ailo_listen_ws_new(&config, &transport, &handle, &error) == AILO_OK);
     CHECK(output.saw(0, "\"type\":\"Metadata\""));
@@ -93,6 +96,21 @@ struct session {
     CHECK(output.closed);
   }
 };
+
+void check_timed_pieces() {
+  const std::vector<std::string> vocab{"▁hello", "▁你", "好", "世", "界"};
+  const std::vector<pk::TokenInfo> tokens{
+      {0, 0, 1, 2}, {1, 2, 1, 1}, {2, 3, 1, 1}, {3, 4, 1, 1}, {4, 5, 1, 1}};
+  const auto groups = ailo::speech::group_speech_tokens(tokens, vocab, false);
+  CHECK(groups.size() == 5 && groups[0].word.text == "hello" &&
+        groups[1].word.text == "你" && !groups[1].joined &&
+        groups[2].word.text == "好" && groups[2].joined &&
+        groups[2].word.start == 3 && groups[2].word.end == 4 &&
+        groups[4].word.text == "界" && groups[4].joined);
+  const auto held =
+      ailo::speech::group_speech_tokens({tokens[4]}, vocab, groups[4].joined);
+  CHECK(held.size() == 1 && held[0].word.text == "界" && held[0].joined);
+}
 } // namespace
 
 // Supply exactly the recognizer snapshots needed to test text and metadata.
@@ -133,13 +151,22 @@ extern "C" ailo_status __wrap_ailo_speech_stream_finish(ailo_speech_stream *,
   return AILO_OK;
 }
 extern "C" void __wrap_ailo_speech_stream_close(ailo_speech_stream *) {}
+extern "C" ailo_status __wrap_ailo_speech_punctuation_open(
+    const char *, const char *, ailo_speech_punctuation **out, ailo_error *) {
+  *out = reinterpret_cast<ailo_speech_punctuation *>(&scripted);
+  return AILO_OK;
+}
+extern "C" void
+__wrap_ailo_speech_punctuation_close(ailo_speech_punctuation *) {}
 
 int main(int argc, char **argv) {
   CHECK(argc == 2);
-  {
+  check_timed_pieces();
+  for (const bool punctuate : {false, true}) {
+    scripted = {};
     scripted.interim = {{"你好世界"}, {"你好世界你好"}};
     scripted.final = {"你好世界你好"};
-    session listen(argv[1], false);
+    session listen(argv[1], false, punctuate);
     listen.packet();
     CHECK(listen.output.events.size() == 2 &&
           listen.output.saw(1, "\"text\":\"你好世\"") &&

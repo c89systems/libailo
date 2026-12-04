@@ -36,6 +36,7 @@ tests/server_audio.cpp
 tests/server_models.cpp
 tests/test_release_serving.sh
 docs/speech.md
+src/ailo_speech_text_internal.hpp
 docs/tts.md
 examples/transcribe.c
 examples/synthesize.c
