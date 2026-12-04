@@ -20,6 +20,7 @@ yolo26=${16:-}
 vision_image=${17:-}
 kokoro_upstream=${18:-}
 kokoro_lexicons=${19:-}
+mode=${20:-full}
 server=
 cold_owner=
 cleanup() {
@@ -40,6 +41,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
+have_tools() {
+  local tool
+  for tool in "$@"; do
+    command -v "$tool" >/dev/null || return 1
+  done
+}
+if have_tools bash "$work/missing-fixture-tool"; then
+  printf 'Server test accepted an incomplete tool set\n' >&2
+  exit 1
+fi
+
 program_headers=$("$readelf" --program-headers "$binary")
 dynamic=$("$readelf" --dynamic "$binary")
 [[ "$program_headers" != *INTERP* && "$dynamic" != *NEEDED* ]]
@@ -57,7 +69,7 @@ for invalid_model in org/model 'org\model' 'model:1' 'model?' 'model%' . ..; do
   [[ "$bad_model_status" == 2 ]]
   rg -Fq -- '--model-id must be one addressable URL path segment' "$work/invalid-model.log"
 done
-if [[ -n "$remote_sdk" ]]; then
+if [[ -n "$remote_sdk" && "$mode" == full ]]; then
   for fragment_mode in formatted silent complete truncated joined \
       tail-aligned tail-partial tail-short ping peer-close finish-error slow-metadata; do
     : >"$work/transcript-port"
@@ -181,7 +193,7 @@ check_speech_formats() {
     if [[ $format == pcm ]]; then
       pcm_size=$(wc -c <"$audio")
       [[ "$pcm_size" -gt 48000 && $((pcm_size % 2)) == 0 ]]
-    elif command -v ffprobe ffmpeg >/dev/null; then
+    elif have_tools ffprobe ffmpeg; then
       [[ $(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,sample_rate,channels \
         -of csv=p=0 "$audio") == "$codec,$rate,1" ]]
       # Streaming WAV declares an unknown RIFF size. Decode through EOF and
@@ -207,6 +219,12 @@ check_speech_formats() {
 }
 
 start_server "${opts[@]}"
+if [[ "$mode" == long-idle ]]; then
+  [[ -n "$asr_pcm" && -n "$remote_sdk" ]]
+  AILO_API_KEY="$bob" "$remote_sdk" "wss://localhost:$port/v1/listen" \
+    "$work/ca.pem" "$asr_pcm" --long-idle
+  exit 0
+fi
 request 401 '' /v1/models
 request 401 invalid /v1/models
 request 200 "$alice" /v1/models
@@ -338,7 +356,7 @@ if [[ -n "$asr_pcm" && -n "$remote_sdk" ]]; then
   AILO_API_KEY="$bob" "$remote_sdk" "wss://localhost:$port/v1/listen" \
     "$work/ca.pem" "$asr_pcm"
   if [[ -n "$remote_example" && -f "$asr_wav" ]] &&
-      command -v dbus-run-session pipewire wireplumber pw-loopback pw-cli pw-play >/dev/null; then
+      have_tools dbus-run-session pipewire wireplumber pw-loopback pw-cli pw-play pw-link script; then
     for mode in mic mix; do
       AILO_SERVER_URL="wss://localhost:$port/v1/listen" AILO_API_KEY="$bob" \
         AILO_CA_FILE="$work/ca.pem" dbus-run-session -- bash \

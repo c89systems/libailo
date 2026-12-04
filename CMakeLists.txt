@@ -945,7 +945,8 @@ if(AILO_BUILD_TESTS AND NOT APPLE)
         set(server_yolo26 "${AILO_YOLO26_REFERENCE_ROOT}/yolo26n.mnn")
         set(server_vision_image "${AILO_YOLO26_REFERENCE_ROOT}/dog.jpeg")
       endif()
-      add_test(NAME ailo-server-http COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ailo_server.sh"
+      function(add_ailo_server_http_test name mode timeout)
+        add_test(NAME ${name} COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ailo_server.sh"
         $<TARGET_FILE:ailo_server> "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_READELF}"
         "${AILO_MODEL_FIXTURE}-serving" "${AILO_KOKORO_TEST_MODEL}"
         $<TARGET_FILE:ailo_server_audio_fixture> "${AILO_SPEECH_TEST_EOU_MODEL}"
@@ -954,9 +955,15 @@ if(AILO_BUILD_TESTS AND NOT APPLE)
         $<TARGET_FILE:ailo_remote_transcription_static_test>
         "${remote_example}" "${turn_wav}"
         "${server_rfdetr}" "${server_yolo26}" "${server_vision_image}"
-        "${AILO_KOKORO_TEST_UPSTREAM}" "${AILO_KOKORO_TEST_LEXICONS}")
-      set_tests_properties(ailo-server-http PROPERTIES TIMEOUT 220
-        LABELS "server;integration" RUN_SERIAL true FIXTURES_REQUIRED model-gguf)
+        "${AILO_KOKORO_TEST_UPSTREAM}" "${AILO_KOKORO_TEST_LEXICONS}" "${mode}")
+        set_tests_properties(${name} PROPERTIES TIMEOUT ${timeout}
+          LABELS "server;integration" RUN_SERIAL true FIXTURES_REQUIRED model-gguf)
+      endfunction()
+      add_ailo_server_http_test(ailo-server-http full 220)
+      if(AILO_SPEECH_TEST_EOU_MODEL AND AILO_SPEECH_TEST_VAD AND AILO_SPEECH_TEST_DIARIZATION
+          AND AILO_SPEECH_TEST_PUNCTUATION AND AILO_SPEECH_TEST_TURNS_PCM)
+        add_ailo_server_http_test(ailo-server-listen-idle long-idle 180)
+      endif()
       add_test(NAME ailo-server-oauth COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ailo_oauth.sh"
         $<TARGET_FILE:ailo_server> $<TARGET_FILE:ailo_knurl_bearer_fixture>
         "${CMAKE_CURRENT_BINARY_DIR}" $<TARGET_FILE:ailo_server_audio_fixture> "${AILO_KOKORO_TEST_MODEL}")

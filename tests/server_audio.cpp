@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
@@ -415,13 +416,15 @@ struct chat_interval {
 };
 
 chat_interval stream_chat(const std::string &base, const char *ca,
-                          const std::string &token) {
+                          const std::string &token, std::atomic<bool> &active) {
   static constexpr std::string_view text = R"("delta":{"content":")";
+  static constexpr std::string_view terminal = "data: [DONE]\n\n";
   struct body {
-    std::vector<char> bytes = std::vector<char>(384 * 1024);
+    std::vector<char> bytes;
     size_t used = 0;
-    clock_type::time_point first_text{};
-  } output;
+    clock_type::time_point first_text{}, complete{};
+    std::atomic<bool> &active;
+  } output{std::vector<char>(384 * 1024), 0, {}, {}, active};
   const std::string url = base + "/v1/chat/completions";
   const auto authorization = "Authorization: Bearer " + token;
   std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers{
@@ -446,30 +449,38 @@ chat_interval stream_chat(const std::string &base, const char *ca,
         auto &out = *static_cast<body *>(user);
         if (size != 1 || count > out.bytes.size() - out.used)
           return 0;
+        const auto old_used = out.used;
         std::copy_n(data, count, out.bytes.data() + out.used);
         out.used += count;
+        const std::string_view bytes(out.bytes.data(), out.used);
         if (out.first_text == clock_type::time_point{}) {
-          const std::string_view bytes(out.bytes.data(), out.used);
           const auto content = bytes.find(text);
           if (content != std::string_view::npos &&
-              content + text.size() < bytes.size())
+              content + text.size() < bytes.size()) {
             out.first_text = clock_type::now();
+            out.active.store(true);
+          }
+        }
+        const auto search = old_used - std::min(old_used, terminal.size() - 1);
+        if (bytes.find(terminal, search) != std::string_view::npos) {
+          out.complete = clock_type::now();
+          out.active.store(false);
         }
         return count;
       }));
   check_curl(curl_easy_perform(curl.get()));
-  const auto complete = clock_type::now();
   long status = 0;
   check_curl(curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status));
   CHECK(status == 200);
   const std::string_view events(output.bytes.data(), output.used);
   const auto delta = events.find(R"("object":"chat.completion.chunk")");
   const auto content = events.find(text);
-  const auto done = events.find("data: [DONE]\n\n");
+  const auto done = events.find(terminal);
   CHECK(delta < content && content < done && done != std::string_view::npos);
   CHECK(events[content + text.size()] != '"');
   CHECK(output.first_text != clock_type::time_point{});
-  return {output.first_text, complete};
+  CHECK(output.complete > output.first_text && !active.load());
+  return {output.first_text, output.complete};
 }
 
 void concurrent(const std::string &base, const char *ca, const char *path,
@@ -481,6 +492,11 @@ void concurrent(const std::string &base, const char *ca, const char *path,
   websocket speech((wss + AILO_LISTEN_WS_PATH).c_str(), ca, asr);
   websocket voice((wss + AILO_SPEAK_WS_PATH).c_str(), ca, tts);
   CHECK(has(voice.receive(), R"("type":"Metadata")"));
+  voice.text(R"({"type":"Speak","text":"Ready."})");
+  voice.text(R"({"type":"Flush"})");
+  flushed_audio(voice, 0);
+  std::atomic<bool> chat_active{false};
+  bool requested_speech = false;
   std::future<chat_interval> chat;
   std::vector<clock_type::time_point> opus_sent, pcm_received,
       transcript_received;
@@ -490,18 +506,20 @@ void concurrent(const std::string &base, const char *ca, const char *path,
         transcript_received.push_back(clock_type::now());
         if (!initial)
           return;
-        voice.text(
-            R"({"type":"Speak","text":"The window is open. Please take a moment to listen carefully. "})");
-        const auto pcm = voice.receive();
-        CHECK((pcm.flags & CURLWS_BINARY) && !pcm.bytes.empty());
-        voice.text(R"({"type":"Speak","text":"There is more to hear. "})");
-        chat = std::async(std::launch::async,
-                          [&] { return stream_chat(base, ca, llm); });
+        chat = std::async(std::launch::async, [&] {
+          return stream_chat(base, ca, llm, chat_active);
+        });
       },
       [&] {
         if (!chat.valid())
           return;
         opus_sent.push_back(clock_type::now());
+        if (!requested_speech && chat_active.load()) {
+          // The previous Flush consumed all earlier PCM. Qualifying audio
+          // must be synthesized from a command sent after Chat's first delta.
+          voice.text(R"({"type":"Speak","text":"There is more to hear. "})");
+          requested_speech = true;
+        }
         // Consume one PCM frame per Opus packet, near playback speed. Do not
         // wait on Speak or Chat while continuing to send and receive Listen.
         if (const auto pcm = voice.receive(clock_type::now())) {
@@ -524,18 +542,18 @@ void concurrent(const std::string &base, const char *ca, const char *path,
               "PCM frames and %td transcript fragments across three Bearer "
               "clients\n",
               packets, chunks, transcripts);
-  CHECK(packets > 0 && chunks > 0 && transcripts > 0);
+  CHECK(requested_speech && packets > 0 && chunks > 0 && transcripts > 0);
 
   voice.text(R"({"type":"Clear"})");
   frame ack;
   do {
     ack = voice.receive();
   } while (ack.flags & CURLWS_BINARY);
-  CHECK(has(ack, R"("type":"Cleared","sequence_id":0)"));
+  CHECK(has(ack, R"("type":"Cleared","sequence_id":1)"));
   // Clear fences old audio. Only the text below can satisfy the PCM check.
   voice.text(R"({"type":"Speak","text":"Ready again"})");
   voice.text(R"({"type":"Flush"})");
-  flushed_audio(voice, 1);
+  flushed_audio(voice, 2);
   voice.text(R"({"type":"Close"})");
   voice.close(voice.receive(), 1000);
   std::puts("Three Bearer clients completed concurrent Chat, Speak and Listen");
