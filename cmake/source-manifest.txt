@@ -33,6 +33,8 @@ tests/tls_fixture.sh
 tests/test_ailo_server.sh
 tests/test_ailo_oauth.sh
 tests/server_audio.cpp
+tests/server_models.cpp
+tests/test_release_serving.sh
 docs/speech.md
 docs/tts.md
 examples/transcribe.c

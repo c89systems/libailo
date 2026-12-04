@@ -36,6 +36,9 @@ for target in x86_64-linux-gnu x86_64-linux-musl aarch64-linux-gnu aarch64-linux
       ;;
     x86_64-linux-musl)
       ctest --test-dir "$root/build/$target-release" --output-on-failure -j1
+      bash "$root/tests/test_release_serving.sh" "$stage/ailo-$version-$target.tar.gz" \
+        "$root/build/$target-release" \
+        "$root/.cache/deps-build/$target/parakeet/source/tests/fixtures/two_speakers.wav"
       ;;
     *) "$root/scripts/test_install_tree.sh" "$target-release" ;;
   esac

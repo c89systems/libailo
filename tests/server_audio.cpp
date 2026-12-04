@@ -321,7 +321,7 @@ void speak(websocket &voice) {
 
 template <class OnTranscript, class OnPacket>
 void listen(websocket &speech, const char *path, OnTranscript on_transcript,
-            OnPacket on_packet) {
+            OnPacket on_packet, bool punctuated = true) {
   auto metadata = speech.receive();
   CHECK(has(metadata, R"("type":"Metadata")") &&
         has(metadata, R"("encoding":"opus")") &&
@@ -406,7 +406,7 @@ void listen(websocket &speech, const char *path, OnTranscript on_transcript,
   std::transform(transcript.begin(), transcript.end(), transcript.begin(),
                  [](unsigned char ch) { return std::tolower(ch); });
   CHECK(speakers == 3 && turn > 2 &&
-        transcript.find('.') != std::string::npos &&
+        (!punctuated || transcript.find('.') != std::string::npos) &&
         transcript.find("quilter") != std::string::npos &&
         transcript.find("phoebe") != std::string::npos);
 }
@@ -485,7 +485,7 @@ chat_interval stream_chat(const std::string &base, const char *ca,
 
 void concurrent(const std::string &base, const char *ca, const char *path,
                 const std::string &asr, const std::string &tts,
-                const std::string &llm) {
+                const std::string &llm, bool punctuated) {
   CHECK(base.rfind("https://", 0) == 0);
   CHECK(asr != tts && asr != llm && tts != llm);
   const auto wss = "wss:" + base.substr(6);
@@ -526,7 +526,8 @@ void concurrent(const std::string &base, const char *ca, const char *path,
           CHECK((pcm->flags & CURLWS_BINARY) && !pcm->bytes.empty());
           pcm_received.push_back(clock_type::now());
         }
-      });
+      },
+      punctuated);
   CHECK(chat.valid());
   const auto window = chat.get();
   const auto during_chat = [&](const auto &time) {
@@ -569,11 +570,12 @@ int main(int argc, char **argv) {
     const std::string_view mode(argv[1]);
     if (mode == "upload-admission") {
       upload_admission(argv[2], argv[3], token);
-    } else if (mode == "concurrent") {
+    } else if (mode == "concurrent" || mode == "concurrent-default") {
       std::string tts, llm;
       CHECK(argc == 5 && std::getline(std::cin, tts) && !tts.empty() &&
             std::getline(std::cin, llm) && !llm.empty());
-      concurrent(argv[2], argv[3], argv[4], token, tts, llm);
+      concurrent(argv[2], argv[3], argv[4], token, tts, llm,
+                 mode == "concurrent");
     } else if (mode == "close-cold" || mode == "reset-cold") {
       disconnect_cold_speech(argv[2], argv[3], token, mode == "reset-cold");
     } else if (mode == "drop" || mode == "drop-cold") {

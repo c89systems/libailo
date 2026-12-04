@@ -548,7 +548,7 @@ expect_dictation(dictation-nemotron-mix-diarization "${nemotron_model};--vulkan;
   DICTATION_LANGUAGE=sv-SE DICTATION_BACKEND=vulkan DICTATION_VAD= DICTATION_DIARIZATION=)
 
 set(matrix "${work}/matrix")
-file(MAKE_DIRECTORY "${matrix}/scripts" "${matrix}/bin")
+file(MAKE_DIRECTORY "${matrix}/scripts" "${matrix}/tests" "${matrix}/bin")
 file(COPY "${root}/scripts/run_release_matrix.sh" "${root}/scripts/release_version.sh"
   "${root}/scripts/version_parser.sh" DESTINATION "${matrix}/scripts")
 set(matrix_stub [=[#!/usr/bin/env bash
@@ -575,6 +575,12 @@ case "$tool" in
       printf '%s\n' "$file" >"$3/$file"
     done
     ;;
+  test_release_serving.sh)
+    [[ $# == 3 && $(cat -- "$1") == server &&
+      $2 == "$AILO_MATRIX_TEST/build/x86_64-linux-musl-release" &&
+      $3 == "$AILO_MATRIX_TEST/.cache/deps-build/x86_64-linux-musl/parakeet/source/tests/fixtures/two_speakers.wav" ]]
+    if [[ ${AILO_MATRIX_SERVING_REJECT:-0} == 1 ]]; then exit 68; fi
+    ;;
   package_checksums.sh)
     cp -- "$3" "$AILO_MATRIX_TEST/inventory"
     (cd -- "$1"; while IFS= read -r file; do sha256sum -- "$file"; done <"$3") \
@@ -592,6 +598,7 @@ foreach(stub package.sh lua.sh test_install_tree.sh test_scalar_matrix.sh
   file(WRITE "${matrix}/scripts/${stub}" "${matrix_stub}")
   file(CHMOD "${matrix}/scripts/${stub}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
 endforeach()
+file(WRITE "${matrix}/tests/test_release_serving.sh" "${matrix_stub}")
 file(WRITE "${matrix}/bin/ctest" "${matrix_stub}")
 file(CHMOD "${matrix}/bin/ctest" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
 execute_process(COMMAND "${matrix}/scripts/run_release_matrix.sh"
@@ -619,6 +626,11 @@ list(FIND matrix_calls "test_release_from_source.sh ${matrix_stage}/libailo-0.0.
 list(FIND matrix_calls "verify_release_artifacts.sh ${matrix_manifest}" verified)
 if(rebuilt LESS 0 OR verified LESS rebuilt)
   message(FATAL_ERROR "Release matrix did not reconstruct its shipped sources before final verification")
+endif()
+list(FIND matrix_calls "ctest --test-dir ${matrix}/build/x86_64-linux-musl-release --output-on-failure -j1" tested_musl)
+list(FIND matrix_calls "test_release_serving.sh ${matrix_stage}/ailo-0.0.0-x86_64-linux-musl.tar.gz ${matrix}/build/x86_64-linux-musl-release ${matrix}/.cache/deps-build/x86_64-linux-musl/parakeet/source/tests/fixtures/two_speakers.wav" tested_serving)
+if(tested_musl LESS 0 OR tested_serving LESS_EQUAL tested_musl OR verified LESS tested_serving)
+  message(FATAL_ERROR "Release matrix missed staged server inference after the regular musl suite")
 endif()
 list(FILTER matrix_calls INCLUDE REGEX "^package\\.sh ")
 set(expected_calls "")
@@ -655,6 +667,14 @@ file(STRINGS "${matrix}/verified-manifest" rejected_manifest)
 get_filename_component(rejected_stage "${rejected_manifest}" DIRECTORY)
 if(NOT result EQUAL 67 OR leaked_artifacts OR EXISTS "${rejected_stage}")
   message(FATAL_ERROR "A failed verification published artifacts or leaked the stage: ${output} ${error}")
+endif()
+set(serving_rejected "${matrix}/build/serving-rejected")
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env "PATH=${matrix}/bin:$ENV{PATH}" "AILO_MATRIX_TEST=${matrix}"
+  AILO_MATRIX_SERVING_REJECT=1 "${matrix}/scripts/run_release_matrix.sh" --development --output-directory "${serving_rejected}"
+  RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+file(GLOB leaked_artifacts "${serving_rejected}/*" "${matrix}/build/packaging/release-matrix.*")
+if(NOT result EQUAL 68 OR leaked_artifacts)
+  message(FATAL_ERROR "Failed model serving published artifacts or leaked the stage: ${output} ${error}")
 endif()
 
 # Exercise the signed driver sequence in a disposable tree without creating
