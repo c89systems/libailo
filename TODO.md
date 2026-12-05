@@ -242,7 +242,8 @@ Halo assessment are under ignored `stash/`; they must remain uncommitted.
 All direct dependency releases were rechecked 2026-11-03; lonejson and liblockdc
 were upgraded again on 2026-11-08, followed by cpkt 0.7.0, cpktmisc 0.4.0,
 lonejson 0.49.0 and liblockdc 0.31.0 on 2026-11-11. Cpkt advances to 0.8.0 on
-2026-11-14 and lonejson to 0.53.0 on 2026-12-05 with ABI 29 unchanged.
+2026-11-14, and lonejson to 0.53.0 and liblockdc to 0.31.1 on 2026-12-05,
+preserving their shared-library ABIs.
 Exact release sources and the upgrade record
 are in [dependency versions](docs/dependency-versions.md).
 Updating a pin does not establish that upstream fixes Raphael. Keep SDK compression/XML dependencies private;
@@ -250,7 +251,7 @@ never substitute workstation libraries for cpkt/cpktmisc.
 
 | Dependency | Current pin after this upgrade | Candidate / action |
 | --- | --- | --- |
-| liblockdc | 0.31.0, ABI 9 | Retains direct streaming appends, adopts lonejson ABI 29 and repairs worker-stack usage. Collection provider adoption remains separate. |
+| liblockdc | 0.31.1, ABI 9 | Retains direct streaming appends and worker-stack fixes. Uses lonejson ABI 29. |
 | liblql | 0.4.1, ABI 0 | Latest released SDK; no adjacent-source build. |
 | Mesa | 26.2.6 | Latest stable; retains the Raphael repair. 26.3 release candidates are excluded. |
 | llama.cpp | v0.8.0 | Stable release with 13 ordered patches, including the Raphael precision policy, bounded submissions and regression cases. Includes the upstream AMD KV fix. See the [integration record](vendor/llama/README.md). Rolling b12078 is prerelease. |

@@ -3,7 +3,8 @@
 Audit on 2026-11-03, with JSON/storage updates on 2026-11-08 and coordinated
 cpkt/cpktmisc/lonejson/liblockdc upgrades on 2026-11-11 and lonejson 0.50.0
 on 2026-11-12, followed by cpkt 0.8.0 on 2026-11-14 and lonejson 0.52.0
-and libknurl 0.7.0 on 2026-12-02. Lonejson moves to 0.53.0 on 2026-12-05.
+and libknurl 0.7.0 on 2026-12-02. Lonejson moves to 0.53.0 and liblockdc to
+0.31.1 on 2026-12-05.
 `cmake/dependencies.json` and `cmake/server-dependencies.json` record the
 authoritative URLs and SHA-256 values. Select stable releases and published
 version tags; exclude
@@ -27,7 +28,7 @@ root validation and testing reopen after migration.
 | --- | --- | --- |
 | cpkt | 0.7.0 | [0.8.0](https://github.com/c89systems/cpkt/releases/tag/v0.8.0) |
 | cpktmisc | 0.3.0 | [0.4.0](https://github.com/c89systems/cpktmisc/releases/tag/v0.4.0) |
-| liblockdc | 0.29.0 | [0.31.0](https://github.com/c89systems/liblockdc/releases/tag/v0.31.0), ABI 9 |
+| liblockdc | 0.31.0 | [0.31.1](https://github.com/c89systems/liblockdc/releases/tag/v0.31.1), ABI 9 |
 | liblql | 0.4.0 | [0.4.1](https://github.com/c89systems/liblql/releases/tag/v0.4.1), ABI 0 |
 | libpslog and Lua provider | 0.12.0 | [0.13.0](https://github.com/c89systems/libpslog/releases/tag/v0.13.0) |
 | Mesa | 26.2.4 | [26.2.6](https://docs.mesa3d.org/relnotes/26.2.6.html); 26.3 is still a release candidate |
@@ -62,8 +63,8 @@ The build downloads lonejson 0.53.0, which uses cpkt 0.8.0 for its optional
 curl and OpenSSL integrations. SDK consumers require lonejson 0.50.0 or a
 compatible newer release. The server uses libknurl 0.7.0's CMake package to
 resolve its static dependency on the same lonejson SDK.
-Liblockdc 0.31.0's minimum lonejson 0.49.0 requirement accepts this compatible
-SDK without a storage dependency upgrade. Libailo's path-aware JSON
+Liblockdc 0.31.1 was built with lonejson 0.50.0 and accepts the compatible
+0.53.0 SDK. Libailo's path-aware JSON
 projection still uses the mapped visitor because the new direct stream supplies
 events without paths. Initialization is checked, array-stream record reuse is
 explicitly caller-owned, and the sole JSON-value handle uses direct cleanup,
