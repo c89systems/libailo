@@ -8,7 +8,7 @@ contract is in [docs/architecture.md](docs/architecture.md).
 
 The dependency/build foundation is present: pinned llama.cpp v0.8.0, CPU and
 Vulkan backends, public multimodal libraries, cpkt v0.8.0 and cpktmisc v0.4.0, lonejson
-v0.51.0, libpslog v0.13.0, and pinned Vulkan/SPIR-V components. The
+v0.53.0, libpslog v0.13.0, and pinned Vulkan/SPIR-V components. The
 [release audit](docs/dependency-versions.md) records current versions and validation,
 including liblockdc 0.31.0 and liblql 0.4.1. The static/shared project libraries
 provide the portable C89 scalar/error boundary and generated native bindings
