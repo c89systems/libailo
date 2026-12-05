@@ -129,28 +129,28 @@
     }
   },
   "lonejson": {
-    "version": "v0.53.0",
+    "version": "v0.53.1",
     "upstream": "https://github.com/c89systems/lonejson",
     "assets": {
       "aarch64-linux-gnu": {
-        "url": "https://github.com/c89systems/lonejson/releases/download/v0.53.0/liblonejson-0.53.0-aarch64-linux-gnu.tar.gz",
-        "sha256": "e8efdcc701737638dc07544b031ed118af068a24754bbdb011be9409e6d450d5"
+        "url": "https://github.com/c89systems/lonejson/releases/download/v0.53.1/liblonejson-0.53.1-aarch64-linux-gnu.tar.gz",
+        "sha256": "9b63d1043a4be39d8a4b7216ccb42fa9d4dae69f70db4646a0b6b9f9549aa39c"
       },
       "aarch64-linux-musl": {
-        "url": "https://github.com/c89systems/lonejson/releases/download/v0.53.0/liblonejson-0.53.0-aarch64-linux-musl.tar.gz",
-        "sha256": "64b43aaaf616243b76aea5aeaac326d3c7cd00d38303d0217338946457d7825f"
+        "url": "https://github.com/c89systems/lonejson/releases/download/v0.53.1/liblonejson-0.53.1-aarch64-linux-musl.tar.gz",
+        "sha256": "bf16fbbf64d283f05f766e62f8ac48dfe25901ea594982a76ae4778033334287"
       },
       "arm64-apple-darwin": {
-        "url": "https://github.com/c89systems/lonejson/releases/download/v0.53.0/liblonejson-0.53.0-arm64-apple-darwin.tar.gz",
-        "sha256": "76379260d330092d64e3121ca74462e60e842fd6ec27fa5f0250e0cce7d20739"
+        "url": "https://github.com/c89systems/lonejson/releases/download/v0.53.1/liblonejson-0.53.1-arm64-apple-darwin.tar.gz",
+        "sha256": "16d3ba3baf96cf433c78ba205eb972bd1c28a07a55474b41a181f35214ac4e87"
       },
       "x86_64-linux-gnu": {
-        "url": "https://github.com/c89systems/lonejson/releases/download/v0.53.0/liblonejson-0.53.0-x86_64-linux-gnu.tar.gz",
-        "sha256": "71711c22fdfbc9e8eb8505b3fdb3e7d8a37e6ffbb9415b8a1c9a3c97dcf610f1"
+        "url": "https://github.com/c89systems/lonejson/releases/download/v0.53.1/liblonejson-0.53.1-x86_64-linux-gnu.tar.gz",
+        "sha256": "cd8b36af506ed9d32aadee112025776830aa45e2bb1f61bd97affda024840eae"
       },
       "x86_64-linux-musl": {
-        "url": "https://github.com/c89systems/lonejson/releases/download/v0.53.0/liblonejson-0.53.0-x86_64-linux-musl.tar.gz",
-        "sha256": "8584e1e50a644e8a4c494ac525d109587bf4f66dbce8491470915e43fcab2d73"
+        "url": "https://github.com/c89systems/lonejson/releases/download/v0.53.1/liblonejson-0.53.1-x86_64-linux-musl.tar.gz",
+        "sha256": "9f3b467128d7b8a71ea9a1987a9e19ea567804044a825dabab42f8d698908e97"
       }
     }
   },
