@@ -2,9 +2,11 @@
 #include "ailo/audio_ws.h"
 
 #include <curl/curl.h>
+#include <netinet/in.h>
 #include <opus.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -55,19 +57,61 @@ bool ready(curl_socket_t fd, short events, clock_type::time_point deadline) {
 
 using curl_handle = std::unique_ptr<CURL, decltype(&curl_easy_cleanup)>;
 
-curl_handle connect_http(const char *url, const char *ca) {
+curl_handle make_loopback_curl(const char *url, const char *ca,
+                               long timeout_ms) {
   curl_handle curl(curl_easy_init(), curl_easy_cleanup);
   CHECK(curl);
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_URL, url));
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_CAINFO, ca));
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_NOPROXY, "*"));
-  check_curl(curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, 8000L));
+  // Keep the localhost certificate name while connecting to the IPv4
+  // test listener. An unrelated IPv6 service can bind the same port.
+  check_curl(
+      curl_easy_setopt(curl.get(), CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4));
+  check_curl(curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, timeout_ms));
+  return curl;
+}
+
+curl_handle connect_http(const char *url, const char *ca) {
+  auto curl = make_loopback_curl(url, ca, 8000L);
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_HTTP_VERSION,
                               CURL_HTTP_VERSION_1_1));
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_CONNECT_ONLY, 1L));
   check_curl(curl_easy_perform(curl.get()));
   return curl;
 }
+
+// Exercise the IPv4 test listener even when localhost also has an IPv6 peer
+// on the selected port. There is deliberately no TLS service on this socket.
+struct ipv6_loopback_listener {
+  int fd = -1;
+
+  ~ipv6_loopback_listener() {
+    if (fd >= 0)
+      close(fd);
+  }
+
+  void listen_at(const char *url, const char *ca) {
+    long port = 0;
+    {
+      auto connection = connect_http(url, ca);
+      check_curl(
+          curl_easy_getinfo(connection.get(), CURLINFO_PRIMARY_PORT, &port));
+    }
+    CHECK(port > 0 && port <= 65535);
+    fd = socket(AF_INET6, SOCK_STREAM, 0);
+    if (fd < 0)
+      return;
+    sockaddr_in6 address{};
+    address.sin6_family = AF_INET6;
+    address.sin6_addr = in6addr_loopback;
+    address.sin6_port = htons(static_cast<uint16_t>(port));
+    if (bind(fd, reinterpret_cast<const sockaddr *>(&address),
+             sizeof(address)) == 0 &&
+        listen(fd, 4) == 0)
+      std::puts("Listening on the parallel IPv6 loopback port");
+  }
+};
 
 curl_socket_t http_socket(CURL *curl) {
   curl_socket_t fd = CURL_SOCKET_BAD;
@@ -182,21 +226,17 @@ struct frame {
 struct websocket {
   std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers{
       nullptr, curl_slist_free_all};
-  curl_handle curl{curl_easy_init(), curl_easy_cleanup};
+  curl_handle curl;
   curl_socket_t fd = CURL_SOCKET_BAD;
   frame partial;
 
   websocket(const char *url, const char *ca, const std::string &token,
-            bool manual_ping = false) {
-    CHECK(curl);
+            bool manual_ping = false)
+      : curl(make_loopback_curl(url, ca, 8000L)) {
     headers.reset(
         curl_slist_append(nullptr, ("Authorization: Bearer " + token).c_str()));
     CHECK(headers);
-    check_curl(curl_easy_setopt(curl.get(), CURLOPT_URL, url));
-    check_curl(curl_easy_setopt(curl.get(), CURLOPT_CAINFO, ca));
     check_curl(curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, headers.get()));
-    check_curl(curl_easy_setopt(curl.get(), CURLOPT_NOPROXY, "*"));
-    check_curl(curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, 8000L));
     check_curl(curl_easy_setopt(curl.get(), CURLOPT_CONNECT_ONLY, 2L));
     if (manual_ping)
       check_curl(
@@ -431,13 +471,8 @@ chat_interval stream_chat(const std::string &base, const char *ca,
       curl_slist_append(nullptr, authorization.c_str()), curl_slist_free_all};
   CHECK(headers);
   CHECK(curl_slist_append(headers.get(), "Content-Type: application/json"));
-  curl_handle curl(curl_easy_init(), curl_easy_cleanup);
-  CHECK(curl);
-  check_curl(curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str()));
-  check_curl(curl_easy_setopt(curl.get(), CURLOPT_CAINFO, ca));
-  check_curl(curl_easy_setopt(curl.get(), CURLOPT_NOPROXY, "*"));
+  auto curl = make_loopback_curl(url.c_str(), ca, 22000L);
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L));
-  check_curl(curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, 22000L));
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, headers.get()));
   check_curl(curl_easy_setopt(
       curl.get(), CURLOPT_POSTFIELDS,
@@ -488,6 +523,8 @@ void concurrent(const std::string &base, const char *ca, const char *path,
                 const std::string &llm, bool punctuated) {
   CHECK(base.rfind("https://", 0) == 0);
   CHECK(asr != tts && asr != llm && tts != llm);
+  ipv6_loopback_listener peer;
+  peer.listen_at(base.c_str(), ca);
   const auto wss = "wss:" + base.substr(6);
   websocket speech((wss + AILO_LISTEN_WS_PATH).c_str(), ca, asr);
   websocket voice((wss + AILO_SPEAK_WS_PATH).c_str(), ca, tts);
