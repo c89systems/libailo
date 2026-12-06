@@ -55,7 +55,7 @@ if [[ -n "$tts_model" ]]; then opts+=(--tts-model "$tts_model"); fi
 "$binary" serve --port 0 --tls-cert "$work/cert.pem" --tls-key "$work/key.pem" \
   --oauth-issuer "$issuer" --oauth-audience ailo --oauth-scope inference \
   --oauth-jwks-uri "$issuer/jwks" --oauth-ca-file "$work/ca.pem" \
-  --offline --state-dir "$work/state" --store-key "$work/pouch.key" \
+  --offline --state-path "$work/state" --store-key "$work/pouch.key" \
   "${opts[@]}" >"$work/port" 2>"$work/server.log" &
 server=$!
 wait_ready "$server" "$work/port"

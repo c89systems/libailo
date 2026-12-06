@@ -220,8 +220,9 @@ Halo assessment are under ignored `stash/`; they must remain uncommitted.
   Conversation renewal must use that timestamp while response aliases keep
   independent lifetimes. Expiry cleanup also needs a durable way to request
   compaction below the normal threshold, so a quiet store can reclaim expired
-  records after restart once no reader pins them. The current SDK does not
-  expose these guarantees.
+  records after restart once no reader pins them. Liblockdc 0.33.0 supplies the
+  timestamp accessor and restart-safe reclamation. Libailo renewal still uses
+  the clock at the start of the commit.
 - [ ] **Carry the logical deadline into collection retention at cutover.**
   Configure the parent collection, not individual entry age limits. Reconcile
   native append renewal with later libailo marker failure; physical publication
@@ -251,7 +252,7 @@ never substitute workstation libraries for cpkt/cpktmisc.
 
 | Dependency | Current pin after this upgrade | Candidate / action |
 | --- | --- | --- |
-| liblockdc | 0.31.1, ABI 9 | Retains direct streaming appends and worker-stack fixes. Uses lonejson ABI 29. |
+| liblockdc | 0.33.0, ABI 10 | Uses encrypted single-file Pouch and resumes eligible terminal reclamation after reopen. |
 | liblql | 0.4.1, ABI 0 | Latest released SDK; no adjacent-source build. |
 | Mesa | 26.2.6 | Latest stable; retains the Raphael repair. 26.3 release candidates are excluded. |
 | llama.cpp | v0.8.0 | Stable release with 13 ordered patches, including the Raphael precision policy, bounded submissions and regression cases. Includes the upstream AMD KV fix. See the [integration record](vendor/llama/README.md). Rolling b12078 is prerelease. |

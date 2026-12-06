@@ -10,7 +10,7 @@ local function config(extra)
 end
 local function request() return {items={{role="user",content="hello"}},max_tokens=3,temperature=0} end
 do
-  local options={namespace_id="lua-pouch",state_directory=work.."/pouch",encryption_key_file=work.."/pouch-config/pouch.key"}
+  local options={namespace_id="lua-pouch",state_path=work.."/pouch",encryption_key_file=work.."/pouch-config/pouch.key"}
   local c=ok(ailo.new(config{lazy=true,openai=options}))
   local chunks={};local function sink(s)chunks[#chunks+1]=s end
   ok(c:conversation_create('{"metadata":{"purpose":"persist"},"items":[{"role":"user","content":"Lua durable item"}]}',sink))

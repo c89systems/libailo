@@ -89,7 +89,7 @@ forwards JSON/SSE byte strings through the installed C ABI. Set `stream=true`
 for immediate deltas and `store=false` for stateless use. It returns ID, HTTP
 metadata, started/stored flags and native usage; false from the sink cancels,
 and a thrown Lua value is preserved in `error.cause`. The binding never assembles
-the reply. The default store is encrypted Pouch; configure `openai.state_directory`
+the reply. The default store is encrypted Pouch; configure `openai.state_path`
 and `openai.encryption_key_file` to override its XDG paths. See
 [persistence](../docs/persistence.md). For custom storage, configure a trusted
 `openai` profile and an application-owned

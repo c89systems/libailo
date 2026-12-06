@@ -10,7 +10,6 @@
 #include <openssl/rand.h>
 #include <openssl/sha.h>
 #include <set>
-#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <thread>
 #include <tuple>
@@ -82,34 +81,6 @@ std::string xdg(const char *name, const char *fallback) {
     fail("An absolute HOME or XDG directory is required for Pouch",
          AILO_INVALID_ARGUMENT);
   return absolute(std::string(p) + fallback + "/ailo");
-}
-void directory(const std::string &s) {
-  std::error_code ec;
-  if (!fs::exists(s, ec)) {
-    fs::create_directories(fs::path(s).parent_path(), ec);
-    if (ec || (::mkdir(s.c_str(), 0700) && errno != EEXIST))
-      fail("Cannot create private Pouch directory");
-  }
-  struct stat st{};
-  if (::lstat(s.c_str(), &st) || !S_ISDIR(st.st_mode) ||
-      st.st_uid != ::geteuid() || (st.st_mode & 077))
-    fail("Pouch directories must be owned by this user and have mode 0700");
-}
-bool contains_store_data(fs::path root, const fs::path &key) {
-  // An empty directory chain reserved for the key is not a Pouch store.
-  const fs::directory_iterator end;
-  for (;;) {
-    auto entry = fs::directory_iterator(root);
-    if (entry == end)
-      return false;
-    const auto child = entry->path();
-    const auto type = entry->symlink_status();
-    const auto tail = key.lexically_relative(child);
-    if (++entry != end || !fs::is_directory(type) || tail.empty() ||
-        tail == "." || *tail.begin() == "..")
-      return true;
-    root = child;
-  }
 }
 struct transaction;
 struct reader {
@@ -752,12 +723,6 @@ bool store::archive_id_in_use(const std::string &key) {
 
 store::store(std::string path, std::string key, std::function<uint64_t()> time)
     : root(std::move(path)), key_file(std::move(key)), clock(std::move(time)) {
-  directory(root);
-  if (!fs::exists(key_file) &&
-      contains_store_data(root, fs::weakly_canonical(key_file)))
-    fail("Pouch key is missing for an existing store; restore the original key "
-         "file");
-  directory(fs::path(key_file).parent_path().string());
   try {
     initialize();
     maintenance = std::thread([this] {
@@ -779,6 +744,14 @@ store::store(std::string path, std::string key, std::function<uint64_t()> time)
   }
 }
 void store::initialize() {
+  // Pouch creates the store file, but the XDG fallback may have several
+  // missing parent directories.
+  std::error_code ec;
+  fs::create_directories(fs::path(root).parent_path(), ec);
+  if (ec)
+    throw failure(AILO_IO_FAILED,
+                  "Cannot create Pouch store parent directory: " +
+                      ec.message());
   lc_error error{};
   char *raw_endpoint = nullptr;
   checked(
@@ -1015,7 +988,7 @@ struct provider {
   std::shared_ptr<store> instance;
   std::mutex mutex;
   explicit provider(const ailo_openai_config &c, std::function<uint64_t()> time)
-      : root(c.state_directory ? absolute(c.state_directory) : ""),
+      : root(c.state_path ? absolute(c.state_path) : ""),
         key_file(c.encryption_key_file ? absolute(c.encryption_key_file) : ""),
         clock(time ? std::move(time) : std::function<uint64_t()>(api_now)) {}
   std::shared_ptr<store> get() {
@@ -1029,8 +1002,13 @@ struct provider {
     static std::mutex registry_mutex;
     static std::map<std::string, std::weak_ptr<store>> registry;
     std::lock_guard<std::mutex> guard(registry_mutex);
-    directory(root);
-    root = fs::canonical(root).string();
+    auto path = fs::path(root);
+    if (!path.has_filename())
+      path = path.parent_path();
+    // Share owners across parent aliases while leaving the store leaf for
+    // Pouch to validate and open.
+    root =
+        (fs::weakly_canonical(path.parent_path()) / path.filename()).string();
     if (auto existing = registry[root].lock()) {
       if (existing->key_file != key_file)
         fail("Pouch root is already open with a different key file",

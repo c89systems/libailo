@@ -4,7 +4,7 @@ includedir=${prefix}/include
 Name: ailo-static
 Description: Strict C89 local GGUF inference library with separate static link closure
 Version: @PROJECT_VERSION@
-Requires.private: lockdc >= @AILO_LOCKDC_BASELINE@, lockdc < @AILO_LOCKDC_ABI_BREAK@, libcurl >= @AILO_CURL_BASELINE@, libcrypto >= @AILO_OPENSSL_BASELINE@, lonejson >= @AILO_LONEJSON_BASELINE@, libffi >= @AILO_FFI_BASELINE@, pslog >= @AILO_PSLOG_BASELINE@
+Requires.private: lockdc >= @AILO_LOCKDC_BASELINE@, libcurl >= @AILO_CURL_BASELINE@, libcrypto >= @AILO_OPENSSL_BASELINE@, lonejson >= @AILO_LONEJSON_BASELINE@, libffi >= @AILO_FFI_BASELINE@, pslog >= @AILO_PSLOG_BASELINE@
 Libs: @AILO_STATIC_PC_LIB@
 Libs.private: @AILO_STATIC_PC_PRIVATE@
 Cflags: -I${includedir}

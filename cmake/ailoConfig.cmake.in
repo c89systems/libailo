@@ -301,7 +301,7 @@ function(_ailo_resolve_static_dependencies)
   set(CpktFfi_DIR "${CpktMisc_DIR}/../CpktFfi")
   find_dependency(CpktFfi @AILO_FFI_BASELINE@ CONFIG NO_DEFAULT_PATH)
   find_dependency(pslog @AILO_PSLOG_BASELINE@ CONFIG)
-  find_dependency(lockdc @AILO_LOCKDC_RANGE@ CONFIG COMPONENTS static)
+  find_dependency(lockdc @AILO_LOCKDC_BASELINE@ CONFIG COMPONENTS static)
   _ailo_check_static_archives(diagnostics)
   if(diagnostics)
     set(_ailo_static_message

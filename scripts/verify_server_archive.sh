@@ -82,7 +82,7 @@ ailo_test_tls "$work"
 "$binary" key init "$work/auth"
 token=$("$binary" key set "$work/auth" package-check)
 "$binary" serve --port 0 --tls-cert "$work/cert.pem" --tls-key "$work/key.pem" \
-  --auth-store "$work/auth" --state-dir "$work/state" --store-key "$work/pouch.key" \
+  --auth-store "$work/auth" --state-path "$work/state" --store-key "$work/pouch.key" \
   --offline >"$work/port" 2>"$work/serve.log" &
 server=$!
 for ((attempt=0; attempt<100; ++attempt)); do

@@ -645,10 +645,8 @@ void import_checkpoint_conversation(const std::string &path,
   std::string store, key;
   const auto use_store = [&](const std::string &name) {
     store = work + "/" + name;
-    CHECK(std::filesystem::create_directory(store));
-    std::filesystem::permissions(store, std::filesystem::perms::owner_all);
-    key = store + "/pouch.key";
-    profile.state_directory = store.c_str();
+    key = store + ".key";
+    profile.state_path = store.c_str();
     profile.encryption_key_file = key.c_str();
     return create(path, profile, owner, tool_template);
   };

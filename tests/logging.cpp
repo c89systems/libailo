@@ -218,7 +218,7 @@ void run(const char *model, const std::string &directory) {
   std::filesystem::remove_all(pouch);
   const auto state = pouch + "/state", key = pouch + "/config/pouch.key";
   auto persistence = ailo_openai_default_config();
-  persistence.state_directory = state.c_str();
+  persistence.state_path = state.c_str();
   persistence.encryption_key_file = key.c_str();
   quiet_config.openai = &persistence;
   ailo_error quiet_error{};

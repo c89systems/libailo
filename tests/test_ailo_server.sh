@@ -120,7 +120,7 @@ start_server() {
   local attempt name listening on port_label
   : >"$work/port"
   "$binary" serve --port 0 --tls-cert "$work/cert.pem" --tls-key "$work/key.pem" \
-    --auth-store "$store" --state-dir "$work/state" --store-key "$work/pouch.key" \
+    --auth-store "$store" --state-path "$work/state" --store-key "$work/pouch.key" \
     --model "$configured_model" --offline "$@" >"$work/port" 2>"$work/server.log" &
   server=$!
   for ((attempt=0; attempt<100; ++attempt)); do

@@ -7,7 +7,7 @@ local function ok(value,err) assert(value,err and err.message);return value end
 for _=1,2 do
   local client=ok(ailo.new{
     source={local_path="/unused-pouch-unload-model.gguf"},lazy=true,
-    openai={state_directory=root.."/pouch",encryption_key_file=root.."/keys/pouch.key"},
+    openai={state_path=root.."/pouch",encryption_key_file=root.."/keys/pouch.key"},
   })
   local bytes=0
   ok(client:chat_list(function(chunk)bytes=bytes+#chunk end))

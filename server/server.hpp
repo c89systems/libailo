@@ -37,7 +37,7 @@ struct settings {
   const char *asr_punctuation = nullptr;
   const char *rfdetr_model = nullptr;
   const char *yolo26_model = nullptr;
-  const char *state_dir = nullptr;
+  const char *state_path = nullptr;
   const char *store_key = nullptr;
   unsigned short port = 8443;
   unsigned audio_setup_seconds = 300;

@@ -157,7 +157,7 @@ int main(int argc, char **argv) {
     ok(ailo_cache_clear(cache.get(), &error), error);
     config.cache = cache.get();
     auto api = ailo_openai_default_config();
-    api.state_directory = state_root.c_str();
+    api.state_path = state_root.c_str();
     api.encryption_key_file = key_file.c_str();
     api.namespace_id = "media-e2e";
     config.openai = &api;

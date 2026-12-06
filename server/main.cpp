@@ -43,7 +43,7 @@ void usage(FILE *output) {
       "  --asr-punctuation DIRECTORY (punctuation.mnn and vocab.gguf)\n"
       "  --audio-setup-timeout SECONDS (default 300)\n"
       "  --rfdetr-model GGUF --yolo26-model MNN\n"
-      "  --state-dir ABSOLUTE_DIRECTORY --store-key ABSOLUTE_FILE --offline\n",
+      "  --state-path ABSOLUTE_PATH --store-key ABSOLUTE_FILE --offline\n",
       output);
 }
 
@@ -74,7 +74,7 @@ bool parse(int argc, char **argv, settings &options) {
       {"--asr-punctuation", &settings::asr_punctuation},
       {"--rfdetr-model", &settings::rfdetr_model},
       {"--yolo26-model", &settings::yolo26_model},
-      {"--state-dir", &settings::state_dir},
+      {"--state-path", &settings::state_path},
       {"--store-key", &settings::store_key},
   };
   for (int i = 2; i < argc; ++i) {
@@ -162,7 +162,7 @@ knurl_status start_worker(knurl_server *server, const knurl_process_context *,
   model.source.local_path = app.options.model;
   model.source.offline = app.options.offline;
   model.model_id = app.options.model_id;
-  if (app.inference.configure(model, app.options.state_dir,
+  if (app.inference.configure(model, app.options.state_path,
                               app.options.store_key, &diagnostic) != AILO_OK) {
     std::fprintf(stderr, "ailo: inference setup failed: %s\n",
                  diagnostic.message);

@@ -211,7 +211,10 @@ struct repository {
                            ailo::detail::from_unsigned(expiry),
                            2 * 1024 * 1024};
     void *t = nullptr;
-    CHECK(api.reserve(api.user_data, &m, &t, nullptr) == AILO_OK);
+    ailo_error error{};
+    if (api.reserve(api.user_data, &m, &t, &error) != AILO_OK)
+      throw std::runtime_error(std::string("reserve ") + id + ": " +
+                               error.message);
     return t;
   }
   void write(void *t, ailo_record_section part, const std::string &s) {
@@ -289,7 +292,7 @@ void nested_read(const fs::path &work) {
   const auto root = (work / "nested-read").string();
   const auto key = (work / "nested-read-key/pouch.key").string();
   auto policy = ailo_openai_default_config();
-  policy.state_directory = root.c_str();
+  policy.state_path = root.c_str();
   policy.encryption_key_file = key.c_str();
   repository r(policy);
   struct layer {
@@ -344,7 +347,7 @@ void garbage_collection_retry(const fs::path &work) {
   const auto root = (work / "gc-retry").string();
   const auto key = (work / "gc-retry-key/pouch.key").string();
   auto policy = ailo_openai_default_config();
-  policy.state_directory = root.c_str();
+  policy.state_path = root.c_str();
   policy.encryption_key_file = key.c_str();
   uint64_t now = 1;
   repository r(policy, [&] { return now; });
@@ -391,7 +394,7 @@ void checkpoint_limit(const fs::path &work, const char *model) {
   const auto key = (work / "checkpoint-key/pouch.key").string();
   auto policy = ailo_openai_default_config();
   policy.namespace_id = "tenant";
-  policy.state_directory = root.c_str();
+  policy.state_path = root.c_str();
   policy.encryption_key_file = key.c_str();
   repository r(policy);
   auto tx = r.conversation("bounded");
@@ -464,7 +467,7 @@ void chat_pages(const fs::path &work) {
   const auto root = (work / "chat-pages").string();
   const auto key = (work / "chat-pages-key/pouch.key").string();
   auto policy = ailo_openai_default_config();
-  policy.state_directory = root.c_str();
+  policy.state_path = root.c_str();
   policy.encryption_key_file = key.c_str();
   const auto clock = [] { return uint64_t(1); };
   const ailo_record_filter filter{"tag", 3, "yes", 3};
@@ -561,7 +564,7 @@ void chat_update_wire_limit(const fs::path &work, const char *model) {
   const auto key = (work / "chat-edit-key/pouch.key").string();
   auto policy = ailo_openai_default_config();
   policy.namespace_id = "tenant";
-  policy.state_directory = root.c_str();
+  policy.state_path = root.c_str();
   policy.encryption_key_file = key.c_str();
   repository r(policy);
   const char id[] = "chatcmpl_edit";
@@ -614,7 +617,7 @@ void large_input_page(const fs::path &work) {
   const auto root = (work / "large-input-page").string();
   const auto key = (work / "large-input-page-key/pouch.key").string();
   auto policy = ailo_openai_default_config();
-  policy.state_directory = root.c_str();
+  policy.state_path = root.c_str();
   policy.encryption_key_file = key.c_str();
   const char id[] = "resp_input_page";
   std::string escaped;
@@ -665,7 +668,7 @@ void history_budget(const fs::path &work, const char *model) {
   const auto key = (work / "history-budget-key/pouch.key").string();
   auto policy = ailo_openai_default_config();
   policy.namespace_id = "tenant";
-  policy.state_directory = root.c_str();
+  policy.state_path = root.c_str();
   policy.encryption_key_file = key.c_str();
   policy.max_record_bytes = 8192;
   auto config = ailo_client_default_config();
@@ -722,7 +725,7 @@ void conversation_item_admission(const fs::path &work, const char *model) {
   const auto key = (work / "conversation-item-key/pouch.key").string();
   auto policy = ailo_openai_default_config();
   policy.namespace_id = "tenant";
-  policy.state_directory = root.c_str();
+  policy.state_path = root.c_str();
   policy.encryption_key_file = key.c_str();
   auto config = ailo_client_default_config();
   config.openai = &policy;
@@ -793,7 +796,7 @@ void inactivity(const fs::path &work) {
   auto config = ailo_openai_default_config();
   const auto root = (work / "inactivity").string();
   const auto key = (work / "inactivity-key/pouch.key").string();
-  config.state_directory = root.c_str();
+  config.state_path = root.c_str();
   config.encryption_key_file = key.c_str();
   auto item = [](const char *id) {
     return std::string("[{\"id\":\"") + id +
@@ -1047,7 +1050,7 @@ void marker_deadline(const fs::path &work, const char *model) {
     const auto directory = work / directories[when];
     const auto root = (directory / "store").string();
     const auto key = (directory / "key/pouch.key").string();
-    config.state_directory = root.c_str();
+    config.state_path = root.c_str();
     config.encryption_key_file = key.c_str();
     uint64_t deadline = 0;
     {
@@ -1181,7 +1184,7 @@ void native_marker_deadline(const fs::path &work) {
     const auto dir = work / (expired ? "native-expired" : "native-before");
     const auto root = (dir / "state").string();
     const auto key = (dir / "key/pouch.key").string();
-    config.state_directory = root.c_str();
+    config.state_path = root.c_str();
     config.encryption_key_file = key.c_str();
     auto clock = [&] { return time.load(); };
     const std::string body = R"({"id":"native-response"})";
@@ -1248,7 +1251,7 @@ void archive_reuse_at_expiry(const fs::path &work) {
   auto config = ailo_openai_default_config();
   const auto root = (work / "reuse-at-expiry").string();
   const auto key = (work / "reuse-at-expiry-key/pouch.key").string();
-  config.state_directory = root.c_str();
+  config.state_path = root.c_str();
   config.encryption_key_file = key.c_str();
   auto row = [](const char *item, const char *text) {
     const std::string id = item;
@@ -1599,7 +1602,8 @@ int main(int argc, char **argv) {
       first.close(current);
       mode(work / "config/ailo/pouch.key", 0600);
       mode(work / "config/ailo", 0700);
-      mode(work / "state/ailo", 0700);
+      CHECK(fs::is_regular_file(work / "state/ailo"));
+      mode(work / "state/ailo", 0600);
       key = file(work / "config/ailo/pouch.key");
       CHECK(!key.empty());
     }
@@ -1665,11 +1669,8 @@ int main(int argc, char **argv) {
                 AILO_INVALID_ARGUMENT &&
             !t);
     }
-    for (const auto &entry :
-         fs::recursive_directory_iterator(work / "state/ailo"))
-      if (entry.is_regular_file())
-        CHECK(file(entry.path()).find("sentinel-secret-payload") ==
-              std::string::npos);
+    CHECK(file(work / "state/ailo").find("sentinel-secret-payload") ==
+          std::string::npos);
     // Missing original keys fail closed instead of generating a replacement.
     fs::rename(work / "config/ailo/pouch.key", work / "config/ailo/saved.key");
     {
@@ -1696,8 +1697,7 @@ int main(int argc, char **argv) {
                 client, "response-one",
                 [](void *, const void *, size_t) { return 1; }, nullptr, &info,
                 &error) == AILO_IO_FAILED);
-      CHECK(std::string(error.message).find("restore the original key") !=
-            std::string::npos);
+      CHECK(std::string(error.message).find("key file") != std::string::npos);
       ailo_client_destroy(client);
     }
     fs::rename(work / "config/ailo/saved.key", work / "config/ailo/pouch.key");
@@ -1717,7 +1717,6 @@ int main(int argc, char **argv) {
       const auto root = (work / "uncompressed").string();
       const auto key_dir = (work / "uncompressed-key").string();
       const auto secret = key_dir + "/pouch.key";
-      CHECK(::mkdir(root.c_str(), 0700) == 0);
       CHECK(::mkdir(key_dir.c_str(), 0700) == 0);
       lc_error error{};
       char *endpoint = nullptr;
@@ -1759,11 +1758,11 @@ int main(int argc, char **argv) {
       client->close(client);
       lc_error_cleanup(&error);
       const auto original_key = file(secret);
-      CHECK(file(fs::path(root) / "manifest").find("compression=none") !=
-            std::string::npos);
+      CHECK(fs::is_regular_file(root));
+      mode(root, 0600);
       CHECK(!original_key.empty());
       auto config = ailo_openai_default_config();
-      config.state_directory = root.c_str();
+      config.state_path = root.c_str();
       config.encryption_key_file = secret.c_str();
       {
         repository r(config);
@@ -1774,11 +1773,9 @@ int main(int argc, char **argv) {
         CHECK(r.read(stored) == body);
         r.close(stored);
       }
-      CHECK(file(fs::path(root) / "manifest").find("compression=zlib") !=
-            std::string::npos);
+      CHECK(fs::is_regular_file(root));
+      mode(root, 0600);
       CHECK(file(secret) == original_key);
-      CHECK(!fs::exists(fs::path(root) / ".compression-ready"));
-      CHECK(!fs::exists(fs::path(root) / ".compression-work"));
       // Omission inherits the converted mode rather than converting it back.
       settings.set_mask &= ~LC_POUCH_SETTING_COMPRESSION;
       CHECK(lc_client_open(&setup, &client, &error) == LC_OK);
@@ -1817,7 +1814,7 @@ int main(int argc, char **argv) {
       auto api = ailo_openai_default_config();
       const auto root = (work / "real pouch %?#").string(),
                  secret = (work / "real-key/pouch.key").string();
-      api.state_directory = root.c_str();
+      api.state_path = root.c_str();
       api.encryption_key_file = secret.c_str();
       c.openai = &api;
       ailo_client *client = nullptr;
@@ -1875,7 +1872,7 @@ int main(int argc, char **argv) {
       ailo_client_destroy(client);
       const auto absent = (work / "zdr-pouch").string(),
                  absent_key = (work / "zdr-key/pouch.key").string();
-      api.state_directory = absent.c_str();
+      api.state_path = absent.c_str();
       api.encryption_key_file = absent_key.c_str();
       api.zero_data_retention = 1;
       CHECK(ailo_client_new(&c, &client, &error) == AILO_OK);

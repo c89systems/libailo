@@ -26,8 +26,9 @@ key discovery and the issuer's trust file when needed.
 The HTTPS listener defaults to `localhost:8443`. Use a certificate valid for
 the configured TLS name and trusted by your clients. `/v1/models`,
 `/v1/chat/completions`, `/v1/responses`, and the conversation routes use the
-configured LLM. Keep the Pouch state directory and its encryption key to retain
-stored records and replay encrypted Responses items after a restart. Replay
+configured LLM. Use `--state-path` for the Pouch file and `--store-key` for
+its external key. Keep both to retain stored records and replay encrypted
+Responses items after a restart. Replay
 is scoped to the authenticated client ID and the configured model.
 Choose a single URL path segment for `--model-id` so clients can retrieve it
 through `/v1/models/{model}`.

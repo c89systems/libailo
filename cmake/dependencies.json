@@ -25,28 +25,28 @@
     "sha256": "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1"
   },
   "lockdc": {
-    "version": "v0.31.1",
+    "version": "v0.33.0",
     "upstream": "https://github.com/c89systems/liblockdc",
     "assets": {
       "x86_64-linux-gnu": {
-        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.31.1/liblockdc-0.31.1-x86_64-linux-gnu.tar.gz",
-        "sha256": "09db729a3719d3790b88818be7ad6e89ba96352a41c10c16f68bfae92e2837c5"
+        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.33.0/liblockdc-0.33.0-x86_64-linux-gnu.tar.gz",
+        "sha256": "41c26ce6658e4dab8f8802d7ff99014b72aedfd059a72569785d3ad3b85f704e"
       },
       "x86_64-linux-musl": {
-        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.31.1/liblockdc-0.31.1-x86_64-linux-musl.tar.gz",
-        "sha256": "cd609dccac49ccb4aa81309aba2bc92daa87dc7a48e8c666fcba19ac3b397e06"
+        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.33.0/liblockdc-0.33.0-x86_64-linux-musl.tar.gz",
+        "sha256": "c99492783fee430321c5ce49af64dac2a85f8c1b2952bcb08184b62c6be5eb0b"
       },
       "aarch64-linux-gnu": {
-        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.31.1/liblockdc-0.31.1-aarch64-linux-gnu.tar.gz",
-        "sha256": "1d86d71c6c6a35defbf618da2ae20316b0e8aefaffea29f78d9c1f604e671b64"
+        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.33.0/liblockdc-0.33.0-aarch64-linux-gnu.tar.gz",
+        "sha256": "b2502a603d20073360158efbb570673015123b4b5128852977970ce14207d9e7"
       },
       "aarch64-linux-musl": {
-        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.31.1/liblockdc-0.31.1-aarch64-linux-musl.tar.gz",
-        "sha256": "bb310b5b903dd9a3481199824a96551843c297437c35fda529142af797e4b543"
+        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.33.0/liblockdc-0.33.0-aarch64-linux-musl.tar.gz",
+        "sha256": "abd7001b1c86423456f36cca1c930b6b5a20aafe66cc788dc5ea0bfd3b4b5f50"
       },
       "arm64-apple-darwin": {
-        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.31.1/liblockdc-0.31.1-arm64-apple-darwin.tar.gz",
-        "sha256": "5f752782be5e344362d56bd89b778b826128c36f7afff534fe656e6c6b4442e5"
+        "url": "https://github.com/c89systems/liblockdc/releases/download/v0.33.0/liblockdc-0.33.0-arm64-apple-darwin.tar.gz",
+        "sha256": "c02fa3c5a58125fc1288c81e9cd839fc53220a282f4f390bcdae067b682e34ba"
       }
     }
   },

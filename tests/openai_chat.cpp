@@ -324,12 +324,9 @@ void retained_history_and_pages(const char *model,
     }
   } directory{work};
   const auto store = work + "/store";
-  const auto key = store + "/config/keys/pouch.key";
-  fs::create_directories(fs::path(key).parent_path());
-  fs::permissions(store, fs::perms::owner_all);
-  fs::permissions(fs::path(key).parent_path(), fs::perms::owner_all);
+  const auto key = work + "/pouch.key";
   auto api = ailo_openai_default_config();
-  api.state_directory = store.c_str();
+  api.state_path = store.c_str();
   api.encryption_key_file = key.c_str();
   auto tool = create(tool_model.c_str(), &api, false, tool_source);
   ailo_api_info info{};
@@ -542,7 +539,7 @@ void retained_history_and_pages(const char *model,
                               output::send, &seen, &info,
                               &error) == AILO_IO_FAILED &&
         !info.started && !fs::exists(key) &&
-        std::strstr(error.message, "restore the original key"));
+        std::strstr(error.message, "pouch crypto key file"));
 }
 void read_conversation_header(const char *model) {
   repository repo;

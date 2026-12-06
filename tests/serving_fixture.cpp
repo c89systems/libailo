@@ -221,7 +221,7 @@ void request(int fd, const char *model, unsigned number) {
   const auto pouch_root = directory + "/pouch";
   const auto pouch_key = directory + "/pouch-config/pouch.key";
   if (control.value("pouch", false)) {
-    api.state_directory = pouch_root.c_str();
+    api.state_path = pouch_root.c_str();
     api.encryption_key_file = pouch_key.c_str();
   } else
     api.repository = &repository.api;

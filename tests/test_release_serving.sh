@@ -73,7 +73,7 @@ start() {
   : >"$work/port"
   XDG_CACHE_HOME="$model_cache" "$@" "$binary" serve --port 0 \
     --tls-cert "$work/cert.pem" --tls-key "$work/key.pem" \
-    --auth-store "$store" --state-dir "$work/state" --store-key "$work/pouch.key" \
+    --auth-store "$store" --state-path "$work/state" --store-key "$work/pouch.key" \
     --offline --asr-diarization --rfdetr-model "$vision" >"$work/port" 2>"$work/server.log" &
   server=$!
   for ((attempt=0; attempt<100; ++attempt)); do

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <lc/lc.h>
 #include <memory>
@@ -44,14 +45,15 @@ char next_byte(uint32_t &random) {
   random = random * 1664525u + 1013904223u;
   return "0123456789abcdef"[random >> 28];
 }
-uint64_t allocated_bytes(const fs::path &root) {
+uint64_t populated_bytes(const fs::path &root) {
+  std::ifstream input(root, std::ios::binary);
+  CHECK(input);
+  std::array<char, 65536> block{};
   uint64_t bytes = 0;
-  for (const auto &entry : fs::recursive_directory_iterator(root))
-    if (entry.is_regular_file()) {
-      struct stat st{};
-      CHECK(::stat(entry.path().c_str(), &st) == 0 && st.st_blocks >= 0);
-      bytes += uint64_t(st.st_blocks) * 512;
-    }
+  while (input.read(block.data(), block.size()) || input.gcount())
+    bytes += std::count_if(block.begin(), block.begin() + input.gcount(),
+                           [](char byte) { return byte != 0; });
+  CHECK(input.eof());
   return bytes;
 }
 receiver<lc_collection> open_stream(lc_client *client, bool create,
@@ -111,7 +113,7 @@ void direct_stream(lc_client *client, const fs::path &root, sdk_error &e) {
   lc_collection_writer *raw = nullptr;
   e.check(lc_collection_append_begin(collection.get(), &req, &raw, &e.value));
   receiver<lc_collection_writer> writer(raw);
-  const auto before = allocated_bytes(root);
+  const auto before = populated_bytes(root);
   e.check(writer->write(writer.get(), stream_prefix, sizeof(stream_prefix) - 1,
                         &e.value));
   std::array<char, 4096> block{};
@@ -123,9 +125,9 @@ void direct_stream(lc_client *client, const fs::path &root, sdk_error &e) {
   }
   e.check(writer->write(writer.get(), stream_suffix, sizeof(stream_suffix) - 2,
                         &e.value));
-  // Generated input reaches visible canonical storage before
-  // commit. An anonymous staging file would not contribute to these blocks.
-  CHECK(allocated_bytes(root) > before + 1024 * 1024);
+  // The container preallocates space. Count written bytes in the file
+  // itself, which excludes any separate staging file.
+  CHECK(populated_bytes(root) > before + 1024 * 1024);
   read_stream(collection.get(), e, false);
   // A paused producer must not retain root publication authority. An
   // independent collection can publish while the large writer remains

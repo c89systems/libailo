@@ -256,14 +256,14 @@ void state::ensure_replay_compactor() {
 }
 
 ailo_status serving_resources::configure(const ailo_client_config &input,
-                                         const char *directory, const char *key,
+                                         const char *path, const char *key,
                                          ailo_error *error) {
   return boundary(error, [&] {
     model = input;
     model.backend = AILO_BACKEND_CPU;
     model.lazy = 1;
     auto config = ailo_openai_default_config();
-    config.state_directory = directory;
+    config.state_path = path;
     config.encryption_key_file = key;
     repository_owner = default_repository(config, repository);
     shared_model = std::make_shared<serving_model>();

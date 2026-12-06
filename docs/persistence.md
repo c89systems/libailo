@@ -1,25 +1,26 @@
 # Default persistent storage
 
 Without an application-supplied `openai.repository`, libailo uses liblockdc
-0.31.1's embedded Pouch engine (core ABI 9), with liblql 0.4.1. No lockd server
+0.33.0's embedded Pouch engine (core ABI 10), with liblql 0.4.1. No lockd server
 or host library is required.
 
 | Resource | Default | When the XDG variable is empty, relative or unset |
 | --- | --- | --- |
-| Pouch root | `$XDG_STATE_HOME/ailo` | `$HOME/.local/state/ailo` |
+| Pouch store file | `$XDG_STATE_HOME/ailo` | `$HOME/.local/state/ailo` |
 | Encryption key | `$XDG_CONFIG_HOME/ailo/pouch.key` | `$HOME/.config/ailo/pouch.key` |
 
 `HOME` must be absolute when its fallback is needed. Construction and stateless
-requests perform no storage I/O. The first storage operation creates private
-mode-0700 application directories and lets Pouch generate a mode-0600 key file.
+requests perform no storage I/O. The first storage operation opens or creates
+the mode-0600 Pouch file and lets Pouch generate a mode-0600 key file in its
+private mode-0700 directory.
 Existing stores require their original key; a missing key fails without creating
 a replacement. Back up the state root and key together, and retain the key for
-as long as retained records need to be read. Existing application directories
-must be owned by the current user and have mode 0700.
+as long as retained records need to be read.
 
-C callers can override `ailo_openai_config.state_directory` and
+C callers can override `ailo_openai_config.state_path` and
 `encryption_key_file`; Lua uses the same names in the receiver constructor's
-`openai` table. Both paths are copied and must be absolute. An omitted namespace
+`openai` table. Both paths are copied and must be absolute. The key must be
+outside the store root. An omitted namespace
 uses `default`; applications serving different tenants must supply trusted,
 separate namespaces. Wire metadata never selects or authorizes a namespace.
 Custom repository callbacks override Pouch completely.
@@ -29,7 +30,7 @@ local client = assert(ailo.new({
   source = {local_path = "/models/model.gguf"},
   openai = {
     namespace_id = "trusted-tenant",
-    state_directory = "/var/lib/my-service/ailo",
+    state_path = "/var/lib/my-service/ailo",
     encryption_key_file = "/etc/my-service/ailo/pouch.key",
   },
 }))
@@ -87,9 +88,9 @@ Expiry makes the conversation and its items unavailable. A write that reuses
 an expired ID retires the old conversation and its archive first,
 once no active writer holds a reservation. Startup and maintenance remove the
 retired metadata and unpinned payloads from the live store. Already-open
-readers retain their immutable view until closed. Pouch reclaims obsolete log
-records through compaction. In a quiet store, a small expired record can remain
-in the active segment until enough work accumulates to trigger compaction.
+readers retain their immutable view until closed. Pouch resumes eligible
+reclamation after restart, including in quiet namespaces with one active
+segment. Reclamation respects active reader pins and grace periods.
 
 Explicitly deleting a conversation instead retains a tombstone and its item
 archive without automatic expiry, preserving the existing deletion contract.
@@ -104,24 +105,21 @@ I/O failure. API errors abort unpublished state. Inference KV caches and
 authenticated compaction/reasoning keys keep their existing separate policies;
 Pouch encryption does not configure the compactor's replay keys.
 
-An explicit zlib setting requests synchronous conversion of an existing
-uncompressed root. Omitting compression inherits the stored mode. libailo
-accepts the SDK's conversion on open and continues to request encrypted zlib
-storage. Conversion preserves payloads, keys and logical record identities.
+## Storage upgrade
 
-liblockdc 0.27 replaces one canonical segment or snapshot at a time, using
-bounded chunk scratch. It does not duplicate the retained root. Allow temporary
-space for the largest converted file plus recovery metadata and rebuilt indexes;
-snapshots and oversized records can exceed the normal segment target.
-Decompression additionally needs the final root's unavoidable growth. This
-replaces the whole-root temporary-space requirement of 0.26.
+The first storage open automatically converts eligible multifile stores to one
+encrypted file at the same path. It also upgrades encrypted 0.32.0 containers
+to protect metadata. Before upgrading, stop clients, back up the store and
+original key, and allow space for the original and the replacement to coexist.
+If the key is inside the old directory, move it outside the root and update
+the configured key path before opening. The filesystem must support the
+SDK's atomic replacement. Use the new SDK to reopen the converted store.
+[SDK migration contract](https://github.com/c89systems/liblockdc/blob/v0.33.0/docs/pouch-storage.md#upgrade-a-multifile-root)
 
-Opening a root can take time and fail for insufficient space or an I/O error.
-Conversion holds exclusive ownership and resumes after interruption before
-admitting clients, even if the next open omits compression. Correct the reported
-problem and reopen with this SDK; do not remove its intent or recovery files.
-This does not change libailo's logical record layout or adopt collections.
-See the [released conversion contract](https://github.com/c89systems/liblockdc/blob/v0.29.0/docs/pouch-compression.md).
+Libailo requests zlib. Pouch converts an existing uncompressed store on open
+and resumes interrupted conversion on a later exclusive open. Conversion
+preserves the original key, payloads, and logical record identities.
+[SDK compression contract](https://github.com/c89systems/liblockdc/blob/v0.33.0/docs/pouch-compression.md)
 
 ## Collection adoption
 
