@@ -52,6 +52,9 @@ function(ailo_prepare_dependency name output)
     set(separator ", ")
   endforeach()
   string(APPEND canonical "}")
+  if(sdk)
+    string(APPEND canonical "\nextract:preserve-sdk-modes")
+  endif()
   set(patch_dir "${ailo_root}/vendor/${name}/patches")
   set(patches "")
   # Mesa's build-host compiler tools use pristine sources. The GPU patches
@@ -123,7 +126,13 @@ function(ailo_prepare_dependency name output)
   file(MAKE_DIRECTORY "${stage}")
   # Replacement sources and SDK members can have fixed or older timestamps.
   # Give them fresh mtimes so nested builds also rebuild after a pin change.
-  execute_process(COMMAND "${CMAKE_COMMAND}" -E tar xf "${archive}" --touch
+  set(extract "${CMAKE_COMMAND}" -E tar xf "${archive}" --touch)
+  if(sdk)
+    # SDK manifests verify the archive's exact file modes. Confine the umask
+    # change to extraction of the verified SDK in its staging directory.
+    list(PREPEND extract sh -c "umask 000 && exec \"$@\"" ailo-sdk-extract)
+  endif()
+  execute_process(COMMAND ${extract}
     WORKING_DIRECTORY "${stage}" RESULT_VARIABLE result ERROR_VARIABLE error)
   if(NOT result EQUAL 0)
     file(REMOVE_RECURSE "${stage}")
