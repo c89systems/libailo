@@ -8,7 +8,7 @@
 
 int main() {
   using namespace ailo::model;
-  for (const auto *pin : {&text_default, &recognizer_default, &vad_default,
+  for (const auto *pin : {&server_text_default, &recognizer_default, &vad_default,
                           &diarization_default, &rfdetr_default}) {
     const auto source = with_default({}, *pin);
     char *path = nullptr;

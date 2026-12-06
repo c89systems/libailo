@@ -471,7 +471,8 @@ chat_interval stream_chat(const std::string &base, const char *ca,
       curl_slist_append(nullptr, authorization.c_str()), curl_slist_free_all};
   CHECK(headers);
   CHECK(curl_slist_append(headers.get(), "Content-Type: application/json"));
-  auto curl = make_loopback_curl(url.c_str(), ca, 22000L);
+  // The packaged default runs cold and streams two choices on the CPU.
+  auto curl = make_loopback_curl(url.c_str(), ca, 75000L);
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L));
   check_curl(curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, headers.get()));
   check_curl(curl_easy_setopt(

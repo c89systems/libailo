@@ -1,6 +1,7 @@
 /* Copyright 2026 C89 Systems AB. SPDX-License-Identifier: MIT. */
 #include "ailo/audio_ws.h"
 #include "ailo/version.h"
+#include "ailo_model_defaults.hpp"
 #include "ailo_model_internal.hpp"
 #include "server.hpp"
 
@@ -161,6 +162,7 @@ knurl_status start_worker(knurl_server *server, const knurl_process_context *,
   auto model = ailo_client_default_config();
   model.source.local_path = app.options.model;
   model.source.offline = app.options.offline;
+  model.source = model::with_default(model.source, model::server_text_default);
   model.model_id = app.options.model_id;
   if (app.inference.configure(model, app.options.state_path,
                               app.options.store_key, &diagnostic) != AILO_OK) {

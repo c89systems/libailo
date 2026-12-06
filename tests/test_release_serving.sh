@@ -128,10 +128,12 @@ stop
 printf 'Staged server passed HTTPS speech, concurrent Chat/Speak/Listen and RF-DETR inference\n'
 
 # Execute model operators at the advertised CPU floor as well as on the
-# developer's host, which may have newer instructions.
+# developer's host, which may have newer instructions. QEMU also verifies
+# the complete cached GGUF checksum in the cold request.
 start qemu-x86_64 -cpu Haswell-noTSX
-post "$text" /v1/chat/completions \
+post "$text" /v1/chat/completions --max-time 120 \
   --json '{"model":"ailo","messages":[{"role":"user","content":"Say hello."}],"temperature":0,"max_tokens":3}' |
-  jq -e '.choices[0].message.content | length > 0' >/dev/null
+  jq -e '.usage.completion_tokens_details.reasoning_tokens == 0 and
+    (.choices[0].message.content | length > 0)' >/dev/null
 stop
 printf 'Staged server completed model-backed Chat on AVX2-class Haswell\n'

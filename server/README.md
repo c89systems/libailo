@@ -32,9 +32,12 @@ Responses items after a restart. Replay
 is scoped to the authenticated client ID and the configured model.
 Choose a single URL path segment for `--model-id` so clients can retrieve it
 through `/v1/models/{model}`.
-The server loads CPU weights on the first inference request and reuses them
-until restart. Requests use independent inference contexts, with prompt-cache
-reuse scoped to the authenticated client ID.
+The default LLM is Qwen3-4B-Instruct-2507 Q4_K_M. The first inference request
+downloads and caches the pinned GGUF (2.50 GB) from Hugging Face when needed.
+Use `--model GGUF` for local weights or `--offline` to use only cached or
+local files. The server loads CPU weights on first use and reuses them until
+restart. Requests use independent inference contexts, with prompt-cache reuse
+scoped to the authenticated client ID.
 Cold inference may defer the first HTTP byte. Upload and response-write
 progress limits apply independently.
 While a WebSocket model starts, the server sends periodic Pings and allows
