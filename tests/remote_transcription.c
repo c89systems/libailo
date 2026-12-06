@@ -438,6 +438,7 @@ int main(int argc, char **argv) {
   float chunk[257];
   size_t count;
   FILE *audio;
+  struct timespec sent, now;
 #ifdef AILO_TEST_WS_BACKPRESSURE
   if (argc == 3 && !strcmp(argv[1], "--check-tail"))
     return check_tail(argv[2]);
@@ -499,8 +500,16 @@ int main(int argc, char **argv) {
   }
   CHECK(!ferror(audio));
   fclose(audio);
-  CHECK(out.fragments &&
-        ailo_remote_transcription_finish(client, &error) == AILO_OK);
+  /* The fixture sends faster than playback. Give the worker time to deliver
+   * text over the still-open stream before sending CloseStream. */
+  CHECK(clock_gettime(CLOCK_MONOTONIC, &sent) == 0);
+  now = sent;
+  while (!out.fragments && now.tv_sec - sent.tv_sec < 5) {
+    CHECK(client->poll(client, 100, &error) == AILO_OK);
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
+  }
+  CHECK(out.fragments);
+  CHECK(ailo_remote_transcription_finish(client, &error) == AILO_OK);
   CHECK(client->poll(client, 0, &error) == AILO_INVALID_ARGUMENT);
   CHECK(out.turn > 2 && (out.speakers & 6U) == 6U && strchr(out.text, '.') &&
         strstr(out.text, "quilter") && strstr(out.text, "phoebe"));
