@@ -176,8 +176,13 @@ def generate(weights, config, voice, lexicons):
                      f"{packed}, {gain}, {row}, encoding::{dtype.lower()}}},")
         offset += size
     lines += ["};", f"constexpr uint64_t data_size = {offset};",
-              'constexpr char manifest[] = R"kokoro(' + json.dumps(
-                  definition, ensure_ascii=False, indent=2) + ')kokoro";', ""]
+              "constexpr std::string_view manifest[] = {"]
+    text = json.dumps(definition, ensure_ascii=False, indent=2)
+    # Even at four UTF-8 bytes per character, each literal is below 64 KiB.
+    chunk_chars = 16_000
+    for start in range(0, len(text), chunk_chars):
+        lines.append('  R"kokoro(' + text[start:start + chunk_chars] + ')kokoro",')
+    lines += ["};", ""]
     return "\n".join(lines)
 
 

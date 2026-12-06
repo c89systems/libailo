@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -42,7 +43,12 @@ constexpr const char *wheel_path =
     "0ee4110ddb54278b8f21c40a140370ae8f687036c4edf578316602697c56/"
     "misaki-0.9.4-py3-none-any.whl";
 constexpr size_t block_size = 65536;
-constexpr uint64_t manifest_size = sizeof(manifest) - 1;
+constexpr uint64_t manifest_size = [] {
+  uint64_t size = 0;
+  for (const auto part : manifest)
+    size += part.size();
+  return size;
+}();
 constexpr uint64_t data_start = (64 + manifest_size + 4095) & ~uint64_t(4095);
 constexpr uint64_t model_size = data_start + data_size;
 static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
@@ -362,7 +368,11 @@ ailo::model::prepare_kokoro(const ailo_artifact_source &options,
     io_failure("Cannot size the prepared Kokoro model");
   const auto file_header = header();
   write(output.get(), file_header.data(), file_header.size(), 0);
-  write(output.get(), manifest, manifest_size, file_header.size());
+  uint64_t offset = file_header.size();
+  for (const auto part : manifest) {
+    write(output.get(), part.data(), part.size(), offset);
+    offset += part.size();
+  }
   // SHA-256 verification selects the exact layout generated at development
   // time. Conversion reads those tensor and lexicon ranges directly.
   buffers scratch;

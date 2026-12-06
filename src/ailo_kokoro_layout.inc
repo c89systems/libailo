@@ -471,7 +471,8 @@ constexpr entry layout[] = {
   {asset::voice, 448, 177004544, 130560, 0, 0, 0, encoding::f32},
 };
 constexpr uint64_t data_size = 177526784;
-constexpr char manifest[] = R"kokoro({
+constexpr std::string_view manifest[] = {
+  R"kokoro({
   "format": "1.0",
   "model": {
     "family": "kokoro",
@@ -1314,7 +1315,8 @@ constexpr char manifest[] = R"kokoro({
         1024
       ],
       "offset": 69427200,
-      "nbytes": 4096
+ )kokoro",
+  R"kokoro(     "nbytes": 4096
     },
     "decoder.encode.conv1.weight": {
       "dtype": "BF16",
@@ -2114,7 +2116,8 @@ constexpr char manifest[] = R"kokoro({
     "decoder.generator.resblocks.0.alpha1.1": {
       "dtype": "F32",
       "shape": [
-        1,
+  )kokoro",
+  R"kokoro(      1,
         256,
         1
       ],
@@ -2907,7 +2910,8 @@ constexpr char manifest[] = R"kokoro({
       "shape": [
         256,
         128
-      ],
+      ],)kokoro",
+  R"kokoro(
       "offset": 109395968,
       "nbytes": 65536
     },
@@ -3714,7 +3718,8 @@ constexpr char manifest[] = R"kokoro({
       "nbytes": 2048
     },
     "predictor.F0.0.conv2.weight": {
-      "dtype": "BF16",
+      "dty)kokoro",
+  R"kokoro(pe": "BF16",
       "shape": [
         512,
         512,
@@ -4545,7 +4550,8 @@ constexpr char manifest[] = R"kokoro({
       ],
       "offset": 161812480,
       "nbytes": 4096
-    },
+    )kokoro",
+  R"kokoro(},
     "predictor.text_encoder.lstms.4.bias_ih_l0_reverse": {
       "dtype": "F32",
       "shape": [
@@ -4796,4 +4802,5 @@ constexpr char manifest[] = R"kokoro({
       "nbytes": 522240
     }
   }
-})kokoro";
+})kokoro",
+};
