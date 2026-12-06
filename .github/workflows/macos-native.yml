@@ -30,7 +30,7 @@ jobs:
 
       - name: Prepare native test tools
         run: |
-          brew install bash cmake ninja pkgconf coreutils gpatch ripgrep openssl@3 flock
+          brew install bash make cmake ninja pkgconf coreutils gpatch ripgrep openssl@3 flock
           printf '%s\n' "$(brew --prefix bash)/bin" >> "$GITHUB_PATH"
           printf '%s\n' "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
           printf '%s\n' "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
@@ -48,7 +48,7 @@ jobs:
       - name: Build and run CPU inference and installed SDK tests
         env:
           AILO_TEST_DARWIN_TRAINED: "1"
-        run: make test PRESET=arm64-apple-darwin-release
+        run: gmake test PRESET=arm64-apple-darwin-release
 
       - name: Report Core Audio device and playback availability
         if: always()
