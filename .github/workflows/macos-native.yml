@@ -30,16 +30,23 @@ jobs:
 
       - name: Prepare native test tools
         run: |
-          brew install bash make cmake ninja pkgconf coreutils gpatch ripgrep openssl@3 flock
+          brew install bash make cmake ninja pkgconf coreutils gnu-tar gpatch ripgrep openssl@3 flock
           printf '%s\n' "$(brew --prefix bash)/bin" >> "$GITHUB_PATH"
           printf '%s\n' "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          printf '%s\n' "$(brew --prefix gnu-tar)/libexec/gnubin" >> "$GITHUB_PATH"
           printf '%s\n' "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+          # The installed cpkt SDK uses BSD stat on Darwin.
+          host_tools="$GITHUB_WORKSPACE/build/arm64-apple-darwin-release/host-tools"
+          mkdir -p "$host_tools"
+          ln -s /usr/bin/stat "$host_tools/stat"
+          printf '%s\n' "$host_tools" >> "$GITHUB_PATH"
           printf 'SDKROOT=%s\n' "$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
 
       - name: Identify the native toolchain and source
         run: |
           test "$(uname -m)" = arm64
           scripts/require-host-bash.sh
+          stat -f '%Lp' .
           git rev-parse HEAD
           sw_vers
           xcode-select -p

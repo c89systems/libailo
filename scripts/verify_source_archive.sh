@@ -86,13 +86,15 @@ if "$release"; then
   sed '/^VERSION$/d' "$work/ledger-actual" >"$work/archived-tracked"
   diff -u "$work/tracked" "$work/archived-tracked"
   # Read blobs directly, without checkout filters or git archive substitution.
+  stat_mode=(stat -c %a)
+  if [[ "$OSTYPE" == darwin* ]]; then stat_mode=(/usr/bin/stat -f %Lp); fi
   while IFS=$'\t' read -r entry file; do
     case "${entry%% *}" in
       100644) executable=0 ;;
       100755) executable=0100 ;;
       *) printf 'source-verify: invalid signed file mode for %s\n' "$file" >&2; exit 1 ;;
     esac
-    mode=$(stat -c %a -- "$source_root/$file")
+    mode=$("${stat_mode[@]}" "$source_root/$file")
     if (( (8#$mode & 0100) != executable )); then
       printf 'source-verify: executable mode differs from the signed commit for %s\n' "$file" >&2
       exit 1
