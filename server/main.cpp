@@ -27,6 +27,7 @@ void usage(FILE *output) {
   std::fputs(
       "Usage:\n"
       "  ailo serve --tls-cert FILE --tls-key FILE [options]\n"
+      "  ailo transcribe [--mic | --mix | FILE] [options] (alias: tx)\n"
       "  ailo key init STORE\n"
       "  ailo key set STORE ID    Create or replace this client's key\n"
       "  ailo key revoke STORE ID\n"
@@ -353,6 +354,14 @@ knurl_status key(std::string_view op, const char *directory, const char *id,
   return status;
 }
 } // namespace
+
+bool cpu_supported() {
+  // Keep the ISA check in the baseline-compiled CLI, before inference can
+  // call the optimized GGML backend. The OS or VM can mask AVX features.
+  return __builtin_cpu_supports("sse4.2") && __builtin_cpu_supports("avx") &&
+         __builtin_cpu_supports("avx2") && __builtin_cpu_supports("bmi2") &&
+         __builtin_cpu_supports("fma") && __builtin_cpu_supports("f16c");
+}
 } // namespace ailo::server
 
 int main(int argc, char **argv) {
@@ -371,14 +380,12 @@ int main(int argc, char **argv) {
                 AILO_SERVER_TARGET, AILO_SERVER_LOCK_SHA);
     return 0;
   }
+  if (command == "transcribe" || command == "tx")
+    return transcribe_command(argc, argv);
   knurl_error error{};
   knurl_status status;
   if (command == "serve") {
-    // Keep this check in the baseline-compiled CLI, before workers can call
-    // the optimized GGML backend. The OS or VM can mask AVX features.
-    if (!(__builtin_cpu_supports("sse4.2") && __builtin_cpu_supports("avx") &&
-          __builtin_cpu_supports("avx2") && __builtin_cpu_supports("bmi2") &&
-          __builtin_cpu_supports("fma") && __builtin_cpu_supports("f16c"))) {
+    if (!cpu_supported()) {
       std::fputs("ailo serve requires SSE4.2, AVX, AVX2, BMI2, FMA and F16C\n",
                  stderr);
       return 2;

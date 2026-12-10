@@ -63,6 +63,33 @@ The aliases are `rfdetr/1` and `yolo26/1`. Authenticated callers share this
 vision model registry, including its load and unload operations. The
 route schema is available at `/openapi.json` when vision is enabled.
 
+## Local transcription
+
+```sh
+ailo tx --mic
+ailo tx --mix --format text
+ailo transcribe meeting.flac --format srt -o meeting.srt
+ailo tx meeting.mp3 --output meeting.json
+```
+
+`transcribe` and `tx` default to the PipeWire microphone, JSON, and stdout.
+`--mix` captures the default playback monitor. Ctrl+C flushes and closes
+capture. The default recognizer, VAD, and speaker diarizer use the shared
+model cache. Use `--offline` for cached or local assets, `--no-diarization`
+to omit speaker labels, and `--punctuation DIRECTORY` for external punctuation.
+
+JSON streams a single array of `Transcript`, `Diarization`, and `Final`
+records. Each carries `turn_id`, `timestamp_ms`, and `timestamp_clock`.
+File times are measured from the beginning of the audio. Live times are
+Unix milliseconds. Append nonempty `text` within each turn, using a space
+unless `join_previous` is true. A `Final` can include the last text of a turn.
+Known speakers have labels such as `P1`. `--format text` uses a timestamp
+and `[P1]`-style label per sentence or turn. SRT splits long captions into
+two lines of up to 42 characters and estimates end times from fragment timing.
+Live SRT timecodes start at the first event. Diagnostics use libpslog on
+stderr with its default console colors and info threshold. Set `--log-level`
+to change the threshold.
+
 Applications embedding the SDK can use `ailo/routes.h` to match HTTP and
 WebSocket paths, dispatch to their configured handlers, and open audio
 sessions through their own transport.

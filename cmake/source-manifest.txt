@@ -21,6 +21,9 @@ cmake/AiloAudioCodecs.cmake
 cmake/AiloKnurlTests.cmake
 cmake/AiloServer.cmake
 server/main.cpp
+server/transcribe.cpp
+server/transcript.cpp
+server/transcript.hpp
 server/http.cpp
 server/audio.cpp
 server/vision.cpp
@@ -31,8 +34,10 @@ tests/knurl_bearer_fixture.c
 tests/test_knurl_bearer.sh
 tests/tls_fixture.sh
 tests/test_ailo_server.sh
+tests/test_ailo_transcribe.sh
 tests/test_ailo_oauth.sh
 tests/server_audio.cpp
+tests/transcript_output.cpp
 tests/server_models.cpp
 tests/test_release_serving.sh
 docs/speech.md

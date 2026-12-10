@@ -44,6 +44,8 @@ while IFS='=' read -r name path; do
   esac
 done <<<"$models"
 [[ -s "$recognizer" && -s "$vision" && -s "$voice_model" ]]
+XDG_CACHE_HOME="$model_cache" bash "$root/tests/test_ailo_transcribe.sh" \
+  "$binary" "$recognition_audio" "$build"
 
 cmake -S "$root" -B "$build" -DAILO_KOKORO_TEST_MODEL="$voice_model" \
   -DAILO_SPEECH_TEST_EOU_MODEL="$recognizer"

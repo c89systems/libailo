@@ -963,6 +963,37 @@ if(AILO_BUILD_TESTS AND NOT APPLE)
         FIXTURES_REQUIRED model-gguf)
     endif()
     if(AILO_BUILD_SERVER)
+      add_executable(ailo_transcript_output_test tests/transcript_output.cpp server/transcript.cpp)
+      target_compile_features(ailo_transcript_output_test PRIVATE cxx_std_17)
+      target_compile_options(ailo_transcript_output_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+      target_include_directories(ailo_transcript_output_test PRIVATE server src)
+      target_link_libraries(ailo_transcript_output_test PRIVATE ailo_static lonejson::lonejson_static)
+      target_link_options(ailo_transcript_output_test PRIVATE -static)
+      add_test(NAME ailo-transcript-output COMMAND ailo_transcript_output_test)
+      set_tests_properties(ailo-transcript-output PROPERTIES TIMEOUT 10 LABELS "unit;speech;server")
+      if(AILO_SPEECH_TEST_EOU_MODEL AND AILO_SPEECH_TEST_VAD AND AILO_SPEECH_TEST_DIARIZATION
+          AND EXISTS "${ailo_turn_fixture}")
+        add_test(NAME ailo-transcribe-file COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ailo_transcribe.sh"
+          $<TARGET_FILE:ailo_server> "${ailo_turn_fixture}" "${CMAKE_CURRENT_BINARY_DIR}"
+          --model "${AILO_SPEECH_TEST_EOU_MODEL}" --vad-model "${AILO_SPEECH_TEST_VAD}"
+          --diarization-model "${AILO_SPEECH_TEST_DIARIZATION}")
+        set_tests_properties(ailo-transcribe-file PROPERTIES TIMEOUT 80 LABELS "integration;trained;speech;server" RUN_SERIAL true)
+      endif()
+      if(AILO_SPEECH_TEST_EOU_MODEL AND AILO_SPEECH_TEST_VAD AND EXISTS "${ailo_turn_fixture}"
+          AND ailo_drain_pipewire AND ailo_drain_dbus AND ailo_drain_wireplumber)
+        foreach(input mic mix)
+          set(tx_diarization "")
+          if(input STREQUAL "mix")
+            set(tx_diarization "${AILO_SPEECH_TEST_DIARIZATION}")
+          endif()
+          add_test(NAME ailo-transcribe-${input} COMMAND "${ailo_drain_dbus}" --
+            bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_speech_example.sh"
+            $<TARGET_FILE:ailo_server> "${AILO_SPEECH_TEST_EOU_MODEL}" "${ailo_turn_fixture}"
+            "${CMAKE_CURRENT_BINARY_DIR}" cpu "" "${AILO_SPEECH_TEST_VAD}" "${input}" "${tx_diarization}" "" tx)
+          set_tests_properties(ailo-transcribe-${input} PROPERTIES TIMEOUT 55
+            LABELS "integration;trained;speech;server;pipewire" RUN_SERIAL true)
+        endforeach()
+      endif()
       add_executable(ailo_server_audio_fixture tests/server_audio.cpp)
       target_compile_features(ailo_server_audio_fixture PRIVATE cxx_std_17)
       target_compile_options(ailo_server_audio_fixture PRIVATE -Wall -Wextra -Wpedantic -Werror)

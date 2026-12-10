@@ -53,8 +53,7 @@ static FILE *transcript_output(void) {
 static int print_label(FILE *output, unsigned speaker, unsigned flags) {
   const int overlap = flags & AILO_SPEECH_TURN_OVERLAP;
   if (speaker)
-    return fprintf(output, "[Person %u%s] ", speaker,
-                   overlap ? ", overlap" : "");
+    return fprintf(output, "[P%u] %s", speaker, overlap ? "[Overlap] " : "");
   return fputs(overlap ? "[Overlap] " : "[Unknown speaker] ", output);
 }
 

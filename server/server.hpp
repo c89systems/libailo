@@ -15,6 +15,9 @@ inline constexpr const char *auth_policy = "ailo";
 inline constexpr unsigned audio_sessions = 6;
 inline constexpr unsigned http_requests = 16;
 
+bool cpu_supported();
+int transcribe_command(int, char **);
+
 struct settings {
   const char *bind = "127.0.0.1";
   const char *tls_name = "localhost";

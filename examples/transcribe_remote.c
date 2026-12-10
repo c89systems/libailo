@@ -40,8 +40,8 @@ static int print(void *user, const ailo_transcription_event *event) {
       return -1;
     if (out->labels && out->new_speaker) {
       const int overlap = out->flags & AILO_SPEECH_TURN_OVERLAP;
-      if (out->speaker ? printf("[Person %u%s] ", out->speaker,
-                                overlap ? ", overlap" : "") < 0
+      if (out->speaker ? printf("[P%u] %s", out->speaker,
+                                overlap ? "[Overlap] " : "") < 0
                        : fputs(overlap ? "[Overlap] " : "[Unknown speaker] ",
                                stdout) == EOF)
         return -1;

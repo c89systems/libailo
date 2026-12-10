@@ -97,7 +97,8 @@ make dictation-nemotron-mix DICTATION_LANGUAGE=sv-SE DICTATION_BACKEND=vulkan
 `dictation-mix` hears apps routed to the default audio output. The
 `-diarization` targets label speakers and look for `nemotron-3-diarization-q8_0.gguf`
 under `build/` and `build/asr-investigation/`. `DICTATION_DIARIZATION` selects a
-different model path. The CPU diarizer tracks speakers across pauses and reports
+different model path. The CLI labels speakers `[P1]`, `[P2]`, and so on.
+The CPU diarizer tracks speakers across pauses and reports
 overlap. The [Nemotron 3 Diarization weights](https://huggingface.co/mudler/parakeet-cpp-gguf/blob/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/nemotron-3-diarization-q8_0.gguf) use
 [OpenMDW-1.1](https://openmdw.ai/license/1-1/). Set `DICTATION_DIARIZATION=`,
 `DICTATION_PUNCTUATION=`, or `DICTATION_VAD=` to disable each feature.

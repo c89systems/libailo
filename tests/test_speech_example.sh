@@ -67,6 +67,14 @@ arguments=("$model")
 if [[ ${11:-} == remote ]]; then arguments=(); fi
 if [[ "$mode" == remote-drain ]]; then arguments=(--capture-drain); fi
 if [[ "$mode" == local-drain ]]; then arguments=(--capture-drain "$model" "$7"); fi
+if [[ "$mode" == tx ]]; then
+  arguments=(tx --offline --model "$model" --vad-model "$7")
+  if [[ -n "$diarization" ]]; then
+    arguments+=(--diarization-model "$diarization")
+  else
+    arguments+=(--no-diarization)
+  fi
+fi
 capture_node=ailo-default-input
 if [[ ${8:-} == mix ]]; then
   # No source exists in this fixture. Speech can only come from the sink monitor.
@@ -75,6 +83,7 @@ if [[ ${8:-} == mix ]]; then
   arguments+=(--mix)
   capture_node=ailo-playback-mix
 else
+  if [[ "$mode" == tx ]]; then arguments+=(--mic); fi
   pw-loopback --name ailo-fixture --channels 1 --channel-map '[ MONO ]' \
     --capture-props 'media.class=Audio/Sink node.name=ailo-fixture-sink' \
     --playback-props 'media.class=Audio/Source node.name=ailo-fixture-source' \
@@ -83,7 +92,7 @@ else
 fi
 if [[ "$mode" == remote ]]; then
   if [[ -n ${9:-} ]]; then arguments+=(--diarization); fi
-elif [[ "$mode" != *-drain ]]; then
+elif [[ "$mode" != *-drain && "$mode" != tx ]]; then
   if [[ -n ${6:-} ]]; then
     arguments+=(--punctuation "$6/punctuation.mnn" "$6/vocab.gguf")
   fi
@@ -126,6 +135,32 @@ if ! "$ready"; then
   cat "$work/listener.log" "$work/manager.log" "$work/loopback.log" >&2
   exit 1
 fi
+if [[ "$mode" == tx ]]; then
+  timeout 35 pw-play --target ailo-fixture-sink "$wav" &
+  player=$!
+  for ((i=0; i<120; ++i)); do
+    if rg -iq 'quilter' "$work/transcript"; then break; fi
+    kill -0 "$player" "$listener" 2>/dev/null ||
+      fail_transcript 'Expected a JSON delta during PipeWire playback'
+    sleep 0.1
+  done
+  rg -iq 'quilter' "$work/transcript" && kill -0 "$player" ||
+    fail_transcript 'Expected a JSON delta during PipeWire playback'
+  wait "$player"
+  player=
+  kill -INT "$listener"
+  wait "$listener" || fail_transcript 'Transcription did not finish on SIGINT'
+  listener=
+  jq -e 'all(.[]; .timestamp_clock == "unix" and .timestamp_ms >= 1000000000000)
+    and any(.[]; .type == "Final")
+    and ([.[].text | select(.)] | join(" ") | ascii_downcase | test("quilter.*phoebe"))' \
+    "$work/transcript" >/dev/null || fail_transcript 'Incomplete live JSON transcript'
+  if [[ -n "$diarization" ]]; then
+    jq -e '[.[].speaker_label] | index("P1") and index("P2")' \
+      "$work/transcript" >/dev/null || fail_transcript 'Expected two live speaker labels'
+  fi
+  exit 0
+fi
 if [[ "$mode" == *-drain ]]; then
   timeout 5 pw-play --target ailo-fixture-sink "$work/short.wav"
   kill -INT "$listener"
@@ -150,8 +185,8 @@ first_fragment='^And( so)?([,.?!]| )'
 if [[ -n ${9:-} ]]; then
   # The LibriSpeech fixture contains four alternating turns from two voices.
   utterances=1
-  sentence='\[Person 1\] [^[]*quilter[^[]* \[Person 2\] [^[]*phoebe[^[]* \[Person 1\] [^[]*quilter[^[]* \[Person 2\] [^[]*phoebe[^[]*(\[Unknown speaker\] [^[]+)?'
-  first_fragment='^\[Person 1\] [^[]'
+  sentence='\[P1\] [^[]*quilter[^[]* \[P2\] [^[]*phoebe[^[]* \[P1\] [^[]*quilter[^[]* \[P2\] [^[]*phoebe[^[]*(\[Unknown speaker\] [^[]+)?'
+  first_fragment='^\[P1\] [^[]'
 fi
 matches_transcript() {
   if [[ "$mode" == remote && -n "$diarization" ]]; then
